@@ -1,0 +1,1074 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../providers/database_provider.dart';
+import '../services/sync_api_service.dart';
+import '../services/sync_service.dart';
+import 'mobile_accounts_screen.dart';
+
+/// شاشة «الحسابات الواردة والاعتماد» — تجلب الحركات المعلقة من السيرفر
+/// مجمعة حسب كل حساب (كازية)، وتسمح بالاعتماد المحلي ثم تأكيد السيرفر.
+class OnlineSyncScreen extends ConsumerStatefulWidget {
+  const OnlineSyncScreen({super.key});
+
+  @override
+  ConsumerState<OnlineSyncScreen> createState() => _OnlineSyncScreenState();
+}
+
+class _OnlineSyncScreenState extends ConsumerState<OnlineSyncScreen> {
+  late final SyncService _sync;
+
+  bool _loading = true;
+  bool _configured = false;
+  String? _error;
+  List<Map<String, dynamic>> _accounts = [];
+  final Set<String> _busy = {};
+
+  // حقول تسجيل الدخول
+  final _serverCtrl = TextEditingController();
+  final _userCtrl = TextEditingController();
+  final _passCtrl = TextEditingController();
+  bool _loggingIn = false;
+
+  @override
+  void initState() {
+    super.initState();
+    final db = ref.read(databaseProvider);
+    _sync = SyncService(db: db, api: SyncApiService());
+    _init();
+  }
+
+  @override
+  void dispose() {
+    _serverCtrl.dispose();
+    _userCtrl.dispose();
+    _passCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _init() async {
+    final url = await _sync.serverUrl();
+    final token = await _sync.token();
+    _serverCtrl.text = url;
+    _configured = token != null && token.isNotEmpty;
+    if (_configured) {
+      _sync.api.updateConfig(baseUrl: url, token: token);
+      await _loadPending();
+    } else {
+      setState(() => _loading = false);
+    }
+  }
+
+  Future<void> _loadPending() async {
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    try {
+      final accounts = await _sync.fetchPendingAccounts();
+      if (!mounted) return;
+      setState(() {
+        _accounts = accounts;
+        _loading = false;
+      });
+    } on SyncApiException catch (e) {
+      if (!mounted) return;
+      if (e.unauthorized) {
+        await _sync.clearToken();
+        setState(() {
+          _configured = false;
+          _loading = false;
+          _error = 'انتهت صلاحية الجلسة — سجّل الدخول مجدداً.';
+        });
+      } else {
+        setState(() {
+          _loading = false;
+          _error = e.message;
+        });
+      }
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _error = 'فشل تحميل الحركات: $e';
+      });
+    }
+  }
+
+  Future<void> _login() async {
+    final url = _serverCtrl.text.trim();
+    final user = _userCtrl.text.trim();
+    final pass = _passCtrl.text;
+    if (url.isEmpty || user.isEmpty || pass.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('أدخل رابط السيرفر واسم المستخدم وكلمة المرور')),
+      );
+      return;
+    }
+    setState(() => _loggingIn = true);
+    try {
+      await _sync.saveServerUrl(url);
+      await _sync.login(user, pass);
+      if (!mounted) return;
+      setState(() {
+        _configured = true;
+        _loggingIn = false;
+      });
+      await _loadPending();
+    } on SyncApiException catch (e) {
+      if (!mounted) return;
+      setState(() => _loggingIn = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(e.message), backgroundColor: Colors.red),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _loggingIn = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('فشل تسجيل الدخول: $e'), backgroundColor: Colors.red),
+      );
+    }
+  }
+
+  Future<void> _approveInvoice(Map<String, dynamic> invoice) async {
+    final id = (invoice['id'] as num).toInt();
+    final key = 'invoice-$id';
+    final confirmed = await _confirm(
+      title: 'اعتماد الفاتورة',
+      content: 'سيتم إدخال الفاتورة في قاعدة البيانات المحلية (المخزون + رصيد الطرف + الصندوق) ثم تأكيدها على السيرفر.',
+    );
+    if (confirmed != true) return;
+    setState(() => _busy.add(key));
+    try {
+      final msg = await _sync.approveInvoice(invoice);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+      await _loadPending();
+    } on SyncApiException catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(e.message), backgroundColor: Colors.orange.shade800),
+      );
+      await _loadPending();
+    } finally {
+      if (mounted) setState(() => _busy.remove(key));
+    }
+  }
+
+  Future<void> _approveVoucher(Map<String, dynamic> voucher) async {
+    final id = (voucher['id'] as num).toInt();
+    final key = 'voucher-$id';
+    final confirmed = await _confirm(
+      title: 'اعتماد السند',
+      content: 'سيتم إدخال السند في قاعدة البيانات المحلية ثم تأكيده على السيرفر.',
+    );
+    if (confirmed != true) return;
+    setState(() => _busy.add(key));
+    try {
+      final msg = await _sync.approveVoucher(voucher);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+      await _loadPending();
+    } on SyncApiException catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(e.message), backgroundColor: Colors.orange.shade800),
+      );
+      await _loadPending();
+    } finally {
+      if (mounted) setState(() => _busy.remove(key));
+    }
+  }
+
+  Future<void> _reject(String type, int id, String label) async {
+    final confirmed = await _confirm(
+      title: 'رفض $label',
+      content: 'سيتم رفض الحركة على السيرفر دون إدخالها محلياً.',
+    );
+    if (confirmed != true) return;
+    try {
+      await _sync.rejectMovement(type, id);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('تم الرفض')));
+      await _loadPending();
+    } on SyncApiException catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(e.message), backgroundColor: Colors.red),
+      );
+    }
+  }
+
+  Future<void> _approveAll(Map<String, dynamic> account) async {
+    final invoices = (account['invoices'] as List? ?? []).cast<Map<String, dynamic>>();
+    final vouchers = (account['vouchers'] as List? ?? []).cast<Map<String, dynamic>>();
+    final total = invoices.length + vouchers.length;
+    if (total == 0) return;
+    final confirmed = await _confirm(
+      title: 'اعتماد الكل',
+      content: 'سيتم اعتماد $total حركة لهذا الحساب دفعة واحدة (إدخال محلي + تأكيد سيرفر).',
+    );
+    if (confirmed != true) return;
+
+    var ok = 0;
+    var failed = 0;
+    for (final inv in invoices) {
+      try {
+        await _sync.approveInvoice(inv);
+        ok++;
+      } catch (_) {
+        failed++;
+      }
+    }
+    for (final vou in vouchers) {
+      try {
+        await _sync.approveVoucher(vou);
+        ok++;
+      } catch (_) {
+        failed++;
+      }
+    }
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('تم اعتماد $ok حركة${failed > 0 ? ' — فشل $failed' : ''}'),
+        backgroundColor: failed > 0 ? Colors.orange.shade800 : Colors.green,
+      ),
+    );
+    await _loadPending();
+  }
+
+  Future<bool?> _confirm({required String title, required String content}) {
+    return showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(title),
+        content: Text(content),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('إلغاء')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('متابعة')),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _showSettings() async {
+    await showDialog(
+      context: context,
+      builder: (ctx) => _SyncSettingsDialog(
+        sync: _sync,
+        onChanged: () {
+          Navigator.pop(ctx);
+          _init();
+        },
+        onOpenMobileAccounts: () {
+          Navigator.pop(ctx);
+          _openMobileAccounts();
+        },
+      ),
+    );
+  }
+
+  Future<void> _openMobileAccounts() async {
+    await Navigator.of(context).push(
+      MaterialPageRoute(builder: (_) => const MobileAccountsScreen()),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('الحسابات الواردة والاعتماد'),
+        actions: [
+          if (_configured) ...[
+            IconButton(
+              tooltip: 'مزامنة البيانات المرجعية',
+              onPressed: _pushReference,
+              icon: const Icon(Icons.sync_alt),
+            ),
+            IconButton(
+              tooltip: 'إعدادات المزامنة',
+              onPressed: _showSettings,
+              icon: const Icon(Icons.settings_outlined),
+            ),
+            IconButton(
+              tooltip: 'تحديث',
+              onPressed: _loadPending,
+              icon: const Icon(Icons.refresh),
+            ),
+          ],
+        ],
+      ),
+      body: !_configured ? _buildLogin() : _buildPending(),
+    );
+  }
+
+  Widget _buildLogin() {
+    return Center(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(24),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 420),
+          child: Card(
+            child: Padding(
+              padding: const EdgeInsets.all(24),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const Icon(Icons.cloud_sync_outlined, size: 48, color: Colors.teal),
+                  const SizedBox(height: 12),
+                  Text(
+                    'تسجيل دخول المدير',
+                    textAlign: TextAlign.center,
+                    style: Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.bold),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    'أدخل بيانات حساب المدير على السيرفر لمزامنة الحركات الواردة من الموبايل.',
+                    textAlign: TextAlign.center,
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                  if (_error != null) ...[
+                    const SizedBox(height: 12),
+                    Text(_error!, style: const TextStyle(color: Colors.red), textAlign: TextAlign.center),
+                  ],
+                  const SizedBox(height: 20),
+                  TextField(
+                    controller: _serverCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'رابط السيرفر',
+                      hintText: 'http://127.0.0.1:8000/api',
+                      prefixIcon: Icon(Icons.link),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: _userCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'اسم المستخدم',
+                      prefixIcon: Icon(Icons.person_outline),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: _passCtrl,
+                    obscureText: true,
+                    decoration: const InputDecoration(
+                      labelText: 'كلمة المرور',
+                      prefixIcon: Icon(Icons.lock_outline),
+                    ),
+                    onSubmitted: (_) => _login(),
+                  ),
+                  const SizedBox(height: 20),
+                  FilledButton.icon(
+                    onPressed: _loggingIn ? null : _login,
+                    icon: _loggingIn
+                        ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                        : const Icon(Icons.login),
+                    label: Text(_loggingIn ? 'جارٍ الدخول...' : 'دخول'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildPending() {
+    if (_loading) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    if (_error != null && _accounts.isEmpty) {
+      return Center(
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            const Icon(Icons.cloud_off, size: 48, color: Colors.red),
+            const SizedBox(height: 12),
+            Text(_error!, textAlign: TextAlign.center),
+            const SizedBox(height: 16),
+            FilledButton(onPressed: _loadPending, child: const Text('إعادة المحاولة')),
+          ],
+        ),
+      );
+    }
+    if (_accounts.isEmpty) {
+      return RefreshIndicator(
+        onRefresh: _loadPending,
+        child: ListView(
+          children: [
+            const SizedBox(height: 120),
+            Icon(Icons.check_circle_outline, size: 56, color: Colors.green.shade400),
+            const SizedBox(height: 12),
+            const Center(child: Text('لا توجد حركات معلقة', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold))),
+            const SizedBox(height: 6),
+            Center(child: Text('كل حركات الموبايل تمت مراجعتها', style: Theme.of(context).textTheme.bodySmall)),
+          ],
+        ),
+      );
+    }
+
+    return DefaultTabController(
+      length: _accounts.length,
+      child: Column(
+        children: [
+          if (_error != null)
+            Container(
+              width: double.infinity,
+              margin: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(color: Colors.orange.shade50, borderRadius: BorderRadius.circular(10)),
+              child: Text(_error!, style: TextStyle(color: Colors.orange.shade900, fontSize: 13)),
+            ),
+          TabBar(
+            isScrollable: true,
+            tabs: [
+              for (final a in _accounts)
+                Tab(
+                  child: _AccountTabLabel(account: a),
+                ),
+            ],
+          ),
+          Expanded(
+            child: TabBarView(
+              children: [
+                for (final a in _accounts) _AccountPendingView(
+                  account: a,
+                  busy: _busy,
+                  onApproveInvoice: _approveInvoice,
+                  onApproveVoucher: _approveVoucher,
+                  onReject: _reject,
+                  onApproveAll: () => _approveAll(a),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _pushReference() async {
+    try {
+      final result = await _sync.pushReferenceData();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('${result.message} (${result.partiesSent} طرف، ${result.itemsSent} مادة)')),
+      );
+    } on SyncApiException catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(e.message), backgroundColor: Colors.red),
+      );
+    }
+  }
+}
+
+// ===== ويدجت مساعدة: تسمية التبويب =====
+
+class _AccountTabLabel extends StatelessWidget {
+  final Map<String, dynamic> account;
+  const _AccountTabLabel({required this.account});
+
+  @override
+  Widget build(BuildContext context) {
+    final acc = account['account'] as Map<String, dynamic>? ?? {};
+    final station = '${acc['station_name'] ?? ''}';
+    final name = '${acc['name'] ?? 'حساب'}';
+    final invoices = (account['invoices'] as List? ?? []).length;
+    final vouchers = (account['vouchers'] as List? ?? []).length;
+    final total = invoices + vouchers;
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(station.isNotEmpty ? station : name, style: const TextStyle(fontSize: 13)),
+        const SizedBox(width: 6),
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+          decoration: BoxDecoration(color: Colors.teal, borderRadius: BorderRadius.circular(10)),
+          child: Text('$total', style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold)),
+        ),
+      ],
+    );
+  }
+}
+
+// ===== ويدجت محتوى حساب واحد =====
+
+class _AccountPendingView extends StatelessWidget {
+  final Map<String, dynamic> account;
+  final Set<String> busy;
+  final Future<void> Function(Map<String, dynamic>) onApproveInvoice;
+  final Future<void> Function(Map<String, dynamic>) onApproveVoucher;
+  final Future<void> Function(String, int, String) onReject;
+  final VoidCallback onApproveAll;
+
+  const _AccountPendingView({
+    required this.account,
+    required this.busy,
+    required this.onApproveInvoice,
+    required this.onApproveVoucher,
+    required this.onReject,
+    required this.onApproveAll,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final invoices = (account['invoices'] as List? ?? []).cast<Map<String, dynamic>>();
+    final vouchers = (account['vouchers'] as List? ?? []).cast<Map<String, dynamic>>();
+
+    return RefreshIndicator(
+      onRefresh: () async {},
+      child: ListView(
+        padding: const EdgeInsets.all(12),
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  'فواتير: ${invoices.length} • سندات: ${vouchers.length}',
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+              ),
+              FilledButton.tonalIcon(
+                onPressed: invoices.isEmpty && vouchers.isEmpty ? null : onApproveAll,
+                icon: const Icon(Icons.done_all, size: 18),
+                label: const Text('اعتماد الكل'),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          if (invoices.isEmpty && vouchers.isEmpty)
+            const Padding(
+              padding: EdgeInsets.all(40),
+              child: Center(child: Text('لا توجد حركات لهذا الحساب')),
+            )
+          else ...[
+            if (invoices.isNotEmpty) ...[
+              _SectionHeader('الفواتير (${invoices.length})', Icons.receipt_long),
+              for (final inv in invoices) _InvoiceCard(
+                invoice: inv,
+                busy: busy.contains('invoice-${inv['id']}'),
+                onApprove: () => onApproveInvoice(inv),
+                onReject: () => onReject('invoice', (inv['id'] as num).toInt(), 'الفاتورة'),
+              ),
+            ],
+            if (vouchers.isNotEmpty) ...[
+              _SectionHeader('السندات (${vouchers.length})', Icons.request_quote),
+              for (final vou in vouchers) _VoucherCard(
+                voucher: vou,
+                busy: busy.contains('voucher-${vou['id']}'),
+                onApprove: () => onApproveVoucher(vou),
+                onReject: () => onReject('voucher', (vou['id'] as num).toInt(), 'السند'),
+              ),
+            ],
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _SectionHeader extends StatelessWidget {
+  final String text;
+  final IconData icon;
+  const _SectionHeader(this.text, this.icon);
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 8),
+      child: Row(
+        children: [
+          Icon(icon, size: 18, color: Theme.of(context).colorScheme.primary),
+          const SizedBox(width: 6),
+          Text(text, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
+        ],
+      ),
+    );
+  }
+}
+
+// ===== بطاقة فاتورة =====
+
+class _InvoiceCard extends StatelessWidget {
+  final Map<String, dynamic> invoice;
+  final bool busy;
+  final VoidCallback onApprove;
+  final VoidCallback onReject;
+
+  const _InvoiceCard({
+    required this.invoice,
+    required this.busy,
+    required this.onApprove,
+    required this.onReject,
+  });
+
+  String _typeLabel(String type) => switch (type) {
+        'sale' => 'فاتورة بيع',
+        'purchase' => 'فاتورة شراء',
+        'sale_return' => 'مرتجع مبيعات',
+        'purchase_return' => 'مرتجع مشتريات',
+        _ => type,
+      };
+
+  Color _typeColor(String type) => switch (type) {
+        'sale' => Colors.green,
+        'purchase' => Colors.blue,
+        'sale_return' => Colors.orange,
+        'purchase_return' => Colors.purple,
+        _ => Colors.grey,
+      };
+
+  @override
+  Widget build(BuildContext context) {
+    final type = '${invoice['type']}';
+    final party = invoice['party'] as Map<String, dynamic>?;
+    final partyName = party?['name'] as String? ?? '—';
+    final paymentType = '${invoice['payment_type'] ?? 'cash'}';
+    final total = (invoice['total_amount'] as num?)?.toDouble() ?? 0;
+    final date = '${invoice['invoice_date'] ?? invoice['created_at'] ?? ''}';
+    final items = (invoice['items'] as List? ?? []).cast<Map<String, dynamic>>();
+    final notes = '${invoice['notes'] ?? ''}'.trim();
+
+    return Card(
+      margin: const EdgeInsets.only(bottom: 10),
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                  decoration: BoxDecoration(
+                    color: _typeColor(type).withValues(alpha: 0.15),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Text(
+                    _typeLabel(type),
+                    style: TextStyle(color: _typeColor(type), fontWeight: FontWeight.bold, fontSize: 12),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(partyName, style: const TextStyle(fontWeight: FontWeight.bold)),
+                ),
+                Text(total.toStringAsFixed(2), style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 12,
+              children: [
+                _MetaChip(icon: Icons.payments_outlined, label: paymentType == 'cash' ? 'نقدي' : 'آجل'),
+                _MetaChip(icon: Icons.calendar_today, label: date.length > 10 ? date.substring(0, 10) : date),
+                _MetaChip(icon: Icons.inventory_2_outlined, label: '${items.length} بند'),
+              ],
+            ),
+            if (items.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              ...items.map((it) => Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 2),
+                    child: Row(
+                      children: [
+                        Expanded(child: Text('• ${it['item_name'] ?? it['item_id'] ?? ''}', style: const TextStyle(fontSize: 13))),
+                        Text(
+                          '×${it['quantity']} @ ${(it['unit_price'] as num?)?.toStringAsFixed(2) ?? '0'}',
+                          style: const TextStyle(fontSize: 12, color: Colors.black54),
+                        ),
+                      ],
+                    ),
+                  )),
+            ],
+            if (notes.isNotEmpty) ...[
+              const SizedBox(height: 6),
+              Text('ملاحظات: $notes', style: const TextStyle(fontSize: 12, color: Colors.black54)),
+            ],
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Expanded(
+                  child: FilledButton.icon(
+                    onPressed: busy ? null : onApprove,
+                    icon: busy
+                        ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                        : const Icon(Icons.check, size: 18),
+                    label: Text(busy ? 'جارٍ الاعتماد...' : 'اعتماد'),
+                    style: FilledButton.styleFrom(backgroundColor: Colors.green),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                OutlinedButton.icon(
+                  onPressed: busy ? null : onReject,
+                  icon: const Icon(Icons.close, size: 18, color: Colors.red),
+                  label: const Text('رفض', style: TextStyle(color: Colors.red)),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+// ===== بطاقة سند =====
+
+class _VoucherCard extends StatelessWidget {
+  final Map<String, dynamic> voucher;
+  final bool busy;
+  final VoidCallback onApprove;
+  final VoidCallback onReject;
+
+  const _VoucherCard({
+    required this.voucher,
+    required this.busy,
+    required this.onApprove,
+    required this.onReject,
+  });
+
+  String _typeLabel(String type) => switch (type) {
+        'expense' => 'مصروف',
+        'income' => 'إيراد',
+        'receipt' => 'سند قبض',
+        'payment' => 'سند دفع',
+        _ => type,
+      };
+
+  Color _typeColor(String type) => switch (type) {
+        'expense' => Colors.red,
+        'income' => Colors.green,
+        'receipt' => Colors.blue,
+        'payment' => Colors.orange,
+        _ => Colors.grey,
+      };
+
+  @override
+  Widget build(BuildContext context) {
+    final type = '${voucher['type']}';
+    final party = voucher['party'] as Map<String, dynamic>?;
+    final partyName = party?['name'] as String? ?? '—';
+    final amount = (voucher['amount'] as num?)?.toDouble() ?? 0;
+    final date = '${voucher['voucher_date'] ?? voucher['created_at'] ?? ''}';
+    final notes = '${voucher['notes'] ?? ''}'.trim();
+
+    return Card(
+      margin: const EdgeInsets.only(bottom: 10),
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                  decoration: BoxDecoration(
+                    color: _typeColor(type).withValues(alpha: 0.15),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Text(
+                    _typeLabel(type),
+                    style: TextStyle(color: _typeColor(type), fontWeight: FontWeight.bold, fontSize: 12),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(child: Text(partyName, style: const TextStyle(fontWeight: FontWeight.bold))),
+                Text(amount.toStringAsFixed(2), style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 12,
+              children: [
+                _MetaChip(icon: Icons.calendar_today, label: date.length > 10 ? date.substring(0, 10) : date),
+              ],
+            ),
+            if (notes.isNotEmpty) ...[
+              const SizedBox(height: 6),
+              Text('ملاحظات: $notes', style: const TextStyle(fontSize: 12, color: Colors.black54)),
+            ],
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Expanded(
+                  child: FilledButton.icon(
+                    onPressed: busy ? null : onApprove,
+                    icon: busy
+                        ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                        : const Icon(Icons.check, size: 18),
+                    label: Text(busy ? 'جارٍ الاعتماد...' : 'اعتماد'),
+                    style: FilledButton.styleFrom(backgroundColor: Colors.green),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                OutlinedButton.icon(
+                  onPressed: busy ? null : onReject,
+                  icon: const Icon(Icons.close, size: 18, color: Colors.red),
+                  label: const Text('رفض', style: TextStyle(color: Colors.red)),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _MetaChip extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  const _MetaChip({required this.icon, required this.label});
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(icon, size: 14, color: Colors.black45),
+        const SizedBox(width: 4),
+        Text(label, style: const TextStyle(fontSize: 12, color: Colors.black54)),
+      ],
+    );
+  }
+}
+
+// ===== حوار إعدادات المزامنة =====
+
+class _SyncSettingsDialog extends StatefulWidget {
+  final SyncService sync;
+  final VoidCallback onChanged;
+  final VoidCallback onOpenMobileAccounts;
+
+  const _SyncSettingsDialog({
+    required this.sync,
+    required this.onChanged,
+    required this.onOpenMobileAccounts,
+  });
+
+  @override
+  State<_SyncSettingsDialog> createState() => _SyncSettingsDialogState();
+}
+
+class _SyncSettingsDialogState extends State<_SyncSettingsDialog> {
+  late final TextEditingController _urlCtrl;
+  late final TextEditingController _userCtrl;
+  late final TextEditingController _passCtrl;
+  String _currency = SyncService.defaultCurrency;
+  String _cashbox = SyncService.defaultCashbox;
+  bool _loading = true;
+  bool _saving = false;
+  bool _pushing = false;
+  String? _message;
+
+  static const _wallets = ['GENERAL_SYP', 'GENERAL_USD', 'SHAM_SYP', 'SHAM_USD'];
+
+  @override
+  void initState() {
+    super.initState();
+    _urlCtrl = TextEditingController();
+    _userCtrl = TextEditingController();
+    _passCtrl = TextEditingController();
+    _load();
+  }
+
+  Future<void> _load() async {
+    _urlCtrl.text = await widget.sync.serverUrl();
+    _userCtrl.text = await widget.sync.username() ?? '';
+    _currency = await widget.sync.currency();
+    _cashbox = await widget.sync.cashbox();
+    if (!mounted) return;
+    setState(() => _loading = false);
+  }
+
+  @override
+  void dispose() {
+    _urlCtrl.dispose();
+    _userCtrl.dispose();
+    _passCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _save() async {
+    setState(() {
+      _saving = true;
+      _message = null;
+    });
+    try {
+      await widget.sync.saveServerUrl(_urlCtrl.text.trim());
+      await widget.sync.saveCurrency(_currency);
+      await widget.sync.saveCashbox(_cashbox);
+      final user = _userCtrl.text.trim();
+      final pass = _passCtrl.text;
+      if (user.isNotEmpty && pass.isNotEmpty) {
+        await widget.sync.login(user, pass);
+      }
+      if (!mounted) return;
+      setState(() {
+        _saving = false;
+        _message = 'تم حفظ الإعدادات';
+      });
+      widget.onChanged();
+    } on SyncApiException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _saving = false;
+        _message = e.message;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _saving = false;
+        _message = 'فشل الحفظ: $e';
+      });
+    }
+  }
+
+  Future<void> _pushReference() async {
+    setState(() {
+      _pushing = true;
+      _message = null;
+    });
+    try {
+      final result = await widget.sync.pushReferenceData();
+      if (!mounted) return;
+      setState(() {
+        _pushing = false;
+        _message = '${result.message} (${result.partiesSent} طرف، ${result.itemsSent} مادة)';
+      });
+    } on SyncApiException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _pushing = false;
+        _message = e.message;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _pushing = false;
+        _message = 'فشلت المزامنة: $e';
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_loading) {
+      return const AlertDialog(content: Center(child: CircularProgressIndicator()));
+    }
+    return AlertDialog(
+      title: const Text('إعدادات المزامنة'),
+      content: SizedBox(
+        width: 460,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              TextField(
+                controller: _urlCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'رابط السيرفر',
+                  hintText: 'http://127.0.0.1:8000/api',
+                  prefixIcon: Icon(Icons.link),
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: _userCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'اسم المستخدم (مدير)',
+                  prefixIcon: Icon(Icons.person_outline),
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: _passCtrl,
+                obscureText: true,
+                decoration: const InputDecoration(
+                  labelText: 'كلمة المرور (اتركها فارغة للإبقاء على الحالية)',
+                  prefixIcon: Icon(Icons.lock_outline),
+                ),
+              ),
+              const SizedBox(height: 16),
+              const Divider(),
+              const SizedBox(height: 8),
+              const Text('إعدادات الاعتماد الافتراضية', style: TextStyle(fontWeight: FontWeight.bold)),
+              const SizedBox(height: 10),
+              DropdownButtonFormField<String>(
+                initialValue: _currency,
+                decoration: const InputDecoration(labelText: 'العملة الافتراضية'),
+                items: const [
+                  DropdownMenuItem(value: 'SYP', child: Text('ليرة سورية (SYP)')),
+                  DropdownMenuItem(value: 'USD', child: Text('دولار (USD)')),
+                ],
+                onChanged: (v) {
+                  if (v == null) return;
+                  setState(() {
+                    _currency = v;
+                    // ضبط الصندوق ليتوافق مع العملة
+                    if (!_cashbox.endsWith('_$v')) {
+                      _cashbox = 'GENERAL_$v';
+                    }
+                  });
+                },
+              ),
+              const SizedBox(height: 12),
+              DropdownButtonFormField<String>(
+                initialValue: _cashbox,
+                decoration: const InputDecoration(labelText: 'الصندوق الافتراضي'),
+                items: [
+                  for (final w in _wallets)
+                    DropdownMenuItem(value: w, child: Text(_walletLabel(w))),
+                ],
+                onChanged: (v) => setState(() => _cashbox = v ?? _cashbox),
+              ),
+              const SizedBox(height: 16),
+              const Divider(),
+              const SizedBox(height: 8),
+              OutlinedButton.icon(
+                onPressed: _pushing ? null : _pushReference,
+                icon: _pushing
+                    ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                    : const Icon(Icons.sync_alt),
+                label: Text(_pushing ? 'جارٍ الدفع...' : 'مزامنة البيانات المرجعية (موردون + مواد)'),
+              ),
+              const SizedBox(height: 8),
+              OutlinedButton.icon(
+                onPressed: widget.onOpenMobileAccounts,
+                icon: const Icon(Icons.manage_accounts_outlined),
+                label: const Text('إدارة حسابات الموبايل'),
+              ),
+              if (_message != null) ...[
+                const SizedBox(height: 12),
+                Text(_message!, style: TextStyle(color: _message!.contains('فشل') || _message!.contains('خطأ') ? Colors.red : Colors.green)),
+              ],
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context), child: const Text('إغلاق')),
+        FilledButton(
+          onPressed: _saving ? null : _save,
+          child: Text(_saving ? 'جارٍ الحفظ...' : 'حفظ'),
+        ),
+      ],
+    );
+  }
+
+  String _walletLabel(String wallet) => switch (wallet) {
+        'GENERAL_SYP' => 'عام — ليرة سورية',
+        'GENERAL_USD' => 'عام — دولار',
+        'SHAM_SYP' => 'شام كاش — ليرة سورية',
+        'SHAM_USD' => 'شام كاش — دولار',
+        _ => wallet,
+      };
+}

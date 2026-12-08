@@ -1,0 +1,38 @@
+# Environment files and local credentials
+**/.env
+**/.env.*
+!**/.env.example
+**/auth.json
+**/key.properties
+**/*.jks
+**/*.keystore
+**/*.pem
+**/*.p12
+**/local.properties
+
+# Installed dependencies and generated output
+**/vendor/
+**/node_modules/
+**/.dart_tool/
+**/build/
+**/.gradle/
+**/coverage/
+**/.flutter-plugins
+**/.flutter-plugins-dependencies
+**/*.log
+
+# Local databases and Laravel runtime data
+**/database/*.sqlite*
+**/database/*.db
+backend laravel api/storage/logs/*
+!backend laravel api/storage/logs/.gitignore
+backend laravel api/storage/framework/cache/**
+backend laravel api/storage/framework/sessions/**
+backend laravel api/storage/framework/testing/**
+backend laravel api/storage/framework/views/**
+
+# IDE and OS files
+**/.idea/
+**/*.iml
+.DS_Store
+Thumbs.db

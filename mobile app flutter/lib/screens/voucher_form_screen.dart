@@ -1,0 +1,257 @@
+import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+import 'package:uuid/uuid.dart';
+
+import '../core/theme.dart';
+import '../models/movement.dart';
+import '../models/party.dart';
+import '../state/app_controller.dart';
+import 'widgets/party_picker.dart';
+
+/// شاشة إضافة سند (مصروف / إيراد / سند قبض / سند دفع).
+class VoucherFormScreen extends StatefulWidget {
+  final String type; // expense | income | receipt | payment
+
+  const VoucherFormScreen({super.key, required this.type});
+
+  @override
+  State<VoucherFormScreen> createState() => _VoucherFormScreenState();
+}
+
+class _VoucherFormScreenState extends State<VoucherFormScreen> {
+  final _formKey = GlobalKey<FormState>();
+  final _amountController = TextEditingController();
+  final _notesController = TextEditingController();
+
+  Party? _party;
+  DateTime _date = DateTime.now();
+  bool _saving = false;
+
+  String get _title => switch (widget.type) {
+        'expense' => 'إضافة مصروف',
+        'income' => 'إضافة إيراد',
+        'receipt' => 'إضافة سند قبض',
+        'payment' => 'إضافة سند دفع',
+        _ => 'إضافة سند',
+      };
+
+  Color get _color => switch (widget.type) {
+        'expense' => AppColors.expense,
+        'income' => AppColors.income,
+        'receipt' => AppColors.receipt,
+        'payment' => AppColors.payment,
+        _ => AppColors.textSecondary,
+      };
+
+  @override
+  void dispose() {
+    _amountController.dispose();
+    _notesController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _pickParty() async {
+    final controller = context.read<AppController>();
+    final picked = await PartyPickerDialog.show(
+      context,
+      parties: controller.parties,
+      title: 'اختر الطرف (اختياري)',
+    );
+    if (picked != null) {
+      setState(() => _party = picked);
+    }
+  }
+
+  Future<void> _pickDate() async {
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: _date,
+      firstDate: DateTime(2020),
+      lastDate: DateTime(2100),
+    );
+    if (picked != null) setState(() => _date = picked);
+  }
+
+  Future<void> _save() async {
+    if (!_formKey.currentState!.validate()) return;
+
+    setState(() => _saving = true);
+
+    final amount = double.tryParse(_amountController.text) ?? 0;
+    final now = DateTime.now();
+    final dateStr =
+        '${_date.year}-${_date.month.toString().padLeft(2, '0')}-${_date.day.toString().padLeft(2, '0')}';
+
+    final movement = Movement(
+      uuid: const Uuid().v4(),
+      kind: Movement.kindVoucher,
+      type: widget.type,
+      partyId: _party?.id,
+      partyName: _party?.name,
+      amount: amount,
+      notes: _notesController.text.trim().isEmpty ? null : _notesController.text.trim(),
+      date: dateStr,
+      syncStatus: Movement.statusPending,
+      createdAt: now.toIso8601String(),
+    );
+
+    final controller = context.read<AppController>();
+    final error = await controller.saveMovement(movement);
+
+    if (!mounted) return;
+    setState(() => _saving = false);
+
+    if (error == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('تم حفظ السند ومزامنته بنجاح'), backgroundColor: Colors.green),
+      );
+      Navigator.of(context).pop(true);
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(error), backgroundColor: Colors.orange.shade800),
+      );
+      Navigator.of(context).pop(true);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: Text(_title)),
+      body: Form(
+        key: _formKey,
+        child: ListView(
+          padding: const EdgeInsets.all(16),
+          children: [
+            // الطرف (اختياري)
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(14),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text('الطرف (اختياري)', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
+                    const SizedBox(height: 10),
+                    InkWell(
+                      onTap: _pickParty,
+                      borderRadius: BorderRadius.circular(12),
+                      child: InputDecorator(
+                        decoration: const InputDecoration(suffixIcon: Icon(Icons.arrow_drop_down)),
+                        child: Text(
+                          _party?.name ?? 'اضغط لاختيار طرف أو تخطَّ',
+                          style: TextStyle(
+                            color: _party == null ? Colors.grey : Colors.black87,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
+
+            // المبلغ + التاريخ
+            Row(
+              children: [
+                Expanded(
+                  flex: 2,
+                  child: Card(
+                    child: Padding(
+                      padding: const EdgeInsets.all(14),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text('المبلغ', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
+                          const SizedBox(height: 10),
+                          TextFormField(
+                            controller: _amountController,
+                            decoration: const InputDecoration(
+                              hintText: '0.00',
+                              suffixText: 'ج.م',
+                            ),
+                            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                            validator: (v) {
+                              final n = double.tryParse(v ?? '');
+                              if (n == null || n <= 0) return 'أدخل مبلغاً صحيحاً';
+                              return null;
+                            },
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Card(
+                    child: Padding(
+                      padding: const EdgeInsets.all(14),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text('التاريخ', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
+                          const SizedBox(height: 10),
+                          InkWell(
+                            onTap: _pickDate,
+                            borderRadius: BorderRadius.circular(12),
+                            child: InputDecorator(
+                              decoration: const InputDecoration(
+                                suffixIcon: Icon(Icons.calendar_today, size: 18),
+                              ),
+                              child: Text(
+                                '${_date.year}-${_date.month.toString().padLeft(2, '0')}-${_date.day.toString().padLeft(2, '0')}',
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+
+            // ملاحظات
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(14),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text('ملاحظات (اختياري)', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
+                    const SizedBox(height: 10),
+                    TextFormField(
+                      controller: _notesController,
+                      decoration: const InputDecoration(hintText: 'وصف السند...'),
+                      maxLines: 2,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 20),
+
+            ElevatedButton.icon(
+              onPressed: _saving ? null : _save,
+              icon: _saving
+                  ? const SizedBox(
+                      width: 20,
+                      height: 20,
+                      child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                    )
+                  : const Icon(Icons.save),
+              label: Text(_saving ? 'جارٍ الحفظ...' : 'حفظ السند'),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: _color,
+                foregroundColor: Colors.white,
+              ),
+            ),
+            const SizedBox(height: 24),
+          ],
+        ),
+      ),
+    );
+  }
+}

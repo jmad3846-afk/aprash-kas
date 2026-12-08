@@ -1,0 +1,332 @@
+import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+
+import '../core/theme.dart';
+import '../state/app_controller.dart';
+import 'admin_dashboard_screen.dart';
+import 'invoice_form_screen.dart';
+import 'login_screen.dart';
+import 'voucher_form_screen.dart';
+
+class HomeScreen extends StatefulWidget {
+  const HomeScreen({super.key});
+
+  @override
+  State<HomeScreen> createState() => _HomeScreenState();
+}
+
+class _HomeScreenState extends State<HomeScreen> {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      context.read<AppController>().syncNow(silent: true);
+    });
+  }
+
+  Future<void> _sync() async {
+    final controller = context.read<AppController>();
+    final result = await controller.syncNow();
+    if (!mounted) return;
+    if (result != null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(result.summary)),
+      );
+    } else if (controller.error != null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(controller.error!), backgroundColor: Colors.red),
+      );
+    }
+  }
+
+  Future<void> _logout() async {
+    final controller = context.read<AppController>();
+    await controller.logout();
+    if (!mounted) return;
+    Navigator.of(context).pushReplacement(
+      MaterialPageRoute(builder: (_) => const LoginScreen()),
+    );
+  }
+
+  void _openInvoice(String type) {
+    Navigator.of(context).push(
+      MaterialPageRoute(builder: (_) => InvoiceFormScreen(type: type)),
+    );
+  }
+
+  void _openVoucher(String type) {
+    Navigator.of(context).push(
+      MaterialPageRoute(builder: (_) => VoucherFormScreen(type: type)),
+    );
+  }
+
+  void _onButtonTap(VoidCallback action) {
+    final controller = context.read<AppController>();
+    if (controller.accountBlocked) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('هذا الحساب معطّل — لا يمكن إضافة حركات جديدة.'),
+          backgroundColor: Colors.red,
+        ),
+      );
+      return;
+    }
+    action();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final controller = context.watch<AppController>();
+    final user = controller.user;
+
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(user?.isAdmin == true ? 'إيليون — المدير' : 'إيليون للمحاسبة'),
+        actions: [
+          IconButton(
+            tooltip: 'مزامنة',
+            onPressed: controller.syncing ? null : _sync,
+            icon: controller.syncing
+                ? const SizedBox(
+                    width: 20,
+                    height: 20,
+                    child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                  )
+                : Badge(
+                    isLabelVisible: controller.pendingCount > 0,
+                    label: Text('${controller.pendingCount}'),
+                    child: const Icon(Icons.sync),
+                  ),
+          ),
+          IconButton(
+            tooltip: 'تسجيل الخروج',
+            onPressed: _logout,
+            icon: const Icon(Icons.logout),
+          ),
+        ],
+      ),
+      body: SafeArea(
+        child: Column(
+          children: [
+            _StatusBar(controller: controller),
+            if (controller.accountBlocked)
+              Container(
+                width: double.infinity,
+                margin: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: Colors.red.shade50,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: Colors.red.shade200),
+                ),
+                child: const Row(
+                  children: [
+                    Icon(Icons.block, color: Colors.red),
+                    SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'هذا الحساب معطّل من الديسكتوب. البيانات المحلية محفوظة ولن تُفقد، لكن لا يمكن رفع حركات جديدة حتى إعادة التفعيل.',
+                        style: TextStyle(color: Colors.red, fontSize: 13),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            Expanded(
+              child: GridView.count(
+                crossAxisCount: 2,
+                padding: const EdgeInsets.all(16),
+                mainAxisSpacing: 14,
+                crossAxisSpacing: 14,
+                childAspectRatio: 1.15,
+                children: [
+                  _ActionButton(
+                    label: 'فاتورة بيع',
+                    icon: Icons.point_of_sale,
+                    color: AppColors.sale,
+                    onTap: () => _onButtonTap(() => _openInvoice('sale')),
+                  ),
+                  _ActionButton(
+                    label: 'فاتورة شراء',
+                    icon: Icons.shopping_cart_checkout,
+                    color: AppColors.purchase,
+                    onTap: () => _onButtonTap(() => _openInvoice('purchase')),
+                  ),
+                  _ActionButton(
+                    label: 'مصروف',
+                    icon: Icons.money_off,
+                    color: AppColors.expense,
+                    onTap: () => _onButtonTap(() => _openVoucher('expense')),
+                  ),
+                  _ActionButton(
+                    label: 'إيراد',
+                    icon: Icons.attach_money,
+                    color: AppColors.income,
+                    onTap: () => _onButtonTap(() => _openVoucher('income')),
+                  ),
+                  _ActionButton(
+                    label: 'سند قبض',
+                    icon: Icons.south_west,
+                    color: AppColors.receipt,
+                    onTap: () => _onButtonTap(() => _openVoucher('receipt')),
+                  ),
+                  _ActionButton(
+                    label: 'سند دفع',
+                    icon: Icons.north_east,
+                    color: AppColors.payment,
+                    onTap: () => _onButtonTap(() => _openVoucher('payment')),
+                  ),
+                ],
+              ),
+            ),
+            if (user?.isAdmin == true)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+                child: SizedBox(
+                  width: double.infinity,
+                  child: ElevatedButton.icon(
+                    onPressed: () => Navigator.of(context).push(
+                      MaterialPageRoute(builder: (_) => const AdminDashboardScreen()),
+                    ),
+                    icon: const Icon(Icons.dashboard_outlined),
+                    label: const Text('لوحة متابعة المدير'),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: AppColors.income,
+                      foregroundColor: Colors.white,
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _StatusBar extends StatelessWidget {
+  final AppController controller;
+  const _StatusBar({required this.controller});
+
+  @override
+  Widget build(BuildContext context) {
+    final user = controller.user;
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.fromLTRB(12, 12, 12, 0),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(12),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.05),
+            blurRadius: 6,
+            offset: const Offset(0, 2),
+          ),
+        ],
+      ),
+      child: Row(
+        children: [
+          CircleAvatar(
+            backgroundColor: Theme.of(context).colorScheme.primary,
+            child: Text(
+              (user?.name.isNotEmpty == true ? user!.name[0] : '؟'),
+              style: const TextStyle(color: Colors.white),
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  user?.name ?? '',
+                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+                ),
+                Text(
+                  user?.isAdmin == true
+                      ? 'مدير'
+                      : (user?.stationName?.isNotEmpty == true
+                          ? user!.stationName!
+                          : 'كاشير'),
+                  style: const TextStyle(fontSize: 12, color: AppColors.textSecondary),
+                ),
+              ],
+            ),
+          ),
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              Text(
+                'معلّق: ${controller.pendingCount}',
+                style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+              ),
+              Text(
+                controller.lastSyncAt != null
+                    ? 'آخر مزامنة: ${_formatTime(controller.lastSyncAt!)}'
+                    : 'لم تتم المزامنة بعد',
+                style: const TextStyle(fontSize: 11, color: AppColors.textSecondary),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  String _formatTime(String iso) {
+    try {
+      final dt = DateTime.parse(iso).toLocal();
+      return '${dt.hour.toString().padLeft(2, '0')}:${dt.minute.toString().padLeft(2, '0')}';
+    } catch (_) {
+      return iso;
+    }
+  }
+}
+
+class _ActionButton extends StatelessWidget {
+  final String label;
+  final IconData icon;
+  final Color color;
+  final VoidCallback onTap;
+
+  const _ActionButton({
+    required this.label,
+    required this.icon,
+    required this.color,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: color,
+      borderRadius: BorderRadius.circular(16),
+      elevation: 3,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(16),
+        child: Padding(
+          padding: const EdgeInsets.all(12),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(icon, color: Colors.white, size: 40),
+              const SizedBox(height: 10),
+              Text(
+                label,
+                textAlign: TextAlign.center,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 16,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}

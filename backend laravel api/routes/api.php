@@ -1,0 +1,57 @@
+<?php
+
+use App\Http\Controllers\Api\AdminController;
+use App\Http\Controllers\Api\AuthController;
+use App\Http\Controllers\Api\DesktopController;
+use App\Http\Controllers\Api\SyncController;
+use Illuminate\Support\Facades\Route;
+
+/*
+|--------------------------------------------------------------------------
+| Public routes
+|--------------------------------------------------------------------------
+*/
+Route::post('/auth/login', [AuthController::class, 'login']);
+
+/*
+|--------------------------------------------------------------------------
+| Authenticated routes (Sanctum) — any active account
+|--------------------------------------------------------------------------
+*/
+Route::middleware(['auth:sanctum', 'account.active'])->group(function () {
+    Route::post('/auth/logout', [AuthController::class, 'logout']);
+    Route::get('/auth/me', [AuthController::class, 'me']);
+
+    // مزامنة الموبايل: سحب البيانات المرجعية + دفع الحركات
+    Route::get('/sync/reference', [SyncController::class, 'pullReference']);
+    Route::post('/sync/push', [SyncController::class, 'push']);
+
+    // استقبال تحديثات البيانات المرجعية من الديسكتوب
+    Route::post('/sync/reference', [SyncController::class, 'pushReference']);
+
+    // جلب حالات اعتماد الحركات (uuid + approval_status) للموبايل
+    Route::get('/sync/status', [SyncController::class, 'status']);
+});
+
+/*
+|--------------------------------------------------------------------------
+| Desktop routes — admin only (برنامج الديسكتوب)
+|--------------------------------------------------------------------------
+*/
+Route::middleware(['auth:sanctum', 'account.active', 'admin'])->prefix('desktop')->group(function () {
+    Route::get('/pending', [DesktopController::class, 'pending']);
+    Route::post('/approve', [DesktopController::class, 'approve']);
+    Route::post('/approve-batch', [DesktopController::class, 'approveBatch']);
+
+    Route::get('/accounts', [DesktopController::class, 'accounts']);
+    Route::patch('/accounts/{account}/toggle-active', [DesktopController::class, 'toggleActive']);
+});
+
+/*
+|--------------------------------------------------------------------------
+| Admin routes — لوحة المتابعة الشاملة
+|--------------------------------------------------------------------------
+*/
+Route::middleware(['auth:sanctum', 'account.active', 'admin'])->prefix('admin')->group(function () {
+    Route::get('/overview', [AdminController::class, 'overview']);
+});

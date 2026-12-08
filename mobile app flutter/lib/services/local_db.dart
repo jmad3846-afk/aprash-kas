@@ -1,0 +1,122 @@
+import 'package:hive_ce_flutter/hive_ce_flutter.dart';
+
+import '../models/item.dart';
+import '../models/movement.dart';
+import '../models/party.dart';
+
+/// طبقة التخزين المحلي (Offline-First) باستخدام Hive CE.
+///
+/// تعمل على Chrome (IndexedDB) وAndroid (ملفات) بنفس الكود — بدون أي
+/// اعتماد على مسارات ملفات خاصة بمنصة معينة.
+class LocalDb {
+  static const String settingsBox = 'settings';
+  static const String partiesBox = 'parties';
+  static const String itemsBox = 'items';
+  static const String movementsBox = 'movements';
+
+  static Future<void> init() async {
+    await Hive.initFlutter();
+    await Hive.openBox(settingsBox);
+    await Hive.openBox(partiesBox);
+    await Hive.openBox(itemsBox);
+    await Hive.openBox(movementsBox);
+  }
+
+  static Box get _settings => Hive.box(settingsBox);
+  static Box get _parties => Hive.box(partiesBox);
+  static Box get _items => Hive.box(itemsBox);
+  static Box get _movements => Hive.box(movementsBox);
+
+  // ---------- Settings ----------
+
+  static String? get token => _settings.get('token') as String?;
+
+  static Future<void> setToken(String? value) async {
+    if (value == null) {
+      await _settings.delete('token');
+    } else {
+      await _settings.put('token', value);
+    }
+  }
+
+  static String? get serverUrl => _settings.get('server_url') as String?;
+
+  static Future<void> setServerUrl(String value) =>
+      _settings.put('server_url', value);
+
+  static String? get userJson => _settings.get('user') as String?;
+
+  static Future<void> setUserJson(String? value) async {
+    if (value == null) {
+      await _settings.delete('user');
+    } else {
+      await _settings.put('user', value);
+    }
+  }
+
+  static String? get lastSyncAt => _settings.get('last_sync_at') as String?;
+
+  static Future<void> setLastSyncAt(String value) =>
+      _settings.put('last_sync_at', value);
+
+  // ---------- Parties ----------
+
+  static List<Party> getParties() {
+    final list = _parties.values
+        .map((e) => Party.fromJson(Map<String, dynamic>.from(e as Map)))
+        .toList();
+    list.sort((a, b) => a.name.compareTo(b.name));
+    return list;
+  }
+
+  static Future<void> saveParties(List<Party> parties) async {
+    await _parties.clear();
+    for (final p in parties) {
+      await _parties.put(p.id.toString(), p.toJson());
+    }
+  }
+
+  // ---------- Items ----------
+
+  static List<Item> getItems() {
+    final list = _items.values
+        .map((e) => Item.fromJson(Map<String, dynamic>.from(e as Map)))
+        .toList();
+    list.sort((a, b) => a.name.compareTo(b.name));
+    return list;
+  }
+
+  static Future<void> saveItems(List<Item> items) async {
+    await _items.clear();
+    for (final i in items) {
+      await _items.put(i.id.toString(), i.toJson());
+    }
+  }
+
+  // ---------- Movements ----------
+
+  static List<Movement> getMovements() {
+    final list = _movements.values
+        .map((e) => Movement.fromJson(Map<String, dynamic>.from(e as Map)))
+        .toList();
+    list.sort((a, b) => b.createdAt.compareTo(a.createdAt));
+    return list;
+  }
+
+  static Future<void> saveMovement(Movement movement) =>
+      _movements.put(movement.uuid, movement.toJson());
+
+  static Future<void> deleteMovement(String uuid) => _movements.delete(uuid);
+
+  static int get pendingCount => _movements.values
+      .where((e) =>
+          (e as Map)['sync_status'] == Movement.statusPending)
+      .length;
+
+  // ---------- Session ----------
+
+  static Future<void> clearSession() async {
+    await setToken(null);
+    await setUserJson(null);
+  }
+}
