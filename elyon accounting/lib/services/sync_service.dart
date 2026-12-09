@@ -655,7 +655,7 @@ class SyncService {
     final products = await db.rows(
       'SELECT p.*,u.name AS unit_name FROM products p JOIN units u ON u.id=p.unit_id ORDER BY p.name',
     );
-    final warehouses = await db.rows('SELECT id, name FROM warehouses ORDER BY name');
+    final warehouses = await db.rows('SELECT * FROM warehouses ORDER BY name');
     final prices = await db.rows('SELECT * FROM warehouse_product_prices');
     final cashboxes = await db.rows('SELECT * FROM cashboxes ORDER BY name');
 
@@ -698,6 +698,12 @@ class SyncService {
         'id': id,
         'external_id': 'desktop_warehouse_$id',
         'name': '${w['name']}',
+        'quantity': (w['quantity'] as num?)?.toDouble() ?? 0,
+        'sale_price_syp': (w['sale_syp'] as num?)?.toDouble() ?? 0,
+        'sale_price_usd': (w['sale_usd'] as num?)?.toDouble() ?? 0,
+        'purchase_price_syp': (w['cost_syp'] as num?)?.toDouble() ?? 0,
+        'purchase_price_usd': (w['cost_usd'] as num?)?.toDouble() ?? 0,
+        'approved': ((w['approved'] as num?)?.toInt() ?? 0) == 1,
       };
     }).toList();
 

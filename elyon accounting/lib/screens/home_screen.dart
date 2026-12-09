@@ -13,7 +13,6 @@ import 'mtn_screen.dart';
 import 'online_sync_screen.dart';
 import 'shift_archive_screen.dart';
 import 'statistics_screen.dart';
-import 'warehouse_pricing_screen.dart';
 import 'warehouses_screen.dart';
 
 enum Module {
@@ -36,7 +35,6 @@ enum Module {
   units,
   accounts,
   warehouses,
-  warehousePricing,
   shiftArchive,
 }
 
@@ -60,7 +58,6 @@ const moduleNames = <Module, String>{
   Module.accounts: 'إدارة الحسابات',
   Module.units: 'وحدات القياس',
   Module.warehouses: 'المستودعات',
-  Module.warehousePricing: 'تسعير المستودعات',
   Module.shiftArchive: 'أرشيف الورديات',
 };
 const moduleIcons = <Module, IconData>{
@@ -83,7 +80,6 @@ const moduleIcons = <Module, IconData>{
   Module.accounts: Icons.manage_accounts_outlined,
   Module.units: Icons.straighten,
   Module.warehouses: Icons.warehouse_outlined,
-  Module.warehousePricing: Icons.price_change_outlined,
   Module.shiftArchive: Icons.history,
 };
 const _walletIds = ['GENERAL_SYP', 'GENERAL_USD', 'SHAM_SYP', 'SHAM_USD'];
@@ -576,7 +572,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                 if (active == Module.expenses || active == Module.revenues)
                   OutlinedButton.icon(onPressed: () => _addGeneralCategory(db, revenue: active == Module.revenues), icon: const Icon(Icons.category_outlined), label: const Text('إضافة نوع')),
                 const SizedBox(width: 8),
-                if (active != Module.cash && active != Module.reports && active != Module.statistics && active != Module.mtn && active != Module.onlineSync && active != Module.warehouses && active != Module.warehousePricing && active != Module.shiftArchive && active != Module.accounts)
+                if (active != Module.cash && active != Module.reports && active != Module.statistics && active != Module.mtn && active != Module.onlineSync && active != Module.warehouses && active != Module.shiftArchive && active != Module.accounts)
                   FilledButton.icon(
                     onPressed: () => _addDialog(db),
                     icon: const Icon(Icons.add),
@@ -585,7 +581,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
               ],
             ),
           ),
-          if (![Module.settings, Module.cash, Module.reports, Module.statistics, Module.mtn, Module.onlineSync, Module.warehouses, Module.warehousePricing, Module.shiftArchive, Module.accounts].contains(active) && !(active == Module.persons && selectedPerson != null) && !(active == Module.employees && selectedEmployee != null))
+          if (![Module.settings, Module.cash, Module.reports, Module.statistics, Module.mtn, Module.onlineSync, Module.warehouses, Module.shiftArchive, Module.accounts].contains(active) && !(active == Module.persons && selectedPerson != null) && !(active == Module.employees && selectedEmployee != null))
             Padding(padding: const EdgeInsetsDirectional.fromSTEB(20, 0, 20, 8), child: TextField(decoration: const InputDecoration(prefixIcon: Icon(Icons.search), hintText: 'بحث في السجلات', border: OutlineInputBorder(), isDense: true), onChanged: (v) => setState(() => listSearch = v))),
           Expanded(
             child: active == Module.settings
@@ -602,8 +598,6 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                             ? const OnlineSyncScreen()
                         : active == Module.warehouses
                             ? const WarehousesScreen()
-                        : active == Module.warehousePricing
-                            ? const WarehousePricingScreen()
                         : active == Module.shiftArchive
                             ? const ShiftArchiveScreen()
                         : active == Module.accounts

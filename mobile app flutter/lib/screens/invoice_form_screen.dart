@@ -3,12 +3,10 @@ import 'package:provider/provider.dart';
 import 'package:uuid/uuid.dart';
 
 import '../core/theme.dart';
-import '../models/item.dart';
 import '../models/movement.dart';
 import '../models/party.dart';
 import '../models/warehouse.dart';
 import '../state/app_controller.dart';
-import 'widgets/item_picker.dart';
 import 'widgets/party_picker.dart';
 
 /// شاشة إضافة فاتورة بيع/شراء.
@@ -22,7 +20,7 @@ class InvoiceFormScreen extends StatefulWidget {
 }
 
 class _InvoiceLine {
-  Item? item;
+  Warehouse? warehouse;
   final TextEditingController nameController = TextEditingController();
   final TextEditingController qtyController = TextEditingController(text: '1');
   final TextEditingController priceController = TextEditingController();
@@ -82,25 +80,22 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
     setState(() {});
   }
 
-  double _priceForItem(Item item, {required bool purchase}) {
-    final wp = _warehouse?.priceFor(item.id);
+  double _priceForWarehouse(Warehouse w, {required bool purchase}) {
     if (_currency == 'USD') {
       if (purchase) {
-        if (wp != null && wp.purchasePriceUsd > 0) return wp.purchasePriceUsd;
-        if (item.purchasePriceUsd > 0) return item.purchasePriceUsd;
-        return item.purchasePrice;
+        if (w.purchasePriceUsd > 0) return w.purchasePriceUsd;
+        return w.purchasePriceSyp;
       } else {
-        if (wp != null && wp.salePriceUsd > 0) return wp.salePriceUsd;
-        if (item.salePriceUsd > 0) return item.salePriceUsd;
-        return item.salePrice;
+        if (w.salePriceUsd > 0) return w.salePriceUsd;
+        return w.salePriceSyp;
       }
     } else {
       if (purchase) {
-        if (wp != null && wp.purchasePriceSyp > 0) return wp.purchasePriceSyp;
-        return item.purchasePrice;
+        if (w.purchasePriceSyp > 0) return w.purchasePriceSyp;
+        return 0;
       } else {
-        if (wp != null && wp.salePriceSyp > 0) return wp.salePriceSyp;
-        return item.salePrice;
+        if (w.salePriceSyp > 0) return w.salePriceSyp;
+        return 0;
       }
     }
   }
@@ -120,26 +115,49 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
     }
   }
 
-  Future<void> _pickItem(_InvoiceLine line) async {
+  Future<void> _pickWarehouse(_InvoiceLine line) async {
     final controller = context.read<AppController>();
-    // عرض المواد المسعّرة في المستودع المختار فقط (تجنب المواد الوهمية)
-    final availableItems = _warehouse == null
-        ? controller.items
-        : controller.items
-            .where((i) => _warehouse!.prices.any((p) => p.itemId == i.id))
-            .toList();
-    final wpMap = <int, WarehousePrice>{
-      for (final p in (_warehouse?.prices ?? <WarehousePrice>[])) p.itemId: p,
-    };
-    final picked = await ItemPickerDialog.show(
-      context,
-      items: availableItems.isEmpty ? controller.items : availableItems,
-      warehousePrices: wpMap.isEmpty ? null : wpMap,
+    final currentUser = controller.user;
+    final isAdminUser = currentUser?.isAdmin ?? false;
+    final assignedIds = currentUser?.assignedWarehouseIds ?? const <String>[];
+    final filtered = isAdminUser
+        ? controller.warehouses
+        : (assignedIds.isEmpty
+            ? <Warehouse>[]
+            : controller.warehouses
+                .where((w) =>
+                    assignedIds.contains(w.externalId) ||
+                    assignedIds.contains(w.id.toString()))
+                .toList());
+    final seenWarehouseKeys = <String>{};
+    final warehouses = filtered
+        .where((w) => seenWarehouseKeys.add(w.uniqueKey))
+        .toList();
+    if (warehouses.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('لم يتم إسناد أي مستودع لهذا الحساب، يرجى مراجعة الإدارة'),
+          backgroundColor: Colors.red,
+        ),
+      );
+      return;
+    }
+    final picked = await showDialog<Warehouse>(
+      context: context,
+      builder: (ctx) => SimpleDialog(
+        title: const Text('اختر المستودع'),
+        children: warehouses
+            .map((w) => SimpleDialogOption(
+                  onPressed: () => Navigator.pop(ctx, w),
+                  child: Text(w.name),
+                ))
+            .toList(),
+      ),
     );
     if (picked != null) {
-      final price = _priceForItem(picked, purchase: _isPurchase);
+      final price = _priceForWarehouse(picked, purchase: _isPurchase);
       setState(() {
-        line.item = picked;
+        line.warehouse = picked;
         line.nameController.text = picked.name;
         line.priceController.text = price.toStringAsFixed(2);
         _recalcLine(line);
@@ -207,15 +225,20 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
       items: validLines
           .map(
             (l) => MovementItem(
-              itemId: l.item?.id,
-              itemName: l.nameController.text.trim(),
+              itemId: null,
+              itemName: l.warehouse?.name ?? l.nameController.text.trim(),
               quantity: l.quantity,
-              unit: l.item?.unit,
+              unit: null,
               unitPrice: l.unitPrice,
               total: l.total,
-              warehouseExternalId: _warehouse?.id,
-              unitPriceUsd: _warehouse?.priceFor(l.item?.id ?? 0)?.salePriceUsd ?? (l.item?.salePriceUsd ?? 0),
-              totalUsd: l.quantity * (_warehouse?.priceFor(l.item?.id ?? 0)?.salePriceUsd ?? (l.item?.salePriceUsd ?? 0)),
+              warehouseExternalId: l.warehouse?.id ?? _warehouse?.id,
+              unitPriceUsd: l.warehouse != null
+                  ? _priceForWarehouse(l.warehouse!, purchase: _isPurchase)
+                  : (_warehouse != null ? _priceForWarehouse(_warehouse!, purchase: _isPurchase) : 0),
+              totalUsd: l.quantity *
+                  (l.warehouse != null
+                      ? _priceForWarehouse(l.warehouse!, purchase: _isPurchase)
+                      : (_warehouse != null ? _priceForWarehouse(_warehouse!, purchase: _isPurchase) : 0)),
             ),
           )
           .toList(),
@@ -254,7 +277,7 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
     final currentUser = controller.user;
     final isAdminUser = currentUser?.isAdmin ?? false;
     final assignedIds = currentUser?.assignedWarehouseIds ?? const <String>[];
-    final warehouses = isAdminUser
+    final filtered = isAdminUser
         ? controller.warehouses
         : (assignedIds.isEmpty
             ? <Warehouse>[]
@@ -263,11 +286,17 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
                     assignedIds.contains(w.externalId) ||
                     assignedIds.contains(w.id.toString()))
                 .toList());
+    final seenWarehouseKeys = <String>{};
+    final warehouses = filtered
+        .where((w) => seenWarehouseKeys.add(w.uniqueKey))
+        .toList();
     final noAssigned =
         widget.type == 'sale' && !isAdminUser && assignedIds.isEmpty;
     // مزامنة _warehouse مع نسخة القائمة الحالية (للحفاظ على الأسعار/الهوية)
     if (_warehouse != null) {
-      final match = warehouses.where((w) => w.id == _warehouse!.id).firstOrNull;
+      final match = warehouses
+          .where((w) => w.uniqueKey == _warehouse!.uniqueKey)
+          .firstOrNull;
       if (match != null && !identical(match, _warehouse)) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (mounted) setState(() => _warehouse = match);
@@ -275,7 +304,7 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
       }
     }
     // إعادة تعيين _warehouse إذا لم يعد موجوداً في القائمة (يمنع crash ويعيد الاختيار التلقائي)
-    if (_warehouse != null && !warehouses.any((w) => w.id == _warehouse!.id)) {
+    if (_warehouse != null && !warehouses.any((w) => w.uniqueKey == _warehouse!.uniqueKey)) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) setState(() => _warehouse = null);
       });
@@ -287,6 +316,25 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
           setState(() => _warehouse = warehouses.first);
         }
       });
+    }
+    // مزامنة بنود الفاتورة مع نسخ المستودعات الحالية (أسعار محدّثة بعد المزامنة)
+    for (final l in _lines) {
+      if (l.warehouse == null) continue;
+      final match = warehouses
+          .where((w) => w.uniqueKey == l.warehouse!.uniqueKey)
+          .firstOrNull;
+      if (match != null && !identical(match, l.warehouse)) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          setState(() {
+            l.warehouse = match;
+            l.nameController.text = match.name;
+            l.priceController.text =
+                _priceForWarehouse(match, purchase: _isPurchase).toStringAsFixed(2);
+            _recalcLine(l);
+          });
+        });
+      }
     }
     return Scaffold(
       appBar: AppBar(title: Text(_title)),
@@ -345,9 +393,9 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
                   setState(() => _currency = newCurrency);
                   // إعادة احتساب الأسعار في البنود عند تغيير العملة
                   for (final l in _lines) {
-                    if (l.item != null) {
+                    if (l.warehouse != null) {
                       l.priceController.text =
-                          _priceForItem(l.item!, purchase: _isPurchase).toStringAsFixed(2);
+                          _priceForWarehouse(l.warehouse!, purchase: _isPurchase).toStringAsFixed(2);
                       _recalcLine(l);
                     }
                   }
@@ -401,25 +449,28 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   // اختيار المستودع (من المستودعات المُسندة للحساب)
-                  DropdownButtonFormField<Warehouse?>(
-                    value: _warehouse,
+                  DropdownButtonFormField<String?>(
+                    value: _warehouse == null ? null : _warehouse!.uniqueKey,
                     decoration: const InputDecoration(
                       labelText: 'المستودع',
                       border: OutlineInputBorder(),
                     ),
                     items: [
-                      const DropdownMenuItem<Warehouse?>(value: null, child: Text('—')),
-                      ...warehouses.map((w) => DropdownMenuItem<Warehouse?>(
-                            value: w,
+                      const DropdownMenuItem<String?>(value: null, child: Text('—')),
+                      ...warehouses.map((w) => DropdownMenuItem<String?>(
+                            value: w.uniqueKey,
                             child: Text(w.name),
                           )),
                     ],
-                    onChanged: (w) {
+                    onChanged: (key) {
+                      final w = key == null
+                          ? null
+                          : warehouses.where((e) => e.uniqueKey == key).firstOrNull;
                       setState(() => _warehouse = w);
                       for (final l in _lines) {
-                        if (l.item != null) {
+                        if (l.warehouse != null) {
                           l.priceController.text =
-                              _priceForItem(l.item!, purchase: _isPurchase).toStringAsFixed(2);
+                              _priceForWarehouse(l.warehouse!, purchase: _isPurchase).toStringAsFixed(2);
                           _recalcLine(l);
                         }
                       }
@@ -429,7 +480,7 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
                   for (int i = 0; i < _lines.length; i++) ...[
                     _InvoiceLineTile(
                       line: _lines[i],
-                      onPickItem: () => _pickItem(_lines[i]),
+                      onPickWarehouse: () => _pickWarehouse(_lines[i]),
                       onChanged: () => _recalcLine(_lines[i]),
                       onRemove: _lines.length > 1
                           ? () => setState(() {
@@ -541,13 +592,13 @@ class _SectionCard extends StatelessWidget {
 
 class _InvoiceLineTile extends StatelessWidget {
   final _InvoiceLine line;
-  final VoidCallback onPickItem;
+  final VoidCallback onPickWarehouse;
   final VoidCallback onChanged;
   final VoidCallback? onRemove;
 
   const _InvoiceLineTile({
     required this.line,
-    required this.onPickItem,
+    required this.onPickWarehouse,
     required this.onChanged,
     this.onRemove,
   });
@@ -568,16 +619,16 @@ class _InvoiceLineTile extends StatelessWidget {
               Expanded(
                 flex: 3,
                 child: InkWell(
-                  onTap: onPickItem,
+                  onTap: onPickWarehouse,
                   borderRadius: BorderRadius.circular(8),
                   child: InputDecorator(
                     decoration: const InputDecoration(
-                      hintText: 'المادة',
+                      hintText: 'المستودع',
                       isDense: true,
                       suffixIcon: Icon(Icons.arrow_drop_down, size: 20),
                     ),
                     child: Text(
-                      line.nameController.text.isEmpty ? 'اختر المادة' : line.nameController.text,
+                      line.nameController.text.isEmpty ? 'اختر المستودع' : line.nameController.text,
                       style: TextStyle(
                         color: line.nameController.text.isEmpty ? Colors.grey : Colors.black87,
                       ),

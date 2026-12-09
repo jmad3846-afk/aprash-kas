@@ -42,15 +42,39 @@ class Warehouse {
   final String name;
   final bool isActive;
   final List<WarehousePrice> prices;
+  final double quantity;
+  final double salePriceSyp;
+  final double salePriceUsd;
+  final double purchasePriceSyp;
+  final double purchasePriceUsd;
+  final bool approved;
 
-  const Warehouse({required this.id, this.externalId, required this.name, this.isActive = true, this.prices = const []});
+  const Warehouse({
+    required this.id,
+    this.externalId,
+    required this.name,
+    this.isActive = true,
+    this.prices = const [],
+    this.quantity = 0,
+    this.salePriceSyp = 0,
+    this.salePriceUsd = 0,
+    this.purchasePriceSyp = 0,
+    this.purchasePriceUsd = 0,
+    this.approved = false,
+  });
+
+  /// معرّف فريد مستقر (external_id إن وُجد، وإلا id).
+  String get uniqueKey =>
+      (externalId != null && externalId!.trim().isNotEmpty)
+          ? externalId!.trim()
+          : id.toString();
 
   @override
   bool operator ==(Object other) =>
-      identical(this, other) || (other is Warehouse && other.id == id);
+      identical(this, other) || (other is Warehouse && other.uniqueKey == uniqueKey);
 
   @override
-  int get hashCode => id.hashCode;
+  int get hashCode => uniqueKey.hashCode;
 
   WarehousePrice? priceFor(int itemId) {
     for (final p in prices) {
@@ -72,6 +96,12 @@ class Warehouse {
               .whereType<Map>()
               .map((e) => WarehousePrice.fromJson(Map<String, dynamic>.from(e)))
               .toList(),
+      quantity: _asNum(json['quantity'])?.toDouble() ?? 0,
+      salePriceSyp: _asNum(json['sale_price_syp'])?.toDouble() ?? 0,
+      salePriceUsd: _asNum(json['sale_price_usd'])?.toDouble() ?? 0,
+      purchasePriceSyp: _asNum(json['purchase_price_syp'])?.toDouble() ?? 0,
+      purchasePriceUsd: _asNum(json['purchase_price_usd'])?.toDouble() ?? 0,
+      approved: _asBool(json['approved']),
     );
   }
 
@@ -80,6 +110,12 @@ class Warehouse {
         'external_id': externalId,
         'name': name,
         'is_active': isActive,
+        'quantity': quantity,
+        'sale_price_syp': salePriceSyp,
+        'sale_price_usd': salePriceUsd,
+        'purchase_price_syp': purchasePriceSyp,
+        'purchase_price_usd': purchasePriceUsd,
+        'approved': approved,
         'prices': prices
             .map((p) => {
                   'item_id': p.itemId,

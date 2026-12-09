@@ -6,7 +6,8 @@ import '../providers/database_provider.dart';
 import '../services/sync_service.dart';
 import '../services/sync_api_service.dart';
 
-/// شاشة إدارة المستودعات (مصدر الحقيقة الوحيد للمستودعات).
+/// شاشة إدارة المستودعات (مصدر الحقيقة единственное): كل مستودع هو مادة/مستودع
+/// بحد ذاته — كمية افتتاحية + أسعار بيع/تكلفة ليرة/دولار + اعتماد.
 class WarehousesScreen extends ConsumerStatefulWidget {
   const WarehousesScreen({super.key});
 
@@ -17,6 +18,7 @@ class WarehousesScreen extends ConsumerStatefulWidget {
 class _WarehousesScreenState extends ConsumerState<WarehousesScreen> {
   bool _loading = true;
   List<Map<String, Object?>> _warehouses = [];
+  final Map<int, Map<String, TextEditingController>> _ctrls = {};
 
   @override
   void initState() {
@@ -26,15 +28,40 @@ class _WarehousesScreenState extends ConsumerState<WarehousesScreen> {
 
   Future<void> _load() async {
     final db = ref.read(databaseProvider);
-    final rows = await db.rows('SELECT * FROM warehouses ORDER BY name');
+    final wh = await db.rows('SELECT * FROM warehouses ORDER BY name');
     if (!mounted) return;
     setState(() {
-      _warehouses = rows;
+      _warehouses = wh;
       _loading = false;
     });
+    _ensureControllers();
   }
 
-  Future<void> _add() async {
+  void _ensureControllers() {
+    for (final w in _warehouses) {
+      final id = (w['id'] as num).toInt();
+      _ctrls.putIfAbsent(id, () => {
+            'name': TextEditingController(text: '${w['name'] ?? ''}'),
+            'qty': TextEditingController(text: '${(w['quantity'] as num?)?.toDouble() ?? 0}'),
+            'sale_syp': TextEditingController(text: '${(w['sale_syp'] as num?)?.toDouble() ?? 0}'),
+            'sale_usd': TextEditingController(text: '${(w['sale_usd'] as num?)?.toDouble() ?? 0}'),
+            'cost_syp': TextEditingController(text: '${(w['cost_syp'] as num?)?.toDouble() ?? 0}'),
+            'cost_usd': TextEditingController(text: '${(w['cost_usd'] as num?)?.toDouble() ?? 0}'),
+          });
+      // sync text if not focused? keep simple: set initial only
+      _ctrls[id]!['name']!.text = '${w['name'] ?? ''}';
+      _ctrls[id]!['qty']!.text = '${(w['quantity'] as num?)?.toDouble() ?? 0}';
+      _ctrls[id]!['sale_syp']!.text = '${(w['sale_syp'] as num?)?.toDouble() ?? 0}';
+      _ctrls[id]!['sale_usd']!.text = '${(w['sale_usd'] as num?)?.toDouble() ?? 0}';
+      _ctrls[id]!['cost_syp']!.text = '${(w['cost_syp'] as num?)?.toDouble() ?? 0}';
+      _ctrls[id]!['cost_usd']!.text = '${(w['cost_usd'] as num?)?.toDouble() ?? 0}';
+    }
+    // remove controllers for deleted
+    final ids = _warehouses.map((w) => (w['id'] as num).toInt()).toSet();
+    _ctrls.removeWhere((k, v) => !ids.contains(k));
+  }
+
+  Future<void> _addWarehouse() async {
     final controller = TextEditingController();
     final name = await showDialog<String>(
       context: context,
@@ -73,7 +100,7 @@ class _WarehousesScreenState extends ConsumerState<WarehousesScreen> {
     }
   }
 
-  Future<void> _delete(Map<String, Object?> w) async {
+  Future<void> _deleteWarehouse(Map<String, Object?> w) async {
     final id = (w['id'] as num).toInt();
     final confirmed = await showDialog<bool>(
       context: context,
@@ -90,6 +117,7 @@ class _WarehousesScreenState extends ConsumerState<WarehousesScreen> {
     final db = ref.read(databaseProvider);
     try {
       await db.exec('DELETE FROM warehouses WHERE id=?', [Variable(id)]);
+      _ctrls.remove(id);
       await _pushReferenceData();
       await _load();
     } catch (e) {
@@ -99,6 +127,58 @@ class _WarehousesScreenState extends ConsumerState<WarehousesScreen> {
         );
       }
     }
+  }
+
+  Future<void> _save() async {
+    final db = ref.read(databaseProvider);
+    for (final w in _warehouses) {
+      final id = (w['id'] as num).toInt();
+      final c = _ctrls[id]!;
+      final isApproved = ((w['approved'] as num?)?.toInt() ?? 0) == 1;
+      // الكميات المعتمدة محفوظة — لا نكتب فوقها من حقل معطّل.
+      final qtyToSave = isApproved
+          ? ((w['quantity'] as num?)?.toDouble() ?? 0)
+          : (double.tryParse(c['qty']!.text) ?? 0);
+      await db.exec(
+        'UPDATE warehouses SET name=?, quantity=?, sale_syp=?, sale_usd=?, cost_syp=?, cost_usd=? WHERE id=?',
+        [
+          Variable(c['name']!.text.trim().isEmpty ? '${w['name']}' : c['name']!.text.trim()),
+          Variable(qtyToSave),
+          Variable(double.tryParse(c['sale_syp']!.text) ?? 0),
+          Variable(double.tryParse(c['sale_usd']!.text) ?? 0),
+          Variable(double.tryParse(c['cost_syp']!.text) ?? 0),
+          Variable(double.tryParse(c['cost_usd']!.text) ?? 0),
+          Variable(id),
+        ],
+      );
+    }
+    await _pushReferenceData();
+    await _load();
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('تم حفظ بيانات المستودعات')));
+    }
+  }
+
+  Future<void> _approveQuantities() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('اعتماد'),
+        content: const Text('بعد الاعتماد لن يمكن تعديل كميات المستودعات يدوياً. الأسعاب تبقى قابلة للتعديل.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('إلغاء')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('اعتماد')),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    final db = ref.read(databaseProvider);
+    await db.approveOpeningStock();
+    await db.exec('UPDATE warehouses SET approved=1 WHERE approved=0 OR approved IS NULL');
+    await _pushReferenceData();
+    await _load();
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('تم اعتماد الكميات')));
   }
 
   Future<void> _pushReferenceData() async {
@@ -125,47 +205,77 @@ class _WarehousesScreenState extends ConsumerState<WarehousesScreen> {
               const Icon(Icons.warehouse_outlined, size: 48, color: Colors.grey),
               const SizedBox(height: 12),
               const Text(
-                'لا توجد مستودعات مضافة حالياً — يجب إضافة مستودعات من شاشة المستودعات أولاً',
+                'لا توجد مستودعات مضافة حالياً — يجب إضافة مستودعات من شاشة المستودعات أولاً لتتمكن من إسنادها للحسابات',
                 textAlign: TextAlign.center,
                 style: TextStyle(color: Colors.deepOrange, fontWeight: FontWeight.bold),
               ),
               const SizedBox(height: 16),
-              FilledButton.icon(onPressed: _add, icon: const Icon(Icons.add), label: const Text('إضافة مستودع')),
+              FilledButton.icon(onPressed: _addWarehouse, icon: const Icon(Icons.add), label: const Text('إضافة مستودع')),
             ],
           ),
         ),
       );
     }
-    return Column(
-      children: [
-        Padding(
-          padding: const EdgeInsets.all(12),
-          child: Align(
-            alignment: Alignment.centerLeft,
-            child: FilledButton.icon(onPressed: _add, icon: const Icon(Icons.add), label: const Text('إضافة مستودع')),
+    return Padding(
+      padding: const EdgeInsets.all(12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              const Text('المستودعات', style: TextStyle(fontWeight: FontWeight.bold)),
+              const Spacer(),
+              OutlinedButton.icon(
+                onPressed: _addWarehouse,
+                icon: const Icon(Icons.add),
+                label: const Text('إضافة مستودع'),
+              ),
+            ],
           ),
-        ),
-        Expanded(
-          child: ListView.separated(
-            padding: const EdgeInsets.all(12),
-            itemCount: _warehouses.length,
-            separatorBuilder: (_, __) => const SizedBox(height: 8),
-            itemBuilder: (context, i) {
-              final w = _warehouses[i];
-              return Card(
-                child: ListTile(
-                  leading: const Icon(Icons.warehouse_outlined),
-                  title: Text('${w['name'] ?? ''}'),
-                  trailing: IconButton(
-                    icon: const Icon(Icons.delete_outline, color: Colors.red),
-                    onPressed: () => _delete(w),
-                  ),
-                ),
-              );
-            },
+          const SizedBox(height: 8),
+          Expanded(
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: DataTable(
+                columns: const [
+                  DataColumn(label: Text('اسم المستودع')),
+                  DataColumn(label: Text('كمية افتتاحية')),
+                  DataColumn(label: Text('بيع SYP')),
+                  DataColumn(label: Text('بيع USD')),
+                  DataColumn(label: Text('كلفة SYP')),
+                  DataColumn(label: Text('كلفة USD')),
+                  DataColumn(label: Text('حذف')),
+                ],
+                rows: _warehouses.map((w) {
+                  final id = (w['id'] as num).toInt();
+                  final c = _ctrls[id]!;
+                  final isApproved = ((w['approved'] as num?)?.toInt() ?? 0) == 1;
+                  return DataRow(cells: [
+                    DataCell(SizedBox(width: 140, child: TextField(controller: c['name']))),
+                    DataCell(SizedBox(width: 90, child: TextField(controller: c['qty'], keyboardType: TextInputType.number, enabled: !isApproved))),
+                    DataCell(SizedBox(width: 90, child: TextField(controller: c['sale_syp'], keyboardType: TextInputType.number))),
+                    DataCell(SizedBox(width: 90, child: TextField(controller: c['sale_usd'], keyboardType: TextInputType.number))),
+                    DataCell(SizedBox(width: 90, child: TextField(controller: c['cost_syp'], keyboardType: TextInputType.number))),
+                    DataCell(SizedBox(width: 90, child: TextField(controller: c['cost_usd'], keyboardType: TextInputType.number))),
+                    DataCell(IconButton(
+                      icon: const Icon(Icons.delete_outline, color: Colors.red),
+                      onPressed: () => _deleteWarehouse(w),
+                    )),
+                  ]);
+                }).toList(),
+              ),
+            ),
           ),
-        ),
-      ],
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              FilledButton.icon(onPressed: _save, icon: const Icon(Icons.save), label: const Text('حفظ')),
+              const SizedBox(width: 8),
+              OutlinedButton.icon(onPressed: _approveQuantities, icon: const Icon(Icons.check_circle_outline), label: const Text('اعتماد')),
+            ],
+          ),
+        ],
+      ),
     );
   }
 }

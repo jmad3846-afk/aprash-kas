@@ -7,7 +7,7 @@ part 'app_database.g.dart';
 class AppDatabase extends _$AppDatabase {
   AppDatabase() : super(driftDatabase(name: 'elyon_accounting'));
   @override
-  int get schemaVersion => 16;
+  int get schemaVersion => 18;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -16,7 +16,7 @@ class AppDatabase extends _$AppDatabase {
             await customStatement(sql);
           }
           for (final sql in _mtnSchema) { await customStatement(sql); }
-          await customStatement('CREATE TABLE warehouses(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL UNIQUE)');
+          await customStatement('CREATE TABLE warehouses(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL UNIQUE,quantity REAL NOT NULL DEFAULT 0,sale_syp REAL NOT NULL DEFAULT 0,sale_usd REAL NOT NULL DEFAULT 0,cost_syp REAL NOT NULL DEFAULT 0,cost_usd REAL NOT NULL DEFAULT 0,approved INTEGER NOT NULL DEFAULT 0)');
           await customStatement('CREATE TABLE warehouse_product_stock(warehouse_id INTEGER NOT NULL REFERENCES warehouses(id),product_id INTEGER NOT NULL REFERENCES products(id),quantity REAL NOT NULL DEFAULT 0,PRIMARY KEY(warehouse_id,product_id))');
           await customStatement('CREATE TABLE mtn_vehicle_refuels(id INTEGER PRIMARY KEY AUTOINCREMENT,vehicle_id INTEGER NOT NULL REFERENCES mtn_vehicles(id) ON DELETE CASCADE,quantity REAL NOT NULL,refuel_date TEXT NOT NULL,memo TEXT,job_id INTEGER REFERENCES mtn_driver_jobs(id) ON DELETE SET NULL)');
           await customStatement(
@@ -184,6 +184,22 @@ class AppDatabase extends _$AppDatabase {
               await customStatement("INSERT OR IGNORE INTO cashboxes(code,name,currency,owner_type,is_system) VALUES(?,?,?,?,1)", [code,name,currency,'system']);
             }
           }
+          if (from < 17) {
+            await addColumnIfMissing('warehouses', 'quantity', 'ALTER TABLE warehouses ADD COLUMN quantity REAL NOT NULL DEFAULT 0');
+            await addColumnIfMissing('warehouses', 'sale_syp', 'ALTER TABLE warehouses ADD COLUMN sale_syp REAL NOT NULL DEFAULT 0');
+            await addColumnIfMissing('warehouses', 'sale_usd', 'ALTER TABLE warehouses ADD COLUMN sale_usd REAL NOT NULL DEFAULT 0');
+            await addColumnIfMissing('warehouses', 'cost_syp', 'ALTER TABLE warehouses ADD COLUMN cost_syp REAL NOT NULL DEFAULT 0');
+            await addColumnIfMissing('warehouses', 'cost_usd', 'ALTER TABLE warehouses ADD COLUMN cost_usd REAL NOT NULL DEFAULT 0');
+            await addColumnIfMissing('warehouses', 'approved', 'ALTER TABLE warehouses ADD COLUMN approved INTEGER NOT NULL DEFAULT 0');
+          }
+          if (from < 18) {
+            // تحويل الحالة العامة (stock_approved) إلى حالة لكل مستودع: المستودعات
+            // الموجودة أثناء الاعتماد العام تُعتبر معتمدة، والمستودعات الجديدة تبقى غير معتمدة.
+            final approved = await customSelect("SELECT value FROM app_settings WHERE key='stock_approved'").get();
+            if (approved.isNotEmpty && approved.first.data['value'] == '1') {
+              await customStatement('UPDATE warehouses SET approved=1 WHERE approved=0 OR approved IS NULL');
+            }
+          }
         },
       );
 
@@ -294,7 +310,7 @@ class AppDatabase extends _$AppDatabase {
   Future<void> addWarehouse(String name) async {
     final trimmed = name.trim();
     if (trimmed.isEmpty) throw Exception('أدخل اسم المستودع');
-    await exec('INSERT INTO warehouses(name) VALUES(?)', [Variable(trimmed)]);
+    await exec('INSERT INTO warehouses(name,approved) VALUES(?,0)', [Variable(trimmed)]);
   }
 
   Future<void> resetAllData() async => transaction(() async {

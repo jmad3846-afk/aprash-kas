@@ -36,7 +36,7 @@ class SyncController extends Controller
                 );
             }])
             ->orderBy('name')
-            ->get(['id', 'external_id', 'name', 'is_active']);
+            ->get(['id', 'external_id', 'name', 'is_active', 'quantity', 'sale_price_syp', 'sale_price_usd', 'purchase_price_syp', 'purchase_price_usd', 'approved']);
 
         return response()->json([
             'parties' => Party::orderBy('name')->get([
@@ -85,6 +85,12 @@ class SyncController extends Controller
             'warehouses.*.id' => ['nullable', 'integer'],
             'warehouses.*.external_id' => ['nullable', 'string', 'max:64'],
             'warehouses.*.name' => ['required', 'string', 'max:255'],
+            'warehouses.*.quantity' => ['nullable', 'numeric', 'min:0'],
+            'warehouses.*.sale_price_syp' => ['nullable', 'numeric', 'min:0'],
+            'warehouses.*.sale_price_usd' => ['nullable', 'numeric', 'min:0'],
+            'warehouses.*.purchase_price_syp' => ['nullable', 'numeric', 'min:0'],
+            'warehouses.*.purchase_price_usd' => ['nullable', 'numeric', 'min:0'],
+            'warehouses.*.approved' => ['nullable', 'boolean'],
 
             'prices' => ['nullable', 'array'],
             'prices.*.warehouse_id' => ['nullable', 'integer'],
@@ -145,7 +151,16 @@ class SyncController extends Controller
                 if (! $warehouse) {
                     $warehouse = Warehouse::where('name', $row['name'])->first();
                 }
-                $payload = ['name' => $row['name'], 'is_active' => true];
+                $payload = [
+                    'name' => $row['name'],
+                    'is_active' => true,
+                    'quantity' => $row['quantity'] ?? ($warehouse?->quantity ?? 0),
+                    'sale_price_syp' => $row['sale_price_syp'] ?? ($warehouse?->sale_price_syp ?? 0),
+                    'sale_price_usd' => $row['sale_price_usd'] ?? ($warehouse?->sale_price_usd ?? 0),
+                    'purchase_price_syp' => $row['purchase_price_syp'] ?? ($warehouse?->purchase_price_syp ?? 0),
+                    'purchase_price_usd' => $row['purchase_price_usd'] ?? ($warehouse?->purchase_price_usd ?? 0),
+                    'approved' => $row['approved'] ?? ($warehouse?->approved ?? false),
+                ];
                 if (! empty($row['external_id'])) $payload['external_id'] = $row['external_id'];
                 $warehouse ? $warehouse->update($payload) : Warehouse::create($payload);
                 $counts['warehouses']++;
