@@ -184,6 +184,11 @@ class AppController extends ChangeNotifier {
         return 'يجب تقديم طلب بدء الوردية وانتظار موافقة المحاسب على سطح المكتب قبل تسجيل المصروفات أو الفواتير.';
       }
       movement = movement.copyWith(shiftUuid: shift.uuid);
+    } else if (user?.isStation == true) {
+      final shift = currentShift;
+      if (shift != null && shift.status == 'open') {
+        movement = movement.copyWith(shiftUuid: shift.uuid);
+      }
     }
     await LocalDb.saveMovement(movement);
     pendingCount = LocalDb.pendingCount;
@@ -194,7 +199,48 @@ class AppController extends ChangeNotifier {
     if (result == null && accountBlocked) {
       return 'تم حفظ الحركة محلياً، لكن الحساب معطّل — ستُزامَن لاحقاً عند إعادة التفعيل.';
     }
+    if (result == null) {
+      return 'تم الحفظ على هذا الجهاز، وتعذرت المزامنة الآن. ستظهر الحركة في رصيد المحفظة وتُزامَن عند عودة الاتصال.';
+    }
     return null;
+  }
+
+  /// أرصدة الصناديق الأربعة مع عرض الحركات المحلية غير المرفوعة مرة واحدة.
+  Future<List<Map<String, dynamic>>> walletBalances() async {
+    final response = await _api.walletSummary();
+    final totals = <String, double>{
+      'GENERAL_SYP': 0, 'GENERAL_USD': 0, 'SHAM_SYP': 0, 'SHAM_USD': 0,
+    };
+    for (final row in (response['balances'] as List? ?? [])) {
+      if (row is! Map) continue;
+      final code = '${row['cashbox_code'] ?? ''}';
+      final rawBalance = row['balance'];
+      final balance = rawBalance is num ? rawBalance.toDouble() : double.tryParse('$rawBalance') ?? 0;
+      if (totals.containsKey(code)) totals[code] = balance;
+    }
+    if (user?.isWorker == true || user?.isStation == true) {
+      for (final movement in LocalDb.getMovements().where((m) => m.syncStatus == Movement.statusPending)) {
+        if (movement.isInvoice && movement.type == 'sale') {
+          final entries = movement.payments.isNotEmpty
+              ? movement.payments
+              : movement.paymentType == 'cash'
+                  ? [{'cashbox_code': movement.cashbox ?? 'GENERAL_${movement.currency}', 'amount': movement.totalAmount, 'currency': movement.currency}]
+                  : const <Map<String, dynamic>>[];
+          for (final entry in entries) {
+            final code = '${entry['cashbox_code'] ?? ''}';
+            if (totals.containsKey(code)) totals[code] = totals[code]! + ((entry['amount'] as num?)?.toDouble() ?? 0);
+          }
+        } else if (!movement.isInvoice && movement.type == 'expense') {
+          final code = movement.cashbox ?? '';
+          if (totals.containsKey(code)) totals[code] = totals[code]! - movement.amount;
+        }
+      }
+    }
+    return totals.entries.map((e) => {
+      'cashbox_code': e.key,
+      'currency': e.key.endsWith('_USD') ? 'USD' : 'SYP',
+      'balance': e.value,
+    }).toList();
   }
 
   List<Movement> get movements => LocalDb.getMovements();

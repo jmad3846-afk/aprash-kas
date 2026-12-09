@@ -249,7 +249,7 @@ class SyncController extends Controller
             'vouchers.*.type' => ['required', Rule::in(['expense', 'income', 'receipt', 'payment'])],
             'vouchers.*.party_id' => ['nullable', 'integer', 'exists:parties,id'],
             'vouchers.*.currency' => ['nullable', Rule::in(['SYP', 'USD'])],
-            'vouchers.*.cashbox' => ['nullable', 'string', 'max:50'],
+            'vouchers.*.cashbox' => ['nullable', 'string', Rule::in(['GENERAL_SYP','GENERAL_USD','SHAM_SYP','SHAM_USD'])],
             'vouchers.*.shift_id' => ['nullable', 'integer'],
             'vouchers.*.shift_uuid' => ['nullable', 'string', 'max:64'],
             'vouchers.*.amount' => ['required', 'numeric', 'min:0'],
@@ -368,15 +368,16 @@ class SyncController extends Controller
         $user = $request->user();
         DB::transaction(function () use ($data, $accountId, $user, &$counts) {
             $activeShiftId = function (array &$entry) use ($accountId, $user) {
-                if (! $user->isWorker()) {
+                if (! $user->isWorker() && ! $user->isStation()) {
                     unset($entry['shift_uuid']);
                     return;
                 }
                 $uuid = $entry['shift_uuid'] ?? null;
+                if ($user->isStation() && ! $uuid) return;
                 $shift = $uuid
                     ? Shift::where('uuid', $uuid)->where('account_id', $accountId)->first()
                     : null;
-                if (! $shift || $shift->status !== Shift::STATUS_OPEN || $shift->start_approval_status !== Shift::APPROVAL_APPROVED) {
+                if (! $shift || $shift->status !== Shift::STATUS_OPEN || ($user->isWorker() && $shift->start_approval_status !== Shift::APPROVAL_APPROVED)) {
                     throw ValidationException::withMessages([
                         'shift' => 'يجب انتظار موافقة المحاسب على بدء الوردية قبل تسجيل أي حركة تشغيلية.',
                     ]);
@@ -401,6 +402,15 @@ class SyncController extends Controller
                 $invoiceData['approval_status'] = PendingInvoice::STATUS_PENDING;
                 $invoiceData['total_amount'] = $invoiceData['total_amount']
                     ?? collect($items)->sum(fn ($i) => (float) ($i['total'] ?? 0));
+
+                // Older Mobile versions sent a cash type and one cashbox without a split list.
+                if (empty($payments) && ($invoiceData['payment_type'] ?? 'cash') === 'cash') {
+                    $legacyCode = $invoiceData['cashbox'] ?? 'GENERAL_' . $invoiceData['currency'];
+                    if (! in_array($legacyCode, ['GENERAL_SYP','GENERAL_USD','SHAM_SYP','SHAM_USD'], true)) {
+                        $legacyCode = 'GENERAL_' . $invoiceData['currency'];
+                    }
+                    $payments[] = ['cashbox_code' => $legacyCode, 'currency' => str_ends_with($legacyCode, '_USD') ? 'USD' : 'SYP', 'amount' => (float) $invoiceData['total_amount'], 'invoice_amount' => (float) $invoiceData['total_amount']];
+                }
 
                 foreach ($payments as &$payment) {
                     $walletCurrency = str_ends_with($payment['cashbox_code'], '_USD') ? 'USD' : 'SYP';
@@ -466,6 +476,12 @@ class SyncController extends Controller
                 $voucherData['account_id'] = $accountId;
                 $activeShiftId($voucherData);
                 $voucherData['currency'] = $voucherData['currency'] ?? 'SYP';
+                if (($user->isWorker() || $user->isStation()) && $voucherData['type'] === 'expense') {
+                    $expectedCurrency = str_ends_with($voucherData['cashbox'] ?? '', '_USD') ? 'USD' : 'SYP';
+                    if (empty($voucherData['cashbox']) || $expectedCurrency !== $voucherData['currency']) {
+                        throw ValidationException::withMessages(['vouchers' => 'اختر صندوق المحفظة الصحيح المطابق لعملة المصروف.']);
+                    }
+                }
                 $voucherData['approval_status'] = PendingVoucher::STATUS_PENDING;
 
                 $voucher = PendingVoucher::create($voucherData);

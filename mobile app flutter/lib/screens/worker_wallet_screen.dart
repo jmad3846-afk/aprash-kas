@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:uuid/uuid.dart';
@@ -12,9 +14,10 @@ class WorkerWalletScreen extends StatefulWidget {
   State<WorkerWalletScreen> createState() => _WorkerWalletScreenState();
 }
 
-class _WorkerWalletScreenState extends State<WorkerWalletScreen> {
+class _WorkerWalletScreenState extends State<WorkerWalletScreen> with WidgetsBindingObserver {
   List<Map<String, dynamic>> _balances = [];
   bool _loading = false;
+  Timer? _refreshTimer;
   static const _wallets = <String, String>{
     'GENERAL_SYP': 'عام سوري', 'GENERAL_USD': 'عام دولار',
     'SHAM_SYP': 'شام كاش سوري', 'SHAM_USD': 'شام كاش دولار',
@@ -23,19 +26,34 @@ class _WorkerWalletScreenState extends State<WorkerWalletScreen> {
   @override
   void initState() {
     super.initState();
-    _load();
+    WidgetsBinding.instance.addObserver(this);
+    _load(showLoading: true);
+    _refreshTimer = Timer.periodic(const Duration(seconds: 8), (_) => _load());
   }
 
-  Future<void> _load() async {
-    setState(() => _loading = true);
+  @override
+  void dispose() {
+    _refreshTimer?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) _load();
+  }
+
+  Future<void> _load({bool showLoading = false}) async {
+    if (showLoading && mounted) setState(() => _loading = true);
     try {
-      final res = await context.read<AppController>().api.walletSummary();
+      final balances = await context.read<AppController>().walletBalances();
+      if (!mounted) return;
       setState(() {
-        _balances = (res['balances'] as List? ?? []).cast<Map<String, dynamic>>();
+        _balances = balances;
         _loading = false;
       });
     } catch (_) {
-      setState(() => _loading = false);
+      if (mounted) setState(() => _loading = false);
     }
   }
 
@@ -114,7 +132,7 @@ class _WorkerWalletScreenState extends State<WorkerWalletScreen> {
       appBar: AppBar(title: const Text('محفظة العامل')),
       body: _loading
           ? const Center(child: CircularProgressIndicator())
-          : ListView(
+          : RefreshIndicator(onRefresh: _load, child: ListView(
               padding: const EdgeInsets.all(16),
               children: [
                 const Text('الأرصدة (من السيرفر)', style: TextStyle(fontWeight: FontWeight.bold)),
@@ -141,7 +159,7 @@ class _WorkerWalletScreenState extends State<WorkerWalletScreen> {
                 const SizedBox(height: 8),
                 const Text('التصفير (zeroing) يتم при إغلاق الوردية / تسوية على الديسكتوب.', style: TextStyle(fontSize: 12, color: Colors.grey)),
               ],
-            ),
+            )),
     );
   }
 }
