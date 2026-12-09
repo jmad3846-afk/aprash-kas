@@ -173,6 +173,20 @@ class _WarehousesScreenState extends ConsumerState<WarehousesScreen> {
     );
     if (confirmed != true) return;
     final db = ref.read(databaseProvider);
+    // احفظ الكيات المدخلة حالياً للمستودعات غير المعتمدة قبل الاعتماد،
+    // كي لا تُفقد التغييرات غير المحفوظة عند قفل الحقول.
+    for (final w in _warehouses) {
+      final id = (w['id'] as num).toInt();
+      final isApproved = ((w['approved'] as num?)?.toInt() ?? 0) == 1;
+      if (isApproved) continue;
+      final c = _ctrls[id];
+      if (c == null) continue;
+      final qty = double.tryParse(c['qty']!.text) ?? 0;
+      await db.exec(
+        'UPDATE warehouses SET quantity=? WHERE id=?',
+        [Variable(qty), Variable(id)],
+      );
+    }
     await db.approveOpeningStock();
     await db.exec('UPDATE warehouses SET approved=1 WHERE approved=0 OR approved IS NULL');
     await _pushReferenceData();
