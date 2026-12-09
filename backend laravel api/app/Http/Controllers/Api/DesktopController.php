@@ -278,6 +278,76 @@ class DesktopController extends Controller
     }
 
     /**
+     * GET /api/desktop/warehouse-cashbox-balances
+     * احصائيات المظاريف المستودعات والصناديق النقدية المدمجة عبر جميع الحسابات.
+     * يعرض الحالة الفعلية للأرصدة والقيم للمدير العام.
+     */
+    public function warehouseCashboxBalances() {
+        // 1) المستودعات: كمية البداية + تعديلات الفواتير المعتمدة (approved only)
+        $warehouses = DB::table('warehouses as w')
+            ->select('w.*')
+            ->get();
+
+        // التعديلات من الفواتير المعتمدة لكل مستودع (كمية الزيادة/الخفض)
+        $invoiceAdj = DB::table('pending_invoice_items as ii')
+            ->selectRaw('ii.warehouse_external_id as wh_id, SUM(ii.quantity) as total_adj')
+            ->whereRaw(' EXISTS (SELECT 1 FROM pending_invoices i WHERE i.id = ii.pending_invoice_id AND i.approval_status = \'approved\' )')
+            ->groupBy('ii.warehouse_external_id')
+            ->get();
+
+        $adjMap = [];
+        foreach ($invoiceAdj as $a) {
+            $adjMap[$a->wh_id] = (float)($a->total_adj ?? 0);
+        }
+
+        $result['warehouses'] = [];
+        foreach ($warehouses as $w) {
+            $eid = $w->external_id ?? $w->id;
+            $adj = $adjMap[$eid] ?? 0;
+            $finalQty = max(0, ($w->quantity ?? 0) + $adj);
+
+            $result['warehouses'][] = [
+                'external_id' => $eid,
+                'name' => $w->name,
+                'quantity' => $finalQty,
+                'sale_price_syp' => $w->sale_price_syp ?? 0,
+                'sale_price_usd' => $w->sale_price_usd ?? 0,
+                'purchase_price_syp' => $w->purchase_price_syp ?? 0,
+                'purchase_price_usd' => $w->purchase_price_usd ?? 0,
+                'approved' => $w->approved == 1,
+            ];
+        }
+
+        // 2) الصناديق النقدية: الأرصدة الحالية (بلا تنقلات للخروج، العرض net الراهن)
+        $cashboxes = DB::table('cashboxes as c')
+            ->select('c.*')
+            ->get();
+
+        $result['cashboxes'] = [];
+        foreach ($cashboxes as $c) {
+            $balSyp = DB::table('worker_wallet_entries as wwe')
+                ->where('wwe.cashbox_code', $c->code)
+                ->where('wwe.currency', 'SYP')
+                ->sum('amount') ?? 0;
+
+            $balUsd = DB::table('worker_wallet_entries as wwe')
+                ->where('wwe.cashbox_code', $c->code)
+                ->where('wwe.currency', 'USD')
+                ->sum('amount') ?? 0;
+
+            $result['cashboxes'][] = [
+                'code' => $c->code,
+                'name' => $c->name,
+                'currency' => $c->currency,
+                'balance_syp' => $balSyp,
+                'balance_usd' => $balUsd,
+            ];
+        }
+
+        return response()->json($result);
+    }
+
+    /**
      * GET /api/desktop/accounts
      * جلب كل الحسابات (المستخدمين) مع حالة التفعيل.
      */

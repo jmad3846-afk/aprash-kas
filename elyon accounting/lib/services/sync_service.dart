@@ -157,8 +157,8 @@ class SyncService {
     }
 
     final kind = _mapInvoiceKind('${invoice['type']}');
-    final currencyCode = await currency();
-    final wallet = _walletFor(currencyCode, await cashbox());
+    final currencyCode = '${invoice['currency'] ?? await currency()}';
+    final wallet = _walletFor(currencyCode, '${invoice['cashbox'] ?? await cashbox()}');
     final personId = await _resolvePerson(invoice);
     final items = await _resolveInvoiceItems(invoice);
     final total = (invoice['total_amount'] as num?)?.toDouble() ??
@@ -214,8 +214,8 @@ class SyncService {
 
     final type = '${voucher['type']}';
     final amount = (voucher['amount'] as num).toDouble();
-    final currencyCode = await currency();
-    final wallet = _walletFor(currencyCode, await cashbox());
+    final currencyCode = '${voucher['currency'] ?? await currency()}';
+    final wallet = _walletFor(currencyCode, '${voucher['cashbox'] ?? await cashbox()}');
     final notes = _movementNotes(voucher);
 
     int? localId;
@@ -642,6 +642,113 @@ class SyncService {
   }
 
   // ===== دفع البيانات المرجعية =====
+
+  /// Publishes a current desktop ledger snapshot so the server can combine it
+  /// with approved mobile activity without importing an approved movement twice.
+  Future<Map<String, dynamic>> syncUnifiedBalances() async {
+    final url = await serverUrl();
+    final authToken = await token();
+    if (authToken == null || authToken.isEmpty) {
+      throw SyncApiException('سجّل دخول المدير إلى السيرفر من شاشة المزامنة أولاً.');
+    }
+    api.updateConfig(baseUrl: url, token: authToken);
+
+    final boxes = await db.rows('SELECT code,name FROM cashboxes ORDER BY code');
+    final cashTotals = <String, Map<String, dynamic>>{};
+    for (final box in boxes) {
+      final code = '${box['code']}';
+      cashTotals[code] = {
+        'code': code,
+        'name': '${box['name'] ?? code}',
+        'balance_syp': 0.0,
+        'balance_usd': 0.0,
+      };
+    }
+    final cashRows = await db.rows(
+      'SELECT cashbox,currency,SUM(amount) balance FROM cash_movements GROUP BY cashbox,currency',
+    );
+    for (final row in cashRows) {
+      final code = '${row['cashbox']}';
+      final currencyCode = '${row['currency']}';
+      final entry = cashTotals.putIfAbsent(code, () => {
+            'code': code,
+            'name': code,
+            'balance_syp': 0.0,
+            'balance_usd': 0.0,
+          });
+      final key = currencyCode == 'USD' ? 'balance_usd' : 'balance_syp';
+      entry[key] = (entry[key] as num).toDouble() + ((row['balance'] as num?)?.toDouble() ?? 0);
+    }
+    final walletRows = await db.rows(
+      "SELECT cashbox_code,currency,SUM(amount) balance FROM worker_wallet_ledger WHERE approval_status='approved' GROUP BY cashbox_code,currency",
+    );
+    for (final row in walletRows) {
+      final code = '${row['cashbox_code']}';
+      final entry = cashTotals.putIfAbsent(code, () => {
+            'code': code,
+            'name': code,
+            'balance_syp': 0.0,
+            'balance_usd': 0.0,
+          });
+      final key = '${row['currency']}' == 'USD' ? 'balance_usd' : 'balance_syp';
+      entry[key] = (entry[key] as num).toDouble() + ((row['balance'] as num?)?.toDouble() ?? 0);
+    }
+
+    final warehouseRows = await db.rows(
+      'SELECT w.id warehouse_id,w.name warehouse_name,w.quantity opening_quantity,'
+      'w.cost_syp legacy_cost_syp,w.cost_usd legacy_cost_usd,w.sale_syp legacy_sale_syp,w.sale_usd legacy_sale_usd,'
+      'p.id item_id,p.name item_name,u.name unit_name,COALESCE(s.quantity,0) quantity,'
+      'COALESCE(pr.cost_syp,p.cost_syp,0) cost_syp,COALESCE(pr.cost_usd,p.cost_usd,0) cost_usd,'
+      'COALESCE(pr.sale_syp,p.sale_syp,0) sale_syp,COALESCE(pr.sale_usd,p.sale_usd,0) sale_usd '
+      'FROM warehouses w LEFT JOIN warehouse_product_stock s ON s.warehouse_id=w.id '
+      'LEFT JOIN products p ON p.id=s.product_id LEFT JOIN units u ON u.id=p.unit_id '
+      'LEFT JOIN warehouse_product_prices pr ON pr.warehouse_id=w.id AND pr.product_id=p.id '
+      'ORDER BY w.name,p.name',
+    );
+    final warehouses = <String, Map<String, dynamic>>{};
+    for (final row in warehouseRows) {
+      final id = (row['warehouse_id'] as num).toInt();
+      final key = 'desktop_warehouse_$id';
+      final warehouse = warehouses.putIfAbsent(key, () => {
+            'external_id': key,
+            'name': '${row['warehouse_name']}',
+            'legacy_quantity': (row['opening_quantity'] as num?)?.toDouble() ?? 0,
+            'legacy_cost_syp': (row['legacy_cost_syp'] as num?)?.toDouble() ?? 0,
+            'legacy_cost_usd': (row['legacy_cost_usd'] as num?)?.toDouble() ?? 0,
+            'legacy_sale_syp': (row['legacy_sale_syp'] as num?)?.toDouble() ?? 0,
+            'legacy_sale_usd': (row['legacy_sale_usd'] as num?)?.toDouble() ?? 0,
+            'items': <Map<String, dynamic>>[],
+          });
+      if (row['item_id'] == null) continue;
+      (warehouse['items'] as List<Map<String, dynamic>>).add({
+        'item_external_id': 'desktop_item_${row['item_id']}',
+        'name': '${row['item_name']}',
+        'unit': '${row['unit_name'] ?? ''}',
+        'quantity': (row['quantity'] as num?)?.toDouble() ?? 0,
+        'cost_syp': (row['cost_syp'] as num?)?.toDouble() ?? 0,
+        'cost_usd': (row['cost_usd'] as num?)?.toDouble() ?? 0,
+        'sale_syp': (row['sale_syp'] as num?)?.toDouble() ?? 0,
+        'sale_usd': (row['sale_usd'] as num?)?.toDouble() ?? 0,
+      });
+    }
+
+    final appliedRows = await db.rows(
+      'SELECT server_type,server_id FROM sync_approved_movements ORDER BY id',
+    );
+    final snapshot = <String, dynamic>{
+      'captured_at': DateTime.now().toUtc().toIso8601String(),
+      'cashboxes': cashTotals.values.toList(),
+      'warehouses': warehouses.values.toList(),
+      'applied_movement_ids': appliedRows
+          .map((row) => {
+                'type': '${row['server_type']}',
+                'id': (row['server_id'] as num).toInt(),
+              })
+          .toList(),
+    };
+    await api.publishDesktopBalances(snapshot);
+    return await api.fetchUnifiedBalances();
+  }
 
   /// يرسل الموردين/الزبائن والمواد والمستودعات والتسعير والصناديق إلى السيرفر.
   Future<ReferenceSyncResult> pushReferenceData() async {

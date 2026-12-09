@@ -7,6 +7,7 @@ use App\Models\Party;
 use App\Models\PendingInvoice;
 use App\Models\PendingVoucher;
 use App\Models\User;
+use App\Services\UnifiedBalanceService;
 use Illuminate\Support\Facades\DB;
 
 class AdminController extends Controller
@@ -16,7 +17,7 @@ class AdminController extends Controller
      * لوحة متابعة شاملة للمدير: كل الفواتير بجميع أنواعها، المصاريف والإيرادات،
      * أرصدة الموردين/المعتمدين، وحالة الحركات — مجمعة حسب الكازية.
      */
-    public function overview()
+    public function overview(UnifiedBalanceService $balances)
     {
         // ---- الفواتير: تجميع حسب النوع + حالة الاعتماد ----
         $invoiceStats = PendingInvoice::query()
@@ -157,6 +158,7 @@ class AdminController extends Controller
 
         return response()->json([
             'generated_at' => now()->toIso8601String(),
+            'unified_balances' => $balances->calculate(),
             'financial_summary' => $financialSummary,
             'invoices' => $invoicesByType,
             'vouchers' => $vouchers,

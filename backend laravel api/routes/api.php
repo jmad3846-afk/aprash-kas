@@ -2,6 +2,7 @@
 
 use App\Http\Controllers\Api\AccountManagementController;
 use App\Http\Controllers\Api\AdminController;
+use App\Http\Controllers\Api\AdminBalanceController;
 use App\Http\Controllers\Api\AuthController;
 use App\Http\Controllers\Api\DesktopController;
 use App\Http\Controllers\Api\SyncController;
@@ -61,6 +62,8 @@ Route::middleware(['auth:sanctum', 'account.active', 'admin'])->prefix('desktop'
 */
 Route::middleware(['auth:sanctum', 'account.active', 'admin'])->prefix('admin')->group(function () {
     Route::get('/overview', [AdminController::class, 'overview']);
+    Route::get('/balances', [AdminBalanceController::class, 'show']);
+    Route::post('/balances/desktop-snapshot', [AdminBalanceController::class, 'publishDesktop']);
 
     // إدارة الحسابات: إنشاء / تعديل / تعطيل / حذف
     Route::get('/accounts', [AccountManagementController::class, 'index']);

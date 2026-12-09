@@ -228,6 +228,13 @@ class SyncApiService {
   Future<Map<String, dynamic>> deleteManagedAccount(int accountId) =>
       _request('DELETE', '/admin/accounts/$accountId');
 
+  Future<Map<String, dynamic>> fetchUnifiedBalances() =>
+      _request('GET', '/admin/balances');
+
+  Future<Map<String, dynamic>> publishDesktopBalances(
+    Map<String, dynamic> snapshot,
+  ) => _request('POST', '/admin/balances/desktop-snapshot', body: snapshot);
+
   // ===== Reference data push =====
 
   /// دفع الموردين/الزبائن والمواد والمستودعات والتسعير والصناديق إلى السيرفر.

@@ -1,0 +1,244 @@
+<?php
+
+namespace App\Services;
+
+use Illuminate\Support\Facades\DB;
+
+class UnifiedBalanceService
+{
+    public function snapshotPayload(): ?array
+    {
+        $row = DB::table('desktop_balance_snapshots')->where('source_key', 'elyon-desktop-main')->first();
+        return $row ? json_decode($row->payload, true) : null;
+    }
+
+    public function publishSnapshot(array $payload, int $userId): void
+    {
+        DB::table('desktop_balance_snapshots')->updateOrInsert(
+            ['source_key' => 'elyon-desktop-main'],
+            [
+                'submitted_by' => $userId,
+                'payload' => json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR),
+                'updated_at' => now(),
+                'created_at' => now(),
+            ]
+        );
+    }
+
+    public function calculate(): array
+    {
+        $snapshot = $this->snapshotPayload() ?? [];
+        $applied = collect($snapshot['applied_movement_ids'] ?? [])
+            ->mapWithKeys(fn ($row) => [($row['type'] ?? '') . ':' . ($row['id'] ?? '') => true]);
+
+        // Desktop totals already include movements imported through its approval flow.
+        // Add only approved server records whose IDs are not in that local import ledger.
+        $cash = [];
+        foreach ($snapshot['cashboxes'] ?? [] as $row) {
+            $code = (string) ($row['code'] ?? '');
+            if ($code === '') continue;
+            $cash[$code] = [
+                'code' => $code,
+                'name' => (string) ($row['name'] ?? $code),
+                'balance_syp' => (float) ($row['balance_syp'] ?? 0),
+                'balance_usd' => (float) ($row['balance_usd'] ?? 0),
+            ];
+        }
+        foreach (DB::table('cashboxes')->where('is_active', true)->get() as $box) {
+            $cash[$box->code] ??= ['code' => $box->code, 'name' => $box->name, 'balance_syp' => 0.0, 'balance_usd' => 0.0];
+        }
+        $addCash = function (?string $code, ?string $currency, float $amount) use (&$cash) {
+            $currency = strtoupper($currency ?: 'SYP');
+            $code = $code ?: 'GENERAL_' . $currency;
+            $cash[$code] ??= ['code' => $code, 'name' => $code, 'balance_syp' => 0.0, 'balance_usd' => 0.0];
+            $column = $currency === 'USD' ? 'balance_usd' : 'balance_syp';
+            $cash[$code][$column] += $amount;
+        };
+
+        $invoices = DB::table('pending_invoices')->where('approval_status', 'approved')->get();
+        foreach ($invoices as $invoice) {
+            if ($applied->has('invoice:' . $invoice->id) || ($invoice->payment_type ?? 'cash') !== 'cash') continue;
+            $sign = match ($invoice->type) {
+                'sale', 'purchase_return' => 1.0,
+                'purchase', 'sale_return' => -1.0,
+                default => 0.0,
+            };
+            $addCash($invoice->cashbox, $invoice->currency, $sign * (float) $invoice->total_amount);
+        }
+
+        foreach (DB::table('pending_vouchers')->where('approval_status', 'approved')->get() as $voucher) {
+            if ($applied->has('voucher:' . $voucher->id)) continue;
+            $sign = match ($voucher->type) {
+                'income', 'receipt' => 1.0,
+                'expense', 'payment' => -1.0,
+                default => 0.0,
+            };
+            $addCash($voucher->cashbox, $voucher->currency, $sign * (float) $voucher->amount);
+        }
+
+        foreach (DB::table('cashbox_transfers')->where('status', 'approved')->get() as $transfer) {
+            if ($applied->has('transfer:' . $transfer->id)) continue;
+            $amount = (float) $transfer->amount;
+            $addCash($transfer->from_cashbox_code, $transfer->currency, -$amount);
+            $addCash($transfer->to_cashbox_code, $transfer->currency, $amount);
+        }
+
+        // Standalone wallet opening/adjustment entries are not invoice or voucher
+        // submissions. Include shift-linked entries only after that shift is approved.
+        $walletEntries = DB::table('worker_wallet_entries as e')
+            ->leftJoin('shifts as s', 's.id', '=', 'e.shift_id')
+            ->whereIn('e.kind', ['opening', 'adjustment', 'closing'])
+            ->where(function ($query) {
+                $query->whereNull('e.shift_id')->orWhere('s.approval_status', 'approved');
+            })
+            ->select('e.cashbox_code', 'e.currency', 'e.amount')
+            ->get();
+        foreach ($walletEntries as $entry) {
+            $addCash($entry->cashbox_code, $entry->currency, (float) $entry->amount);
+        }
+
+        $warehouses = [];
+        foreach (DB::table('warehouses')->where('is_active', true)->get() as $row) {
+            $key = $row->external_id ?: (string) $row->id;
+            $warehouses[$key] = [
+                'external_id' => $key,
+                'name' => $row->name,
+                'items' => [],
+                'legacy_quantity' => (float) ($row->quantity ?? 0),
+                'legacy_cost_syp' => (float) ($row->purchase_price_syp ?? 0),
+                'legacy_cost_usd' => (float) ($row->purchase_price_usd ?? 0),
+                'legacy_sale_syp' => (float) ($row->sale_price_syp ?? 0),
+                'legacy_sale_usd' => (float) ($row->sale_price_usd ?? 0),
+                'desktop_item_count' => 0,
+                'opening_stock_approved' => (bool) ($row->approved ?? false),
+            ];
+        }
+        foreach ($snapshot['warehouses'] ?? [] as $row) {
+            $key = (string) ($row['external_id'] ?? '');
+            if ($key === '') continue;
+            $warehouses[$key] ??= ['external_id' => $key, 'name' => (string) ($row['name'] ?? $key), 'items' => [], 'legacy_quantity' => 0.0, 'legacy_cost_syp' => 0.0, 'legacy_cost_usd' => 0.0, 'legacy_sale_syp' => 0.0, 'legacy_sale_usd' => 0.0, 'desktop_item_count' => 0, 'opening_stock_approved' => false];
+            $warehouses[$key]['name'] = (string) ($row['name'] ?? $warehouses[$key]['name']);
+            $warehouses[$key]['legacy_quantity'] = (float) ($row['legacy_quantity'] ?? $warehouses[$key]['legacy_quantity']);
+            foreach (['legacy_cost_syp', 'legacy_cost_usd', 'legacy_sale_syp', 'legacy_sale_usd'] as $field) {
+                $warehouses[$key][$field] = (float) ($row[$field] ?? $warehouses[$key][$field]);
+            }
+            foreach ($row['items'] ?? [] as $item) {
+                $itemKey = (string) ($item['item_external_id'] ?? ('desktop_item_' . ($item['item_id'] ?? '')));
+                if ($itemKey === 'desktop_item_') continue;
+                $warehouses[$key]['items'][$itemKey] = [
+                    'item_external_id' => $itemKey,
+                    'name' => (string) ($item['name'] ?? ''),
+                    'unit' => (string) ($item['unit'] ?? ''),
+                    'quantity' => (float) ($item['quantity'] ?? 0),
+                    'cost_syp' => (float) ($item['cost_syp'] ?? 0),
+                    'cost_usd' => (float) ($item['cost_usd'] ?? 0),
+                    'sale_syp' => (float) ($item['sale_syp'] ?? 0),
+                    'sale_usd' => (float) ($item['sale_usd'] ?? 0),
+                ];
+                $warehouses[$key]['desktop_item_count']++;
+            }
+        }
+
+        $mobileItems = DB::table('pending_invoice_items as ii')
+            ->join('pending_invoices as pi', 'pi.id', '=', 'ii.pending_invoice_id')
+            ->leftJoin('warehouses as w', function ($join) {
+                $join->on('w.id', '=', 'ii.warehouse_external_id')
+                    ->orOn('w.external_id', '=', 'ii.warehouse_external_id');
+            })
+            ->leftJoin('items as it', 'it.id', '=', 'ii.item_id')
+            ->where('pi.approval_status', 'approved')
+            ->select('pi.id as invoice_id', 'pi.type', 'ii.quantity', 'ii.item_name', 'ii.item_id', 'ii.warehouse_external_id',
+                'w.id as warehouse_id', 'w.external_id as warehouse_external', 'w.name as warehouse_name',
+                'it.external_id as item_external', 'it.name as reference_item_name', 'it.unit as reference_unit',
+                'it.purchase_price', 'it.purchase_price_usd', 'it.sale_price', 'it.sale_price_usd')
+            ->get();
+        foreach ($mobileItems as $line) {
+            if ($applied->has('invoice:' . $line->invoice_id)) continue;
+            $warehouseKey = $line->warehouse_external ?: ($line->warehouse_id ? (string) $line->warehouse_id : (string) ($line->warehouse_external_id ?? ''));
+            if ($warehouseKey === '') continue;
+            $warehouses[$warehouseKey] ??= ['external_id' => $warehouseKey, 'name' => $line->warehouse_name ?: 'مستودع ' . $warehouseKey, 'items' => [], 'legacy_quantity' => 0.0, 'legacy_cost_syp' => 0.0, 'legacy_cost_usd' => 0.0, 'legacy_sale_syp' => 0.0, 'legacy_sale_usd' => 0.0, 'desktop_item_count' => 0, 'opening_stock_approved' => false];
+            $itemKey = $line->item_external ?: (string) ($line->item_id ? 'server_item_' . $line->item_id : 'name_' . $line->item_name);
+            $item = &$warehouses[$warehouseKey]['items'][$itemKey];
+            $item ??= [
+                'item_external_id' => $itemKey,
+                'name' => $line->reference_item_name ?: ($line->item_name ?: 'مادة'),
+                'unit' => $line->reference_unit ?: '',
+                'quantity' => 0.0,
+                'cost_syp' => (float) ($line->purchase_price ?? 0),
+                'cost_usd' => (float) ($line->purchase_price_usd ?? 0),
+                'sale_syp' => (float) ($line->sale_price ?? 0),
+                'sale_usd' => (float) ($line->sale_price_usd ?? 0),
+            ];
+            $direction = match ($line->type) {
+                'sale', 'purchase_return' => -1.0,
+                'purchase', 'sale_return' => 1.0,
+                default => 0.0,
+            };
+            $item['quantity'] += $direction * (float) $line->quantity;
+            unset($item);
+        }
+
+        $warehouseRows = [];
+        $warehouseTotals = ['cost_syp' => 0.0, 'cost_usd' => 0.0, 'sale_syp' => 0.0, 'sale_usd' => 0.0];
+        foreach ($warehouses as $warehouse) {
+            $items = array_values($warehouse['items']);
+            $qty = array_sum(array_column($items, 'quantity'));
+            if (($warehouse['desktop_item_count'] ?? 0) === 0) $qty += $warehouse['legacy_quantity'];
+            $totals = ['cost_syp' => 0.0, 'cost_usd' => 0.0, 'sale_syp' => 0.0, 'sale_usd' => 0.0];
+            foreach ($items as &$item) {
+                foreach (['cost_syp', 'cost_usd', 'sale_syp', 'sale_usd'] as $field) {
+                    $value = $item['quantity'] * $item[$field];
+                    $item[$field . '_value'] = $value;
+                    $totals[$field] += $value;
+                }
+            }
+            unset($item);
+            if (($warehouse['desktop_item_count'] ?? 0) === 0) {
+                $totals['cost_syp'] += $warehouse['legacy_quantity'] * $warehouse['legacy_cost_syp'];
+                $totals['cost_usd'] += $warehouse['legacy_quantity'] * $warehouse['legacy_cost_usd'];
+                $totals['sale_syp'] += $warehouse['legacy_quantity'] * $warehouse['legacy_sale_syp'];
+                $totals['sale_usd'] += $warehouse['legacy_quantity'] * $warehouse['legacy_sale_usd'];
+            }
+            foreach ($totals as $field => $value) $warehouseTotals[$field] += $value;
+            $warehouseRows[] = [
+                'external_id' => $warehouse['external_id'], 'name' => $warehouse['name'],
+                'quantity' => $qty, 'items' => $items, 'valuation' => $totals,
+                'opening_stock_approved' => $warehouse['opening_stock_approved'],
+            ];
+        }
+
+        $cashRows = array_values($cash);
+        $cashTotals = ['balance_syp' => 0.0, 'balance_usd' => 0.0];
+        foreach ($cashRows as $row) {
+            $cashTotals['balance_syp'] += $row['balance_syp'];
+            $cashTotals['balance_usd'] += $row['balance_usd'];
+        }
+
+        $snapshotAge = null;
+        if (! empty($snapshot['captured_at'])) {
+            try {
+                $snapshotAge = now()->diffInSeconds(\Illuminate\Support\Carbon::parse($snapshot['captured_at']));
+            } catch (\Throwable) {
+                $snapshotAge = null;
+            }
+        }
+
+        return [
+            'generated_at' => now()->toIso8601String(),
+            'desktop_synced_at' => $snapshot['captured_at'] ?? null,
+            'desktop_snapshot_available' => ! empty($snapshot),
+            'desktop_snapshot_age_seconds' => $snapshotAge,
+            'desktop_snapshot_stale' => $snapshotAge === null || $snapshotAge > 180,
+            'cashboxes' => $cashRows,
+            'cashbox_totals' => $cashTotals,
+            'warehouses' => $warehouseRows,
+            'warehouse_totals' => $warehouseTotals,
+            'pending_mobile' => [
+                'invoices' => DB::table('pending_invoices')->where('approval_status', 'pending')->count(),
+                'vouchers' => DB::table('pending_vouchers')->where('approval_status', 'pending')->count(),
+                'shifts' => DB::table('shifts')->where('approval_status', 'pending')->count(),
+                'transfers' => DB::table('cashbox_transfers')->where('status', 'pending')->count(),
+            ],
+        ];
+    }
+}

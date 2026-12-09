@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
@@ -14,6 +15,7 @@ import 'online_sync_screen.dart';
 import 'shift_archive_screen.dart';
 import 'statistics_screen.dart';
 import 'warehouses_screen.dart';
+import 'unified_balances_screen.dart';
 
 enum Module {
   overview,
@@ -30,6 +32,7 @@ enum Module {
   cash,
   reports,
   statistics,
+  unifiedBalances,
   mtn,
   onlineSync,
   units,
@@ -53,6 +56,7 @@ const moduleNames = <Module, String>{
   Module.cash: 'الصندوق',
   Module.reports: 'الأرباح والدخل',
   Module.statistics: 'الإحصائيات',
+  Module.unifiedBalances: 'الأرصدة الموحدة (مباشر)',
   Module.mtn: 'MTN',
   Module.onlineSync: 'المزامنة الأونلاين',
   Module.accounts: 'إدارة الحسابات',
@@ -75,6 +79,7 @@ const moduleIcons = <Module, IconData>{
   Module.cash: Icons.account_balance_wallet_outlined,
   Module.reports: Icons.query_stats,
   Module.statistics: Icons.analytics_outlined,
+  Module.unifiedBalances: Icons.account_balance_wallet_outlined,
   Module.mtn: Icons.local_shipping_outlined,
   Module.onlineSync: Icons.cloud_sync_outlined,
   Module.accounts: Icons.manage_accounts_outlined,
@@ -112,6 +117,8 @@ class HomeScreen extends ConsumerStatefulWidget {
 class _HomeScreenState extends ConsumerState<HomeScreen> {
   Module active = Module.overview;
   String _role = 'admin';
+  Timer? _unifiedSyncTimer;
+  bool _unifiedSyncInProgress = false;
 
   @override
   void initState() {
@@ -123,7 +130,32 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     final db = ref.read(databaseProvider);
     final rows = await db.rows("SELECT value FROM app_settings WHERE key='sync_role'");
     if (!mounted) return;
-    setState(() => _role = rows.isEmpty ? 'admin' : '${rows.first['value']}');
+    final role = rows.isEmpty ? 'admin' : '${rows.first['value']}';
+    setState(() => _role = role);
+    if (role == 'admin') {
+      _syncUnifiedSnapshot();
+      _unifiedSyncTimer = Timer.periodic(const Duration(seconds: 60), (_) => _syncUnifiedSnapshot());
+    }
+  }
+
+  Future<void> _syncUnifiedSnapshot() async {
+    if (_unifiedSyncInProgress || _role != 'admin') return;
+    _unifiedSyncInProgress = true;
+    try {
+      final db = ref.read(databaseProvider);
+      final sync = SyncService(db: db, api: SyncApiService());
+      if (await sync.isConfigured()) await sync.syncUnifiedBalances();
+    } catch (_) {
+      // The visible balance screen reports connectivity and stale snapshot status.
+    } finally {
+      _unifiedSyncInProgress = false;
+    }
+  }
+
+  @override
+  void dispose() {
+    _unifiedSyncTimer?.cancel();
+    super.dispose();
   }
   int? selectedPerson;
   int? selectedEmployee;
@@ -572,7 +604,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                 if (active == Module.expenses || active == Module.revenues)
                   OutlinedButton.icon(onPressed: () => _addGeneralCategory(db, revenue: active == Module.revenues), icon: const Icon(Icons.category_outlined), label: const Text('إضافة نوع')),
                 const SizedBox(width: 8),
-                if (active != Module.cash && active != Module.reports && active != Module.statistics && active != Module.mtn && active != Module.onlineSync && active != Module.warehouses && active != Module.shiftArchive && active != Module.accounts)
+                if (active != Module.cash && active != Module.reports && active != Module.statistics && active != Module.unifiedBalances && active != Module.mtn && active != Module.onlineSync && active != Module.warehouses && active != Module.shiftArchive && active != Module.accounts)
                   FilledButton.icon(
                     onPressed: () => _addDialog(db),
                     icon: const Icon(Icons.add),
@@ -581,7 +613,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
               ],
             ),
           ),
-          if (![Module.settings, Module.cash, Module.reports, Module.statistics, Module.mtn, Module.onlineSync, Module.warehouses, Module.shiftArchive, Module.accounts].contains(active) && !(active == Module.persons && selectedPerson != null) && !(active == Module.employees && selectedEmployee != null))
+          if (![Module.settings, Module.cash, Module.reports, Module.statistics, Module.unifiedBalances, Module.mtn, Module.onlineSync, Module.warehouses, Module.shiftArchive, Module.accounts].contains(active) && !(active == Module.persons && selectedPerson != null) && !(active == Module.employees && selectedEmployee != null))
             Padding(padding: const EdgeInsetsDirectional.fromSTEB(20, 0, 20, 8), child: TextField(decoration: const InputDecoration(prefixIcon: Icon(Icons.search), hintText: 'بحث في السجلات', border: OutlineInputBorder(), isDense: true), onChanged: (v) => setState(() => listSearch = v))),
           Expanded(
             child: active == Module.settings
@@ -592,6 +624,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                         ? _cash(db)
                     : active == Module.statistics
                         ? const StatisticsScreen()
+                    : active == Module.unifiedBalances
+                        ? const UnifiedBalancesScreen()
                         : active == Module.mtn
                             ? const MtnScreen()
                         : active == Module.onlineSync

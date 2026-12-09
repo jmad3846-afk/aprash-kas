@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
@@ -17,11 +19,21 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
   bool _loading = true;
   String? _error;
   Map<String, dynamic>? _data;
+  Timer? _refreshTimer;
 
   @override
   void initState() {
     super.initState();
     _load();
+    _refreshTimer = Timer.periodic(const Duration(seconds: 45), (_) {
+      if (!_loading) _load();
+    });
+  }
+
+  @override
+  void dispose() {
+    _refreshTimer?.cancel();
+    super.dispose();
   }
 
   Future<void> _load() async {
@@ -96,6 +108,8 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
         children: [
           // الملخص المالي
           _SectionTitle('الملخص المالي (المعتمد)'),
+          _UnifiedBalancesCard(data['unified_balances'] as Map<String, dynamic>? ?? {}),
+          const SizedBox(height: 12),
           GridView.count(
             crossAxisCount: 2,
             shrinkWrap: true,
@@ -184,6 +198,70 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
         ],
       ),
     );
+  }
+}
+
+class _UnifiedBalancesCard extends StatelessWidget {
+  final Map<String, dynamic> data;
+  const _UnifiedBalancesCard(this.data);
+
+  @override
+  Widget build(BuildContext context) {
+    final cashboxes = data['cashboxes'] as List? ?? [];
+    final warehouses = data['warehouses'] as List? ?? [];
+    final cashTotals = data['cashbox_totals'] as Map<String, dynamic>? ?? {};
+    final whTotals = data['warehouse_totals'] as Map<String, dynamic>? ?? {};
+    final captured = data['desktop_synced_at'];
+    final snapshotStale = data['desktop_snapshot_stale'] == true;
+    final pending = data['pending_mobile'] as Map<String, dynamic>? ?? {};
+    final pendingCount = ((pending['invoices'] as num?)?.toInt() ?? 0) +
+        ((pending['vouchers'] as num?)?.toInt() ?? 0) +
+        ((pending['shifts'] as num?)?.toInt() ?? 0) +
+        ((pending['transfers'] as num?)?.toInt() ?? 0);
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          const Text('الأرصدة الحالية الموحّدة — الديسكتوب والحسابات', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+          const SizedBox(height: 4),
+          Text(captured == null ? 'بانتظار أول مزامنة من الديسكتوب' : '${snapshotStale ? 'تنبيه: لقطة الديسكتوب قديمة' : 'المزامنة متصلة'} • آخر تحديث: $captured', style: TextStyle(fontSize: 11, color: snapshotStale ? AppColors.danger : AppColors.textSecondary)),
+          Text('حركات موبايل بانتظار الاعتماد (غير داخلة في الرصيد): $pendingCount', style: const TextStyle(fontSize: 11, color: AppColors.textSecondary)),
+          const Divider(),
+          Text('الصناديق الإجمالي: ${_fmt(cashTotals['balance_syp'])} SYP  •  ${_fmt(cashTotals['balance_usd'])} USD', style: const TextStyle(fontWeight: FontWeight.w600)),
+          ...cashboxes.map((value) {
+            final row = Map<String, dynamic>.from(value as Map);
+            return Padding(padding: const EdgeInsets.symmetric(vertical: 2), child: Text('${row['name']}: ${_fmt(row['balance_syp'])} SYP / ${_fmt(row['balance_usd'])} USD', style: const TextStyle(fontSize: 12)));
+          }),
+          const Divider(),
+          Text('قيمة المخزون بالتكلفة: ${_fmt(whTotals['cost_syp'])} SYP / ${_fmt(whTotals['cost_usd'])} USD'),
+          Text('قيمة المخزون بسعر البيع: ${_fmt(whTotals['sale_syp'])} SYP / ${_fmt(whTotals['sale_usd'])} USD'),
+          ...warehouses.map((value) {
+            final warehouse = Map<String, dynamic>.from(value as Map);
+            final valuation = Map<String, dynamic>.from(warehouse['valuation'] as Map? ?? {});
+            final items = warehouse['items'] as List? ?? [];
+            return ExpansionTile(
+              tilePadding: EdgeInsets.zero,
+              title: Text('${warehouse['name']} • ${_fmt(warehouse['quantity'])} وحدة'),
+              subtitle: Text('تكلفة ${_fmt(valuation['cost_syp'])} SYP / ${_fmt(valuation['cost_usd'])} USD • بيع ${_fmt(valuation['sale_syp'])} SYP / ${_fmt(valuation['sale_usd'])} USD', style: const TextStyle(fontSize: 11)),
+              children: [for (final value in items) _itemRow(Map<String, dynamic>.from(value as Map))],
+            );
+          }),
+          if (data.isEmpty) const Text('لا توجد بيانات موحدة متاحة.'),
+        ]),
+      ),
+    );
+  }
+
+  Widget _itemRow(Map<String, dynamic> item) => ListTile(
+        dense: true,
+        contentPadding: const EdgeInsetsDirectional.only(start: 12, end: 0),
+        title: Text('${item['name']}: ${_fmt(item['quantity'])} ${item['unit'] ?? ''}'),
+        subtitle: Text('تكلفة ${_fmt(item['cost_syp_value'])} SYP / ${_fmt(item['cost_usd_value'])} USD • بيع ${_fmt(item['sale_syp_value'])} SYP / ${_fmt(item['sale_usd_value'])} USD'),
+      );
+
+  static String _fmt(Object? value) {
+    final number = value is num ? value.toDouble() : double.tryParse('$value') ?? 0;
+    return number == number.roundToDouble() ? number.toStringAsFixed(0) : number.toStringAsFixed(2);
   }
 }
 
