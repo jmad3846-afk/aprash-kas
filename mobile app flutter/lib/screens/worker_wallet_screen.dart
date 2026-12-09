@@ -37,6 +37,14 @@ class _WorkerWalletScreenState extends State<WorkerWalletScreen> {
 
   Future<void> _transfer({required bool handover}) async {
     final controller = context.read<AppController>();
+    final shift = controller.currentShift;
+    if (controller.user?.isWorker == true &&
+        (shift == null || shift.status != 'open' || shift.startApprovalStatus != 'approved')) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text('يجب تقديم طلب بدء الوردية وانتظار موافقة المحاسب قبل تسجيل المناقلات.'),
+      ));
+      return;
+    }
     final cashboxes = controller.cashboxes;
     if (cashboxes.length < 2) return;
     Cashbox? from = cashboxes.first;
@@ -82,6 +90,7 @@ class _WorkerWalletScreenState extends State<WorkerWalletScreen> {
           'from_cashbox_code': from!.code,
           'to_cashbox_code': to!.code,
           'amount': amount,
+          if (shift != null) 'shift_uuid': shift.uuid,
           'currency': currency,
           'notes': handover ? 'تسليم' : 'مناقلة',
         }

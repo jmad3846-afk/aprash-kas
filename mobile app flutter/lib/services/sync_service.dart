@@ -158,11 +158,15 @@ class SyncService {
       if (uuid != null && s != null) voucherStatuses[uuid] = s;
     }
     final shiftStatuses = <String, String>{};
-    for (final e in (status['shifts'] as List? ?? [])) {
+    final finalShiftStatuses = <String, String>{};
+    final shiftRows = status['shifts'] as List? ?? [];
+    for (final e in shiftRows) {
       final m = Map<String, dynamic>.from(e as Map);
       final uuid = m['uuid'] as String?;
-      final s = m['approval_status'] as String?;
-      if (uuid != null && s != null) shiftStatuses[uuid] = s;
+      final startStatus = m['start_approval_status'] as String?;
+      final finalStatus = m['approval_status'] as String?;
+      if (uuid != null && startStatus != null) shiftStatuses[uuid] = startStatus;
+      if (uuid != null && finalStatus != null) finalShiftStatuses[uuid] = finalStatus;
     }
 
     var approved = 0;
@@ -176,11 +180,22 @@ class SyncService {
       }
     }
     for (final sh in LocalDb.getShifts()) {
-      final s = shiftStatuses[sh.uuid];
-      if (s != null && s != sh.syncStatus) {
-        await LocalDb.saveShift(sh.copyWith(syncStatus: s));
-        if (s == Movement.statusApproved) approved++;
-        if (s == Movement.statusRejected) rejected++;
+      final startStatus = shiftStatuses[sh.uuid];
+      final finalStatus = finalShiftStatuses[sh.uuid];
+      final changed = (startStatus != null && startStatus != sh.startApprovalStatus) ||
+          (sh.status == 'closed' &&
+              (finalStatus == Movement.statusApproved || finalStatus == Movement.statusRejected) &&
+              finalStatus != sh.syncStatus);
+      if (changed) {
+        await LocalDb.saveShift(sh.copyWith(
+          startApprovalStatus: startStatus,
+          syncStatus: sh.status == 'closed' &&
+                  (finalStatus == Movement.statusApproved || finalStatus == Movement.statusRejected)
+              ? finalStatus
+              : null,
+        ));
+        if (startStatus == Movement.statusApproved || finalStatus == Movement.statusApproved) approved++;
+        if (startStatus == Movement.statusRejected || finalStatus == Movement.statusRejected) rejected++;
       }
     }
     return (approved, rejected);

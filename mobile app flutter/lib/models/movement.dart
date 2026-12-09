@@ -200,6 +200,7 @@ class Movement {
         'currency': currency,
         'cashbox': cashbox,
         'warehouse_external_id': warehouseId,
+        'shift_uuid': shiftUuid,
         'invoice_date': date,
         'total_amount': totalAmount,
         'notes': notes,
@@ -213,6 +214,7 @@ class Movement {
         'currency': currency,
         'cashbox': cashbox,
         'amount': amount,
+        'shift_uuid': shiftUuid,
         'voucher_date': date,
         'notes': notes,
       };

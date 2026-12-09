@@ -77,6 +77,20 @@ class _HomeScreenState extends State<HomeScreen> {
     action();
   }
 
+  void _onWorkerOperation(VoidCallback action) {
+    final controller = context.read<AppController>();
+    final shift = controller.currentShift;
+    if (controller.user?.isWorker == true &&
+        (shift == null || shift.status != 'open' || shift.startApprovalStatus != 'approved')) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text('قدّم طلب بدء الوردية وانتظر موافقة المحاسب على سطح المكتب قبل تسجيل أي حركة.'),
+        backgroundColor: Colors.deepOrange,
+      ));
+      return;
+    }
+    _onButtonTap(action);
+  }
+
   @override
   Widget build(BuildContext context) {
     final controller = context.watch<AppController>();
@@ -150,7 +164,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     label: 'فاتورة بيع',
                     icon: Icons.point_of_sale,
                     color: AppColors.sale,
-                    onTap: () => _onButtonTap(() => _openInvoice('sale')),
+                    onTap: () => _onWorkerOperation(() => _openInvoice('sale')),
                   ),
                   if (full)
                     _ActionButton(
@@ -159,12 +173,12 @@ class _HomeScreenState extends State<HomeScreen> {
                     color: AppColors.purchase,
                     onTap: () => _onButtonTap(() => _openInvoice('purchase')),
                   ),
-                  if (full)
+                  if (user?.isWorker == true || full)
                     _ActionButton(
-                    label: 'مصروف',
+                    label: 'إضافة مصروف',
                     icon: Icons.money_off,
                     color: AppColors.expense,
-                    onTap: () => _onButtonTap(() => _openVoucher('expense')),
+                    onTap: () => _onWorkerOperation(() => _openVoucher('expense')),
                   ),
                   if (full)
                     _ActionButton(
@@ -197,13 +211,13 @@ class _HomeScreenState extends State<HomeScreen> {
                     label: 'إغلاق وردية',
                     icon: Icons.stop,
                     color: AppColors.expense,
-                    onTap: () => _onButtonTap(() => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const ShiftCloseScreen()))),
+                    onTap: () => _onWorkerOperation(() => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const ShiftCloseScreen()))),
                   ),
                   _ActionButton(
                     label: 'محفظة العامل',
                     icon: Icons.account_balance_wallet,
                     color: AppColors.receipt,
-                    onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const WorkerWalletScreen())),
+                    onTap: () => _onWorkerOperation(() => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const WorkerWalletScreen()))),
                   ),
                 ],
               ),

@@ -286,6 +286,12 @@ class SyncService {
   }
 
   /// يعتمد وردية مغلقة: أرشفة محلياً (قراءات + فرق + تسوية) ثم تأكيد السيرفر.
+  Future<String> approveShiftStart(Map<String, dynamic> shift) async {
+    final serverId = (shift['id'] as num).toInt();
+    await api.approve(type: 'shift_start', id: serverId, status: 'approved');
+    return 'تمت الموافقة على بدء الوردية. أصبح بإمكان العامل تسجيل الحركات.';
+  }
+
   Future<String> approveShift(Map<String, dynamic> shift) async {
     final serverId = (shift['id'] as num).toInt();
     final serverType = 'shift';

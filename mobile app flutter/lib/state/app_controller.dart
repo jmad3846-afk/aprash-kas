@@ -178,6 +178,13 @@ class AppController extends ChangeNotifier {
     if (accountBlocked) {
       return 'هذا الحساب معطّل. لا يمكن رفع حركات جديدة.';
     }
+    if (user?.isWorker == true) {
+      final shift = currentShift;
+      if (shift == null || shift.status != 'open' || shift.startApprovalStatus != 'approved') {
+        return 'يجب تقديم طلب بدء الوردية وانتظار موافقة المحاسب على سطح المكتب قبل تسجيل المصروفات أو الفواتير.';
+      }
+      movement = movement.copyWith(shiftUuid: shift.uuid);
+    }
     await LocalDb.saveMovement(movement);
     pendingCount = LocalDb.pendingCount;
     notifyListeners();
@@ -202,6 +209,11 @@ class AppController extends ChangeNotifier {
     required String stationName,
     required List<ShiftMeterReading> readings,
   }) async {
+    final existing = currentShift;
+    if (existing != null && existing.startApprovalStatus != 'rejected') return;
+    if (existing?.startApprovalStatus == 'rejected') {
+      await LocalDb.setCurrentShiftUuid(null);
+    }
     final now = DateTime.now();
     final shift = Shift(
       uuid: const Uuid().v4(),
@@ -225,7 +237,7 @@ class AppController extends ChangeNotifier {
     required List<ShiftMeterReading> closingReadings,
   }) async {
     final current = LocalDb.getCurrentShift();
-    if (current == null) return;
+    if (current == null || current.status != 'open' || current.startApprovalStatus != 'approved') return;
     final meterQty = closingReadings.fold<double>(0, (s, r) => s + r.quantity);
     final variance = closingReadings.fold<double>(0, (s, r) => s + r.variance);
     // rebuild with readings + sales

@@ -223,6 +223,7 @@ class SyncController extends Controller
             'invoices.*.cashbox' => ['nullable', 'string', 'max:50'],
             'invoices.*.warehouse_external_id' => ['nullable', 'integer'],
             'invoices.*.shift_id' => ['nullable', 'integer'],
+            'invoices.*.shift_uuid' => ['nullable', 'string', 'max:64'],
             'invoices.*.invoice_date' => ['nullable', 'date'],
             'invoices.*.total_amount' => ['nullable', 'numeric', 'min:0'],
             'invoices.*.notes' => ['nullable', 'string', 'max:2000'],
@@ -244,12 +245,14 @@ class SyncController extends Controller
             'vouchers.*.currency' => ['nullable', Rule::in(['SYP', 'USD'])],
             'vouchers.*.cashbox' => ['nullable', 'string', 'max:50'],
             'vouchers.*.shift_id' => ['nullable', 'integer'],
+            'vouchers.*.shift_uuid' => ['nullable', 'string', 'max:64'],
             'vouchers.*.amount' => ['required', 'numeric', 'min:0'],
             'vouchers.*.voucher_date' => ['nullable', 'date'],
             'vouchers.*.notes' => ['nullable', 'string', 'max:2000'],
 
             'shifts' => ['nullable', 'array'],
             'shifts.*.uuid' => ['required', 'string', 'max:64'],
+            'shifts.*.status' => ['nullable', Rule::in(['open', 'closed'])],
             'shifts.*.worker_name' => ['nullable', 'string', 'max:255'],
             'shifts.*.station_name' => ['nullable', 'string', 'max:255'],
             'shifts.*.started_at' => ['nullable', 'date'],
@@ -272,6 +275,7 @@ class SyncController extends Controller
             'transfers.*.uuid' => ['required', 'string', 'max:64'],
             'transfers.*.transfer_type' => ['nullable', Rule::in(['transfer', 'handover'])],
             'transfers.*.shift_id' => ['nullable', 'integer'],
+            'transfers.*.shift_uuid' => ['nullable', 'string', 'max:64'],
             'transfers.*.from_cashbox_code' => ['required', 'string', 'max:50'],
             'transfers.*.to_cashbox_code' => ['required', 'string', 'max:50'],
             'transfers.*.amount' => ['required', 'numeric', 'min:0'],
@@ -281,6 +285,7 @@ class SyncController extends Controller
             'wallet_entries' => ['nullable', 'array'],
             'wallet_entries.*.uuid' => ['required', 'string', 'max:64'],
             'wallet_entries.*.shift_id' => ['nullable', 'integer'],
+            'wallet_entries.*.shift_uuid' => ['nullable', 'string', 'max:64'],
             'wallet_entries.*.cashbox_code' => ['required', 'string', 'max:50'],
             'wallet_entries.*.currency' => ['nullable', Rule::in(['SYP', 'USD'])],
             'wallet_entries.*.amount' => ['required', 'numeric'],
@@ -354,7 +359,25 @@ class SyncController extends Controller
             'wallet_entries_skipped_duplicates' => 0,
         ];
 
-        DB::transaction(function () use ($data, $accountId, &$counts) {
+        $user = $request->user();
+        DB::transaction(function () use ($data, $accountId, $user, &$counts) {
+            $activeShiftId = function (array &$entry) use ($accountId, $user) {
+                if (! $user->isWorker()) {
+                    unset($entry['shift_uuid']);
+                    return;
+                }
+                $uuid = $entry['shift_uuid'] ?? null;
+                $shift = $uuid
+                    ? Shift::where('uuid', $uuid)->where('account_id', $accountId)->first()
+                    : null;
+                if (! $shift || $shift->status !== Shift::STATUS_OPEN || $shift->start_approval_status !== Shift::APPROVAL_APPROVED) {
+                    throw ValidationException::withMessages([
+                        'shift' => 'يجب انتظار موافقة المحاسب على بدء الوردية قبل تسجيل أي حركة تشغيلية.',
+                    ]);
+                }
+                $entry['shift_id'] = $shift->id;
+                unset($entry['shift_uuid']);
+            };
             foreach ($data['invoices'] ?? [] as $invoiceData) {
                 if (PendingInvoice::where('uuid', $invoiceData['uuid'])->exists()) {
                     $counts['invoices_skipped_duplicates']++;
@@ -363,6 +386,7 @@ class SyncController extends Controller
 
                 $items = $invoiceData['items'] ?? [];
                 unset($invoiceData['items']);
+                $activeShiftId($invoiceData);
 
                 $invoiceData['account_id'] = $accountId;
                 $invoiceData['payment_type'] = $invoiceData['payment_type'] ?? PendingInvoice::PAYMENT_CASH;
@@ -397,6 +421,7 @@ class SyncController extends Controller
                 }
 
                 $voucherData['account_id'] = $accountId;
+                $activeShiftId($voucherData);
                 $voucherData['currency'] = $voucherData['currency'] ?? 'SYP';
                 $voucherData['approval_status'] = PendingVoucher::STATUS_PENDING;
 
@@ -405,10 +430,6 @@ class SyncController extends Controller
             }
 
             foreach ($data['shifts'] ?? [] as $shiftData) {
-                if (Shift::where('uuid', $shiftData['uuid'])->exists()) {
-                    $counts['shifts_skipped_duplicates']++;
-                    continue;
-                }
 
                 $readings = $shiftData['readings'] ?? [];
                 unset($shiftData['readings']);
@@ -437,7 +458,8 @@ class SyncController extends Controller
                 }
 
                 $shiftData['account_id'] = $accountId;
-                $shiftData['status'] = Shift::STATUS_CLOSED;
+                $incomingStatus = $shiftData['status'] ?? (! empty($shiftData['closed_at']) ? Shift::STATUS_CLOSED : Shift::STATUS_OPEN);
+                $shiftData['status'] = $incomingStatus;
                 $shiftData['start_meter'] = $shiftData['start_meter'] ?? 0;
                 $shiftData['end_meter'] = $shiftData['end_meter'] ?? 0;
                 $shiftData['meter_quantity'] = $meterQuantity;
@@ -447,15 +469,35 @@ class SyncController extends Controller
                     : 0;
                 $shiftData['sales_syp'] = $shiftData['sales_syp'] ?? 0;
                 $shiftData['sales_usd'] = $shiftData['sales_usd'] ?? 0;
-                $shiftData['settlement_status'] = $shiftData['settlement_status'] ?? 'pending';
+                $shiftData['settlement_status'] = $incomingStatus === Shift::STATUS_CLOSED ? 'pending' : 'open';
                 $shiftData['approval_status'] = Shift::APPROVAL_PENDING;
+                $shiftData['start_approval_status'] = $user->isWorker()
+                    ? Shift::APPROVAL_PENDING
+                    : Shift::APPROVAL_APPROVED;
 
-                $shift = Shift::create($shiftData);
+                $shift = Shift::where('uuid', $shiftData['uuid'])->where('account_id', $accountId)->first();
+                if ($shift) {
+                    // Same UUID is the same lifecycle: start request then close submission.
+                    if ($shift->status === Shift::STATUS_CLOSED || $incomingStatus === Shift::STATUS_OPEN) {
+                        $counts['shifts_skipped_duplicates']++;
+                        continue;
+                    }
+                    if (($user->isWorker() && $shift->start_approval_status !== Shift::APPROVAL_APPROVED)
+                        || $shift->status !== Shift::STATUS_OPEN) {
+                        throw ValidationException::withMessages(['shifts' => 'لا يمكن إغلاق الوردية قبل اعتماد بدء العمل.']);
+                    }
+                    unset($shiftData['account_id'], $shiftData['uuid'], $shiftData['start_approval_status']);
+                    $shift->update($shiftData);
+                    $shift->readings()->delete();
+                } else {
+                    $shift = Shift::create($shiftData);
+                }
                 foreach ($prepared as $row) {
                     $shift->readings()->create($row);
                 }
 
-                $counts['shifts_created']++;
+                if ($incomingStatus === Shift::STATUS_OPEN) $counts['shifts_created']++;
+                else $counts['shifts_updated'] = ($counts['shifts_updated'] ?? 0) + 1;
             }
 
             foreach ($data['transfers'] ?? [] as $transferData) {
@@ -465,6 +507,7 @@ class SyncController extends Controller
                 }
 
                 $transferData['account_id'] = $accountId;
+                $activeShiftId($transferData);
                 $transferData['transfer_type'] = $transferData['transfer_type'] ?? CashboxTransfer::TYPE_TRANSFER;
                 $transferData['currency'] = $transferData['currency'] ?? 'SYP';
                 $transferData['status'] = CashboxTransfer::STATUS_PENDING;
@@ -480,6 +523,7 @@ class SyncController extends Controller
                 }
 
                 $entry['account_id'] = $accountId;
+                $activeShiftId($entry);
                 $entry['currency'] = $entry['currency'] ?? 'SYP';
                 $entry['kind'] = $entry['kind'] ?? 'adjustment';
                 $entry['occurred_at'] = $entry['occurred_at'] ?? now();
@@ -510,7 +554,7 @@ class SyncController extends Controller
             ->get(['uuid', 'type', 'approval_status', 'approved_at']);
 
         $shifts = Shift::where('account_id', $accountId)
-            ->get(['uuid', 'status', 'settlement_status', 'approval_status', 'approved_at']);
+            ->get(['uuid', 'status', 'settlement_status', 'approval_status', 'approved_at', 'start_approval_status', 'start_approved_at']);
 
         $transfers = CashboxTransfer::where('account_id', $accountId)
             ->get(['uuid', 'transfer_type', 'status', 'approved_at']);

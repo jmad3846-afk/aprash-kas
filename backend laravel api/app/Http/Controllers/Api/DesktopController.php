@@ -34,7 +34,16 @@ class DesktopController extends Controller
             ->get();
 
         $shifts = Shift::with(['readings', 'account'])
-            ->where('approval_status', Shift::APPROVAL_PENDING)
+            ->where(function ($query) {
+                $query->where(function ($open) {
+                    $open->where('status', Shift::STATUS_OPEN)
+                        ->where('start_approval_status', Shift::APPROVAL_PENDING);
+                })->orWhere(function ($closed) {
+                    $closed->where('status', Shift::STATUS_CLOSED)
+                        ->where('start_approval_status', Shift::APPROVAL_APPROVED)
+                        ->where('approval_status', Shift::APPROVAL_PENDING);
+                });
+            })
             ->orderBy('created_at')
             ->get();
 
@@ -103,7 +112,7 @@ class DesktopController extends Controller
     public function approve(Request $request)
     {
         $data = $request->validate([
-            'type' => ['required', Rule::in(['invoice', 'voucher', 'shift', 'transfer'])],
+            'type' => ['required', Rule::in(['invoice', 'voucher', 'shift', 'shift_start', 'transfer'])],
             'id' => ['required', 'integer'],
             'status' => ['required', Rule::in(['approved', 'rejected'])],
         ]);
@@ -124,8 +133,30 @@ class DesktopController extends Controller
             ]);
         }
 
+        if ($data['type'] === 'shift_start') {
+            $shift = Shift::whereKey($data['id'])->lockForUpdate()->firstOrFail();
+            if ($shift->status !== Shift::STATUS_OPEN || $shift->start_approval_status !== Shift::APPROVAL_PENDING) {
+                return response()->json(['message' => 'طلب بدء الوردية لم يعد بانتظار الموافقة.'], 422);
+            }
+            $shift->update([
+                'start_approval_status' => $data['status'],
+                'start_approved_by' => $approverId,
+                'start_approved_at' => now(),
+            ]);
+            return response()->json([
+                'message' => $data['status'] === 'approved' ? 'تمت الموافقة على بدء الوردية.' : 'تم رفض طلب بدء الوردية.',
+                'shift' => $shift->fresh(['readings', 'account']),
+            ]);
+        }
+
         if ($data['type'] === 'shift') {
             $shift = Shift::findOrFail($data['id']);
+            if ($shift->status !== Shift::STATUS_CLOSED || $shift->start_approval_status !== Shift::APPROVAL_APPROVED) {
+                return response()->json(['message' => 'لا يمكن اعتماد الوردية نهائياً قبل إغلاقها والموافقة على بدئها.'], 422);
+            }
+            if ($shift->approval_status !== Shift::APPROVAL_PENDING) {
+                return response()->json(['message' => 'تمت مراجعة الوردية نهائياً مسبقاً.'], 422);
+            }
             $shift->update([
                 'approval_status' => $data['status'],
                 'approved_by' => $approverId,
@@ -205,6 +236,8 @@ class DesktopController extends Controller
             } elseif ($data['type'] === 'shift') {
                 $updated = Shift::whereIn('id', $data['ids'])
                     ->where('approval_status', Shift::APPROVAL_PENDING)
+                    ->where('status', Shift::STATUS_CLOSED)
+                    ->where('start_approval_status', Shift::APPROVAL_APPROVED)
                     ->update([
                         'approval_status' => $data['status'],
                         'approved_by' => $approverId,

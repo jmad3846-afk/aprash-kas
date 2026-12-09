@@ -52,11 +52,12 @@ class Shift {
   final double salesSyp;
   final double salesUsd;
   final String status; // open | closed
+  final String startApprovalStatus; // pending | approved | rejected
   final String settlementStatus;
   final String syncStatus;
   final List<ShiftMeterReading> readings;
 
-  Shift copyWith({String? syncStatus, String? settlementStatus, DateTime? closedAt}) {
+  Shift copyWith({String? syncStatus, String? settlementStatus, DateTime? closedAt, String? startApprovalStatus}) {
     return Shift(
       uuid: uuid,
       workerName: workerName,
@@ -70,6 +71,7 @@ class Shift {
       salesSyp: salesSyp,
       salesUsd: salesUsd,
       status: status,
+      startApprovalStatus: startApprovalStatus ?? this.startApprovalStatus,
       settlementStatus: settlementStatus ?? this.settlementStatus,
       syncStatus: syncStatus ?? this.syncStatus,
       readings: readings,
@@ -89,6 +91,7 @@ class Shift {
     this.salesSyp = 0,
     this.salesUsd = 0,
     this.status = 'open',
+    this.startApprovalStatus = 'pending',
     this.settlementStatus = 'open',
     this.syncStatus = 'pending',
     this.readings = const [],
@@ -107,6 +110,8 @@ class Shift {
         'sales_syp': salesSyp,
         'sales_usd': salesUsd,
         'settlement_status': settlementStatus,
+        'status': status,
+        'start_approval_status': startApprovalStatus,
         'readings': readings.map((r) => r.toJson()).toList(),
       };
 
@@ -125,6 +130,7 @@ class Shift {
       salesSyp: (json['sales_syp'] as num?)?.toDouble() ?? 0,
       salesUsd: (json['sales_usd'] as num?)?.toDouble() ?? 0,
       status: json['status'] as String? ?? 'open',
+      startApprovalStatus: json['start_approval_status'] as String? ?? 'pending',
       settlementStatus: json['settlement_status'] as String? ?? 'open',
       syncStatus: json['sync_status'] as String? ?? 'pending',
       readings: raw == null

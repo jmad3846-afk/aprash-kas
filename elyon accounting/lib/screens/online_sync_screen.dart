@@ -187,14 +187,17 @@ class _OnlineSyncScreenState extends ConsumerState<OnlineSyncScreen> {
   Future<void> _approveShift(Map<String, dynamic> shift) async {
     final id = _asInt(shift['id']) ?? 0;
     final key = 'shift-$id';
+    final isStartRequest = shift['status'] == 'open' || shift['closed_at'] == null;
     final confirmed = await _confirm(
-      title: 'اعتماد الوردية',
-      content: 'سيتم أرشفة الوردية (قراءات + فرق) ثم تأكيدها على السيرفر. الفرق تحذير فقط ولا يمنع الاعتماد.',
+      title: isStartRequest ? 'موافقة على بدء الوردية' : 'الاعتماد النهائي للوردية',
+      content: isStartRequest
+          ? 'سيُسمح للعامل ببدء العمل وتسجيل الفواتير والمصروفات بعد المزامنة.'
+          : 'سيتم أرشفة الوردية المغلقة وتسويتها نهائياً. الفرق تحذير فقط ولا يمنع الاعتماد.',
     );
     if (confirmed != true) return;
     setState(() => _busy.add(key));
     try {
-      final msg = await _sync.approveShift(shift);
+      final msg = isStartRequest ? await _sync.approveShiftStart(shift) : await _sync.approveShift(shift);
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
       await _loadPending();
@@ -286,7 +289,11 @@ class _OnlineSyncScreenState extends ConsumerState<OnlineSyncScreen> {
     }
     for (final sh in shifts) {
       try {
-        await _sync.approveShift(sh);
+        if (sh['status'] == 'open' || sh['closed_at'] == null) {
+          await _sync.approveShiftStart(sh);
+        } else {
+          await _sync.approveShift(sh);
+        }
         ok++;
       } catch (_) {
         failed++;
@@ -652,7 +659,11 @@ class _AccountPendingView extends StatelessWidget {
                 shift: sh,
                 busy: busy.contains('shift-${sh['id']}'),
                 onApprove: () => onApproveShift(sh),
-                onReject: () => onReject('shift', _asInt(sh['id']) ?? 0, 'الوردية'),
+                onReject: () => onReject(
+                  sh['status'] == 'open' || sh['closed_at'] == null ? 'shift_start' : 'shift',
+                  _asInt(sh['id']) ?? 0,
+                  sh['status'] == 'open' || sh['closed_at'] == null ? 'طلب بدء الوردية' : 'الوردية',
+                ),
               ),
             ],
             if (transfers.isNotEmpty) ...[
@@ -681,6 +692,7 @@ class _ShiftCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final readings = (shift['readings'] as List? ?? []).cast<Map<String, dynamic>>();
+    final startRequest = shift['status'] == 'open' || shift['closed_at'] == null;
     return Card(
       margin: const EdgeInsets.symmetric(vertical: 6),
       child: Padding(
@@ -700,7 +712,7 @@ class _ShiftCard extends StatelessWidget {
             const SizedBox(height: 8),
             Row(
               children: [
-                FilledButton.icon(onPressed: busy ? null : onApprove, icon: const Icon(Icons.check, size: 16), label: Text(busy ? '...' : 'اعتماد')),
+                FilledButton.icon(onPressed: busy ? null : onApprove, icon: const Icon(Icons.check, size: 16), label: Text(busy ? '...' : startRequest ? 'موافقة على بدء الوردية' : 'اعتماد نهائي')),
                 const SizedBox(width: 8),
                 OutlinedButton.icon(onPressed: busy ? null : onReject, icon: const Icon(Icons.close, size: 16), label: const Text('رفض')),
               ],
