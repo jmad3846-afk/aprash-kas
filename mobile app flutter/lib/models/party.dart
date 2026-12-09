@@ -22,11 +22,11 @@ class Party {
 
   factory Party.fromJson(Map<String, dynamic> json) {
     return Party(
-      id: (json['id'] as num?)?.toInt() ?? 0,
+      id: _asNum(json['id'])?.toInt() ?? 0,
       name: json['name'] as String? ?? '',
       type: json['type'] as String? ?? 'both',
       phone: json['phone'] as String?,
-      balance: (json['balance'] as num?)?.toDouble() ?? 0,
+      balance: _asNum(json['balance'])?.toDouble() ?? 0,
     );
   }
 
@@ -37,4 +37,10 @@ class Party {
         'phone': phone,
         'balance': balance,
       };
+}
+
+num? _asNum(dynamic v) {
+  if (v is num) return v;
+  if (v is String) return num.tryParse(v);
+  return null;
 }

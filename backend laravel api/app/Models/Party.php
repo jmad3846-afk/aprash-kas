@@ -12,6 +12,7 @@ class Party extends Model
     public const TYPE_BOTH = 'both';
 
     protected $fillable = [
+        'external_id',
         'name',
         'type',
         'phone',

@@ -1,5 +1,6 @@
 <?php
 
+use App\Http\Controllers\Api\AccountManagementController;
 use App\Http\Controllers\Api\AdminController;
 use App\Http\Controllers\Api\AuthController;
 use App\Http\Controllers\Api\DesktopController;
@@ -31,6 +32,9 @@ Route::middleware(['auth:sanctum', 'account.active'])->group(function () {
 
     // جلب حالات اعتماد الحركات (uuid + approval_status) للموبايل
     Route::get('/sync/status', [SyncController::class, 'status']);
+
+    // أرصدة محافظ العامل (للموبايل)
+    Route::get('/sync/wallet', [SyncController::class, 'walletSummary']);
 });
 
 /*
@@ -43,15 +47,24 @@ Route::middleware(['auth:sanctum', 'account.active', 'admin'])->prefix('desktop'
     Route::post('/approve', [DesktopController::class, 'approve']);
     Route::post('/approve-batch', [DesktopController::class, 'approveBatch']);
 
+    Route::get('/shifts', [DesktopController::class, 'shifts']);
+    Route::get('/wallet', [DesktopController::class, 'wallet']);
+
     Route::get('/accounts', [DesktopController::class, 'accounts']);
     Route::patch('/accounts/{account}/toggle-active', [DesktopController::class, 'toggleActive']);
 });
 
 /*
 |--------------------------------------------------------------------------
-| Admin routes — لوحة المتابعة الشاملة
+| Admin routes — لوحة المتابعة الشاملة + إدارة الحسابات (admin فقط)
 |--------------------------------------------------------------------------
 */
 Route::middleware(['auth:sanctum', 'account.active', 'admin'])->prefix('admin')->group(function () {
     Route::get('/overview', [AdminController::class, 'overview']);
+
+    // إدارة الحسابات: إنشاء / تعديل / تعطيل / حذف
+    Route::get('/accounts', [AccountManagementController::class, 'index']);
+    Route::post('/accounts', [AccountManagementController::class, 'store']);
+    Route::patch('/accounts/{account}', [AccountManagementController::class, 'update']);
+    Route::delete('/accounts/{account}', [AccountManagementController::class, 'destroy']);
 });

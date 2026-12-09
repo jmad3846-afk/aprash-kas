@@ -1,0 +1,128 @@
+import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+import 'package:uuid/uuid.dart';
+
+import '../models/cashbox.dart';
+import '../state/app_controller.dart';
+
+class WorkerWalletScreen extends StatefulWidget {
+  const WorkerWalletScreen({super.key});
+
+  @override
+  State<WorkerWalletScreen> createState() => _WorkerWalletScreenState();
+}
+
+class _WorkerWalletScreenState extends State<WorkerWalletScreen> {
+  List<Map<String, dynamic>> _balances = [];
+  bool _loading = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    setState(() => _loading = true);
+    try {
+      final res = await context.read<AppController>().api.walletSummary();
+      setState(() {
+        _balances = (res['balances'] as List? ?? []).cast<Map<String, dynamic>>();
+        _loading = false;
+      });
+    } catch (_) {
+      setState(() => _loading = false);
+    }
+  }
+
+  Future<void> _transfer({required bool handover}) async {
+    final controller = context.read<AppController>();
+    final cashboxes = controller.cashboxes;
+    if (cashboxes.length < 2) return;
+    Cashbox? from = cashboxes.first;
+    Cashbox? to = cashboxes.last;
+    final amountCtrl = TextEditingController();
+    final currency = 'SYP';
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSt) => AlertDialog(
+          title: Text(handover ? 'تسليم صندوق' : 'مناقلة صندوق'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              DropdownButton<Cashbox>(
+                value: from,
+                items: cashboxes.map((c) => DropdownMenuItem(value: c, child: Text(c.name))).toList(),
+                onChanged: (v) => setSt(() => from = v),
+              ),
+              DropdownButton<Cashbox>(
+                value: to,
+                items: cashboxes.map((c) => DropdownMenuItem(value: c, child: Text(c.name))).toList(),
+                onChanged: (v) => setSt(() => to = v),
+              ),
+              TextField(controller: amountCtrl, decoration: const InputDecoration(labelText: 'المبلغ'), keyboardType: TextInputType.number),
+            ],
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('إلغاء')),
+            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('إرسال')),
+          ],
+        ),
+      ),
+    );
+    if (ok != true) return;
+    final amount = double.tryParse(amountCtrl.text) ?? 0;
+    if (amount <= 0 || from == null || to == null || from!.code == to!.code) return;
+    try {
+      await controller.api.pushTransfers([
+        {
+          'uuid': const Uuid().v4(),
+          'transfer_type': handover ? 'handover' : 'transfer',
+          'from_cashbox_code': from!.code,
+          'to_cashbox_code': to!.code,
+          'amount': amount,
+          'currency': currency,
+          'notes': handover ? 'تسليم' : 'مناقلة',
+        }
+      ]);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('تم إرسال المناقلة (بانتظار الاعتماد)')));
+      await _load();
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('فشل: $e'), backgroundColor: Colors.red));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('محفظة العامل')),
+      body: _loading
+          ? const Center(child: CircularProgressIndicator())
+          : ListView(
+              padding: const EdgeInsets.all(16),
+              children: [
+                const Text('الأرصدة (من السيرفر)', style: TextStyle(fontWeight: FontWeight.bold)),
+                const SizedBox(height: 8),
+                for (final b in _balances)
+                  ListTile(
+                    title: Text('${b['cashbox_code']} • ${b['currency']}'),
+                    trailing: Text('${b['balance']}'),
+                  ),
+                const Divider(),
+                Row(
+                  children: [
+                    Expanded(child: ElevatedButton.icon(onPressed: () => _transfer(handover: false), icon: const Icon(Icons.swap_horiz), label: const Text('مناقلة'))),
+                    const SizedBox(width: 8),
+                    Expanded(child: ElevatedButton.icon(onPressed: () => _transfer(handover: true), icon: const Icon(Icons.handshake), label: const Text('تسليم'))),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                const Text('التصفير (zeroing) يتم при إغلاق الوردية / تسوية على الديسكتوب.', style: TextStyle(fontSize: 12, color: Colors.grey)),
+              ],
+            ),
+    );
+  }
+}

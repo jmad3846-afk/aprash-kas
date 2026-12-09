@@ -16,7 +16,7 @@ return new class extends Migration
             $table->string('name');
             $table->string('username')->unique();
             $table->string('email')->nullable()->unique();
-            $table->string('role')->default('station_user'); // admin | station_user
+            $table->string('role')->default('station'); // admin | station | worker
             $table->string('station_name')->nullable(); // اسم الكازية/الفرع
             $table->boolean('is_active')->default(true);
             $table->timestamp('email_verified_at')->nullable();

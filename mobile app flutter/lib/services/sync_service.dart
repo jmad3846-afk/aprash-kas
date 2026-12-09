@@ -1,6 +1,8 @@
+import '../models/cashbox.dart';
 import '../models/item.dart';
 import '../models/movement.dart';
 import '../models/party.dart';
+import '../models/warehouse.dart';
 import 'api_service.dart';
 import 'local_db.dart';
 
@@ -11,6 +13,7 @@ class SyncResult {
   final int pushedCount;
   final int approvedCount;
   final int rejectedCount;
+  final List<String>? assignedWarehouseIds;
 
   const SyncResult({
     required this.partiesCount,
@@ -18,6 +21,7 @@ class SyncResult {
     required this.pushedCount,
     required this.approvedCount,
     required this.rejectedCount,
+    this.assignedWarehouseIds,
   });
 
   String get summary =>
@@ -37,14 +41,47 @@ class SyncService {
   Future<SyncResult> syncNow() async {
     // 1) سحب البيانات المرجعية
     final ref = await api.pullReference();
-    final parties = (ref['parties'] as List? ?? [])
-        .map((e) => Party.fromJson(Map<String, dynamic>.from(e as Map)))
-        .toList();
-    final items = (ref['items'] as List? ?? [])
-        .map((e) => Item.fromJson(Map<String, dynamic>.from(e as Map)))
-        .toList();
+    final parties = <Party>[];
+    for (final e in (ref['parties'] as List? ?? [])) {
+      if (e is! Map) continue;
+      try {
+        parties.add(Party.fromJson(Map<String, dynamic>.from(e)));
+      } catch (_) {}
+    }
+    final items = <Item>[];
+    for (final e in (ref['items'] as List? ?? [])) {
+      if (e is! Map) continue;
+      try {
+        items.add(Item.fromJson(Map<String, dynamic>.from(e)));
+      } catch (_) {}
+    }
+    final warehouses = <Warehouse>[];
+    for (final e in (ref['warehouses'] as List? ?? [])) {
+      if (e is! Map) continue;
+      try {
+        warehouses.add(Warehouse.fromJson(Map<String, dynamic>.from(e)));
+      } catch (_) {
+        // تجاهل سجلات غير قابلة للتحليل — لا نوقف المزامنة
+      }
+    }
+    final cashboxes = <Cashbox>[];
+    for (final e in (ref['cashboxes'] as List? ?? [])) {
+      if (e is! Map) continue;
+      try {
+        cashboxes.add(Cashbox.fromJson(Map<String, dynamic>.from(e)));
+      } catch (_) {}
+    }
+    // حفظ المستودعات أولاً لضمان ظهورها حتى لو فشل حفظ غيرها
+    await LocalDb.saveWarehouses(warehouses);
     await LocalDb.saveParties(parties);
     await LocalDb.saveItems(items);
+    await LocalDb.saveCashboxes(cashboxes);
+
+    final assignedRaw = ref['assigned_warehouse_ids'];
+    List<String>? assignedIds;
+    if (assignedRaw is List) {
+      assignedIds = assignedRaw.map((e) => e.toString()).toList();
+    }
 
     // 2) دفع الحركات المعلقة
     final pending = LocalDb.getMovements()
@@ -70,6 +107,18 @@ class SyncService {
       pushed = pending.length;
     }
 
+    // 2b) دفع الورديات المعلقة
+    final pendingShifts = LocalDb.getShifts()
+        .where((s) => s.syncStatus == Movement.statusPending)
+        .toList();
+    if (pendingShifts.isNotEmpty) {
+      await api.pushShifts(pendingShifts.map((s) => s.toJson()).toList());
+      for (final s in pendingShifts) {
+        await LocalDb.saveShift(s.copyWith(syncStatus: Movement.statusSynced));
+      }
+      pushed += pendingShifts.length;
+    }
+
     // 3) جلب حالات الاعتماد
     final status = await api.syncStatus();
     final approved = await _applyStatuses(status);
@@ -82,11 +131,11 @@ class SyncService {
       pushedCount: pushed,
       approvedCount: approved.$1,
       rejectedCount: approved.$2,
+      assignedWarehouseIds: assignedIds,
     );
   }
 
   /// تحديث sync_status المحلي من حالات السيرفر.
-  /// يُرجع (عدد المعتمدة, عدد المرفوضة) التي تغيّرت في هذه المزامنة.
   Future<(int, int)> _applyStatuses(Map<String, dynamic> status) async {
     final invoiceStatuses = <String, String>{};
     for (final e in (status['invoices'] as List? ?? [])) {
@@ -102,6 +151,13 @@ class SyncService {
       final s = m['approval_status'] as String?;
       if (uuid != null && s != null) voucherStatuses[uuid] = s;
     }
+    final shiftStatuses = <String, String>{};
+    for (final e in (status['shifts'] as List? ?? [])) {
+      final m = Map<String, dynamic>.from(e as Map);
+      final uuid = m['uuid'] as String?;
+      final s = m['approval_status'] as String?;
+      if (uuid != null && s != null) shiftStatuses[uuid] = s;
+    }
 
     var approved = 0;
     var rejected = 0;
@@ -109,6 +165,14 @@ class SyncService {
       final s = m.isInvoice ? invoiceStatuses[m.uuid] : voucherStatuses[m.uuid];
       if (s != null && s != m.syncStatus) {
         await LocalDb.saveMovement(m.copyWith(syncStatus: s));
+        if (s == Movement.statusApproved) approved++;
+        if (s == Movement.statusRejected) rejected++;
+      }
+    }
+    for (final sh in LocalDb.getShifts()) {
+      final s = shiftStatuses[sh.uuid];
+      if (s != null && s != sh.syncStatus) {
+        await LocalDb.saveShift(sh.copyWith(syncStatus: s));
         if (s == Movement.statusApproved) approved++;
         if (s == Movement.statusRejected) rejected++;
       }

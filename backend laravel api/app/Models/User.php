@@ -15,7 +15,10 @@ class User extends Authenticatable
     use HasApiTokens, HasFactory, Notifiable;
 
     public const ROLE_ADMIN = 'admin';
-    public const ROLE_STATION_USER = 'station_user';
+    public const ROLE_STATION = 'station';
+    public const ROLE_WORKER = 'worker';
+
+    public const ROLES = ['admin', 'station', 'worker'];
 
     protected $fillable = [
         'name',
@@ -25,6 +28,7 @@ class User extends Authenticatable
         'role',
         'station_name',
         'is_active',
+        'assigned_warehouse_ids',
     ];
 
     protected $hidden = [
@@ -38,12 +42,28 @@ class User extends Authenticatable
             'email_verified_at' => 'datetime',
             'password' => 'hashed',
             'is_active' => 'boolean',
+            'assigned_warehouse_ids' => 'array',
         ];
     }
 
     public function isAdmin(): bool
     {
         return $this->role === self::ROLE_ADMIN;
+    }
+
+    public function isStation(): bool
+    {
+        return $this->role === self::ROLE_STATION;
+    }
+
+    public function isWorker(): bool
+    {
+        return $this->role === self::ROLE_WORKER;
+    }
+
+    public function isManager(): bool
+    {
+        return $this->isAdmin();
     }
 
     public function pendingInvoices(): HasMany

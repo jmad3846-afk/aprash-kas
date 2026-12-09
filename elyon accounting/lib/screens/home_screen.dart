@@ -6,9 +6,15 @@ import 'package:drift/drift.dart' show Variable;
 import '../data/database/app_database.dart';
 import '../providers/database_provider.dart';
 import '../services/pdf_service.dart';
+import '../services/sync_api_service.dart';
+import '../services/sync_service.dart';
+import 'account_management_screen.dart';
 import 'mtn_screen.dart';
 import 'online_sync_screen.dart';
+import 'shift_archive_screen.dart';
 import 'statistics_screen.dart';
+import 'warehouse_pricing_screen.dart';
+import 'warehouses_screen.dart';
 
 enum Module {
   overview,
@@ -28,6 +34,10 @@ enum Module {
   mtn,
   onlineSync,
   units,
+  accounts,
+  warehouses,
+  warehousePricing,
+  shiftArchive,
 }
 
 const moduleNames = <Module, String>{
@@ -35,7 +45,7 @@ const moduleNames = <Module, String>{
   Module.settings: 'إعدادات المركز',
   Module.returns: 'المرتجعات',
   Module.persons: 'العملاء والموردون',
-  Module.products: 'المستودعات',
+  Module.products: 'المواد',
   Module.sales: 'فواتير البيع',
   Module.purchases: 'فواتير التوريد',
   Module.vouchers: 'السندات',
@@ -47,7 +57,11 @@ const moduleNames = <Module, String>{
   Module.statistics: 'الإحصائيات',
   Module.mtn: 'MTN',
   Module.onlineSync: 'المزامنة الأونلاين',
+  Module.accounts: 'إدارة الحسابات',
   Module.units: 'وحدات القياس',
+  Module.warehouses: 'المستودعات',
+  Module.warehousePricing: 'تسعير المستودعات',
+  Module.shiftArchive: 'أرشيف الورديات',
 };
 const moduleIcons = <Module, IconData>{
   Module.overview: Icons.space_dashboard_rounded,
@@ -66,7 +80,11 @@ const moduleIcons = <Module, IconData>{
   Module.statistics: Icons.analytics_outlined,
   Module.mtn: Icons.local_shipping_outlined,
   Module.onlineSync: Icons.cloud_sync_outlined,
+  Module.accounts: Icons.manage_accounts_outlined,
   Module.units: Icons.straighten,
+  Module.warehouses: Icons.warehouse_outlined,
+  Module.warehousePricing: Icons.price_change_outlined,
+  Module.shiftArchive: Icons.history,
 };
 const _walletIds = ['GENERAL_SYP', 'GENERAL_USD', 'SHAM_SYP', 'SHAM_USD'];
 const _walletItems = [
@@ -97,6 +115,20 @@ class HomeScreen extends ConsumerStatefulWidget {
 
 class _HomeScreenState extends ConsumerState<HomeScreen> {
   Module active = Module.overview;
+  String _role = 'admin';
+
+  @override
+  void initState() {
+    super.initState();
+    _loadRole();
+  }
+
+  Future<void> _loadRole() async {
+    final db = ref.read(databaseProvider);
+    final rows = await db.rows("SELECT value FROM app_settings WHERE key='sync_role'");
+    if (!mounted) return;
+    setState(() => _role = rows.isEmpty ? 'admin' : '${rows.first['value']}');
+  }
   int? selectedPerson;
   int? selectedEmployee;
   String reportRange = 'هذا الشهر';
@@ -140,6 +172,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
         return db.rows('SELECT * FROM cash_movements ORDER BY id DESC');
       case Module.units:
         return db.rows('SELECT * FROM units ORDER BY name');
+      case Module.warehouses:
+        return db.rows('SELECT * FROM warehouses ORDER BY name');
       case Module.settings:
         return db.rows('SELECT key,value FROM app_settings ORDER BY key');
       default:
@@ -293,6 +327,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
               child: ListView(
                 children: [
                   for (final m in Module.values)
+                    if (m != Module.accounts || _role == 'admin')
                     Padding(
                       padding: const EdgeInsets.symmetric(
                         horizontal: 10,
@@ -419,9 +454,9 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
               Wrap(
                 spacing: 12,
                 runSpacing: 12,
-                children: [
+                                    children: [
                   for (final m
-                      in Module.values.where((e) => e != Module.overview))
+                      in Module.values.where((e) => e != Module.overview && (e != Module.accounts || _role == 'admin')))
                     SizedBox(
                       width: 190,
                       child: Card(
@@ -541,7 +576,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                 if (active == Module.expenses || active == Module.revenues)
                   OutlinedButton.icon(onPressed: () => _addGeneralCategory(db, revenue: active == Module.revenues), icon: const Icon(Icons.category_outlined), label: const Text('إضافة نوع')),
                 const SizedBox(width: 8),
-                if (active != Module.cash && active != Module.reports && active != Module.statistics && active != Module.mtn && active != Module.onlineSync)
+                if (active != Module.cash && active != Module.reports && active != Module.statistics && active != Module.mtn && active != Module.onlineSync && active != Module.warehouses && active != Module.warehousePricing && active != Module.shiftArchive && active != Module.accounts)
                   FilledButton.icon(
                     onPressed: () => _addDialog(db),
                     icon: const Icon(Icons.add),
@@ -550,7 +585,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
               ],
             ),
           ),
-          if (![Module.settings, Module.cash, Module.reports, Module.statistics, Module.mtn, Module.onlineSync].contains(active) && !(active == Module.persons && selectedPerson != null) && !(active == Module.employees && selectedEmployee != null))
+          if (![Module.settings, Module.cash, Module.reports, Module.statistics, Module.mtn, Module.onlineSync, Module.warehouses, Module.warehousePricing, Module.shiftArchive, Module.accounts].contains(active) && !(active == Module.persons && selectedPerson != null) && !(active == Module.employees && selectedEmployee != null))
             Padding(padding: const EdgeInsetsDirectional.fromSTEB(20, 0, 20, 8), child: TextField(decoration: const InputDecoration(prefixIcon: Icon(Icons.search), hintText: 'بحث في السجلات', border: OutlineInputBorder(), isDense: true), onChanged: (v) => setState(() => listSearch = v))),
           Expanded(
             child: active == Module.settings
@@ -565,6 +600,14 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                             ? const MtnScreen()
                         : active == Module.onlineSync
                             ? const OnlineSyncScreen()
+                        : active == Module.warehouses
+                            ? const WarehousesScreen()
+                        : active == Module.warehousePricing
+                            ? const WarehousePricingScreen()
+                        : active == Module.shiftArchive
+                            ? const ShiftArchiveScreen()
+                        : active == Module.accounts
+                            ? const AccountManagementScreen()
                         : active == Module.persons && selectedPerson != null
                             ? _personDetails(db)
                             : active == Module.employees &&
@@ -979,6 +1022,15 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                               costUsd: double.tryParse(costUsd.text) ?? 0,
                               saleUsd: double.tryParse(priceUsd.text) ?? 0,
                               openingQuantity: stockApproved ? null : (double.tryParse(openingQty.text) ?? 0));
+                          // إرسال البيانات المرجعية (بما فيها المواد/أسعارها) إلى السيرفر فوراً
+                          try {
+                            final sync = SyncService(db: db, api: SyncApiService());
+                            if (await sync.isConfigured()) {
+                              await sync.pushReferenceData();
+                            }
+                          } catch (_) {
+                            // تجاهل أخطاء المزامنة — الحفظ المحلي تم بنجاح
+                          }
                           if (ctx.mounted) Navigator.pop(ctx, true);
                         },
                         child: const Text('حفظ'))
@@ -1755,6 +1807,15 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                         costUsd: double.tryParse(costUsdCtrl.text) ?? 0,
                         saleUsd: double.tryParse(priceUsdCtrl.text) ?? 0,
                       );
+                      // إرسال البيانات المرجعية (بما فيها المواد/أسعارها) إلى السيرفر فوراً
+                      try {
+                        final sync = SyncService(db: db, api: SyncApiService());
+                        if (await sync.isConfigured()) {
+                          await sync.pushReferenceData();
+                        }
+                      } catch (_) {
+                        // تجاهل أخطاء المزامنة — الحفظ المحلي تم بنجاح
+                      }
                       break;
                     case Module.units:
                       if (notesCtrl.text.trim().isNotEmpty)

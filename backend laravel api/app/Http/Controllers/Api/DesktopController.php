@@ -3,11 +3,15 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Models\CashboxTransfer;
 use App\Models\PendingInvoice;
 use App\Models\PendingVoucher;
+use App\Models\Shift;
 use App\Models\User;
+use App\Models\WorkerWalletEntry;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Hash;
 use Illuminate\Validation\Rule;
 
 class DesktopController extends Controller
@@ -29,26 +33,20 @@ class DesktopController extends Controller
             ->orderBy('created_at')
             ->get();
 
+        $shifts = Shift::with(['readings', 'account'])
+            ->where('approval_status', Shift::APPROVAL_PENDING)
+            ->orderBy('created_at')
+            ->get();
+
+        $transfers = CashboxTransfer::with(['account'])
+            ->where('status', CashboxTransfer::STATUS_PENDING)
+            ->orderBy('created_at')
+            ->get();
+
         // تجميع حسب الحساب
         $grouped = [];
-
-        foreach ($invoices->groupBy('account_id') as $accountId => $accountInvoices) {
-            $account = $accountInvoices->first()->account;
-            $grouped[$accountId] = [
-                'account' => $account ? [
-                    'id' => $account->id,
-                    'name' => $account->name,
-                    'username' => $account->username,
-                    'station_name' => $account->station_name,
-                ] : null,
-                'invoices' => $accountInvoices->values(),
-                'vouchers' => collect(),
-            ];
-        }
-
-        foreach ($vouchers->groupBy('account_id') as $accountId => $accountVouchers) {
+        $ensure = function ($accountId, $account) use (&$grouped) {
             if (! isset($grouped[$accountId])) {
-                $account = $accountVouchers->first()->account;
                 $grouped[$accountId] = [
                     'account' => $account ? [
                         'id' => $account->id,
@@ -58,9 +56,31 @@ class DesktopController extends Controller
                     ] : null,
                     'invoices' => collect(),
                     'vouchers' => collect(),
+                    'shifts' => collect(),
+                    'transfers' => collect(),
                 ];
             }
+            return $grouped[$accountId];
+        };
+
+        foreach ($invoices->groupBy('account_id') as $accountId => $accountInvoices) {
+            $ensure($accountId, $accountInvoices->first()->account);
+            $grouped[$accountId]['invoices'] = $accountInvoices->values();
+        }
+
+        foreach ($vouchers->groupBy('account_id') as $accountId => $accountVouchers) {
+            $ensure($accountId, $accountVouchers->first()->account);
             $grouped[$accountId]['vouchers'] = $accountVouchers->values();
+        }
+
+        foreach ($shifts->groupBy('account_id') as $accountId => $accountShifts) {
+            $ensure($accountId, $accountShifts->first()->account);
+            $grouped[$accountId]['shifts'] = $accountShifts->values();
+        }
+
+        foreach ($transfers->groupBy('account_id') as $accountId => $accountTransfers) {
+            $ensure($accountId, $accountTransfers->first()->account);
+            $grouped[$accountId]['transfers'] = $accountTransfers->values();
         }
 
         return response()->json([
@@ -68,6 +88,8 @@ class DesktopController extends Controller
             'summary' => [
                 'total_pending_invoices' => $invoices->count(),
                 'total_pending_vouchers' => $vouchers->count(),
+                'total_pending_shifts' => $shifts->count(),
+                'total_pending_transfers' => $transfers->count(),
                 'accounts_with_pending' => count($grouped),
             ],
         ]);
@@ -81,7 +103,7 @@ class DesktopController extends Controller
     public function approve(Request $request)
     {
         $data = $request->validate([
-            'type' => ['required', Rule::in(['invoice', 'voucher'])],
+            'type' => ['required', Rule::in(['invoice', 'voucher', 'shift', 'transfer'])],
             'id' => ['required', 'integer'],
             'status' => ['required', Rule::in(['approved', 'rejected'])],
         ]);
@@ -99,6 +121,37 @@ class DesktopController extends Controller
             return response()->json([
                 'message' => 'تم تحديث حالة الفاتورة بنجاح.',
                 'invoice' => $invoice->fresh(['items', 'party', 'account', 'approver']),
+            ]);
+        }
+
+        if ($data['type'] === 'shift') {
+            $shift = Shift::findOrFail($data['id']);
+            $shift->update([
+                'approval_status' => $data['status'],
+                'approved_by' => $approverId,
+                'approved_at' => now(),
+                'settlement_status' => $data['status'] === 'approved'
+                    ? 'settled'
+                    : $shift->settlement_status,
+            ]);
+
+            return response()->json([
+                'message' => 'تم تحديث حالة الوردية بنجاح.',
+                'shift' => $shift->fresh(['readings', 'account', 'approver']),
+            ]);
+        }
+
+        if ($data['type'] === 'transfer') {
+            $transfer = CashboxTransfer::findOrFail($data['id']);
+            $transfer->update([
+                'status' => $data['status'],
+                'approved_by' => $approverId,
+                'approved_at' => now(),
+            ]);
+
+            return response()->json([
+                'message' => 'تم تحديث حالة المناقلة بنجاح.',
+                'transfer' => $transfer->fresh(['account', 'approver']),
             ]);
         }
 
@@ -123,7 +176,7 @@ class DesktopController extends Controller
     public function approveBatch(Request $request)
     {
         $data = $request->validate([
-            'type' => ['required', Rule::in(['invoice', 'voucher'])],
+            'type' => ['required', Rule::in(['invoice', 'voucher', 'shift', 'transfer'])],
             'ids' => ['required', 'array', 'min:1'],
             'ids.*' => ['integer'],
             'status' => ['required', Rule::in(['approved', 'rejected'])],
@@ -141,11 +194,28 @@ class DesktopController extends Controller
                         'approved_by' => $approverId,
                         'approved_at' => now(),
                     ]);
-            } else {
+            } elseif ($data['type'] === 'voucher') {
                 $updated = PendingVoucher::whereIn('id', $data['ids'])
                     ->where('approval_status', PendingVoucher::STATUS_PENDING)
                     ->update([
                         'approval_status' => $data['status'],
+                        'approved_by' => $approverId,
+                        'approved_at' => now(),
+                    ]);
+            } elseif ($data['type'] === 'shift') {
+                $updated = Shift::whereIn('id', $data['ids'])
+                    ->where('approval_status', Shift::APPROVAL_PENDING)
+                    ->update([
+                        'approval_status' => $data['status'],
+                        'approved_by' => $approverId,
+                        'approved_at' => now(),
+                        'settlement_status' => $data['status'] === 'approved' ? 'settled' : 'pending',
+                    ]);
+            } else {
+                $updated = CashboxTransfer::whereIn('id', $data['ids'])
+                    ->where('status', CashboxTransfer::STATUS_PENDING)
+                    ->update([
+                        'status' => $data['status'],
                         'approved_by' => $approverId,
                         'approved_at' => now(),
                     ]);
@@ -159,13 +229,62 @@ class DesktopController extends Controller
     }
 
     /**
+     * GET /api/desktop/shifts
+     * أرشيف الورديات المغلقة (للعرض في صفحة مخصّصة): توقيتات، قراءات عدّاد، فرق، حالة تسوية.
+     */
+    public function shifts()
+    {
+        $shifts = Shift::with(['readings', 'account', 'approver'])
+            ->where('status', Shift::STATUS_CLOSED)
+            ->orderByDesc('closed_at')
+            ->get();
+
+        return response()->json(['shifts' => $shifts]);
+    }
+
+    /**
+     * GET /api/desktop/wallet
+     * أرصدة المحافظ (لكل حساب) حسب الصندوق والعملة — مجموع القيود الموقّعة.
+     */
+    public function wallet()
+    {
+        $accounts = User::orderBy('station_name')->orderBy('name')->get([
+            'id', 'name', 'username', 'station_name',
+        ]);
+
+        $result = $accounts->map(function (User $account) {
+            $balances = WorkerWalletEntry::where('account_id', $account->id)
+                ->select('cashbox_code', 'currency', DB::raw('SUM(amount) as balance'))
+                ->groupBy('cashbox_code', 'currency')
+                ->get();
+            $transfers = CashboxTransfer::where('account_id', $account->id)
+                ->orderByDesc('created_at')
+                ->limit(50)
+                ->get();
+
+            return [
+                'account' => [
+                    'id' => $account->id,
+                    'name' => $account->name,
+                    'username' => $account->username,
+                    'station_name' => $account->station_name,
+                ],
+                'balances' => $balances,
+                'transfers' => $transfers,
+            ];
+        });
+
+        return response()->json(['accounts' => $result]);
+    }
+
+    /**
      * GET /api/desktop/accounts
      * جلب كل الحسابات (المستخدمين) مع حالة التفعيل.
      */
     public function accounts()
     {
         $accounts = User::orderBy('station_name')->orderBy('name')->get([
-            'id', 'name', 'username', 'role', 'station_name', 'is_active', 'created_at',
+            'id', 'name', 'username', 'email', 'role', 'station_name', 'is_active', 'created_at',
         ]);
 
         // إحصائيات سريعة لكل حساب
@@ -212,6 +331,23 @@ class DesktopController extends Controller
 
         $account->update(['is_active' => ! $account->is_active]);
 
+        // لا يجوز تعطيل آخر مدير نشط في النظام
+        if (! $account->is_active && $account->isAdmin()) {
+            $otherAdmins = User::where('role', User::ROLE_ADMIN)
+                ->where('is_active', true)
+                ->where('id', '!=', $account->id)
+                ->count();
+
+            if ($otherAdmins === 0) {
+                $account->update(['is_active' => true]);
+
+                return response()->json([
+                    'message' => 'لا يمكن تعطيل آخر مدير نظام.',
+                    'error' => 'cannot_disable_last_admin',
+                ], 422);
+            }
+        }
+
         // إلغاء كل التوكنات عند التعطيل
         if (! $account->is_active) {
             $account->tokens()->delete();
@@ -222,4 +358,6 @@ class DesktopController extends Controller
             'account' => $account->fresh()->only(['id', 'name', 'username', 'role', 'station_name', 'is_active']),
         ]);
     }
+
+
 }

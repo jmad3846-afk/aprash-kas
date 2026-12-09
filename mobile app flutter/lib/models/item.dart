@@ -5,6 +5,8 @@ class Item {
   final String? unit;
   final double salePrice;
   final double purchasePrice;
+  final double salePriceUsd;
+  final double purchasePriceUsd;
 
   const Item({
     required this.id,
@@ -12,6 +14,8 @@ class Item {
     this.unit,
     required this.salePrice,
     required this.purchasePrice,
+    this.salePriceUsd = 0,
+    this.purchasePriceUsd = 0,
   });
 
   /// السعر الافتراضي حسب نوع الفاتورة (بيع/شراء).
@@ -20,11 +24,13 @@ class Item {
 
   factory Item.fromJson(Map<String, dynamic> json) {
     return Item(
-      id: (json['id'] as num?)?.toInt() ?? 0,
+      id: _asNum(json['id'])?.toInt() ?? 0,
       name: json['name'] as String? ?? '',
       unit: json['unit'] as String?,
-      salePrice: (json['sale_price'] as num?)?.toDouble() ?? 0,
-      purchasePrice: (json['purchase_price'] as num?)?.toDouble() ?? 0,
+      salePrice: _asNum(json['sale_price'])?.toDouble() ?? 0,
+      purchasePrice: _asNum(json['purchase_price'])?.toDouble() ?? 0,
+      salePriceUsd: _asNum(json['sale_price_usd'])?.toDouble() ?? 0,
+      purchasePriceUsd: _asNum(json['purchase_price_usd'])?.toDouble() ?? 0,
     );
   }
 
@@ -34,5 +40,13 @@ class Item {
         'unit': unit,
         'sale_price': salePrice,
         'purchase_price': purchasePrice,
+        'sale_price_usd': salePriceUsd,
+        'purchase_price_usd': purchasePriceUsd,
       };
+}
+
+num? _asNum(dynamic v) {
+  if (v is num) return v;
+  if (v is String) return num.tryParse(v);
+  return null;
 }

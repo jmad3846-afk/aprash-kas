@@ -37,11 +37,24 @@ class AccountSeeder extends Seeder
                     'name' => $station['name'],
                     'email' => $station['username'].'@elyon.local',
                     'password' => Hash::make('123456'),
-                    'role' => User::ROLE_STATION_USER,
+                    'role' => User::ROLE_STATION,
                     'station_name' => $station['station_name'],
                     'is_active' => true,
                 ]
             );
         }
+
+        // حساب عامل (field worker) تجريبي
+        User::updateOrCreate(
+            ['username' => 'worker'],
+            [
+                'name' => 'عامل تجريبي',
+                'email' => 'worker@elyon.local',
+                'password' => Hash::make('123456'),
+                'role' => User::ROLE_WORKER,
+                'station_name' => 'كازية 1 - فرع المعادي',
+                'is_active' => true,
+            ]
+        );
     }
 }

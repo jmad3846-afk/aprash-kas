@@ -15,6 +15,9 @@ class PendingInvoiceItem extends Model
         'unit',
         'unit_price',
         'total',
+        'warehouse_external_id',
+        'unit_price_usd',
+        'total_usd',
     ];
 
     protected function casts(): array
@@ -23,6 +26,8 @@ class PendingInvoiceItem extends Model
             'quantity' => 'decimal:3',
             'unit_price' => 'decimal:2',
             'total' => 'decimal:2',
+            'unit_price_usd' => 'decimal:2',
+            'total_usd' => 'decimal:2',
         ];
     }
 

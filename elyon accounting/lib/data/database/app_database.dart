@@ -7,7 +7,7 @@ part 'app_database.g.dart';
 class AppDatabase extends _$AppDatabase {
   AppDatabase() : super(driftDatabase(name: 'elyon_accounting'));
   @override
-  int get schemaVersion => 15;
+  int get schemaVersion => 16;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -17,9 +17,7 @@ class AppDatabase extends _$AppDatabase {
           }
           for (final sql in _mtnSchema) { await customStatement(sql); }
           await customStatement('CREATE TABLE warehouses(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL UNIQUE)');
-          await customStatement("INSERT INTO warehouses(name) VALUES('المستودع الرئيسي')");
           await customStatement('CREATE TABLE warehouse_product_stock(warehouse_id INTEGER NOT NULL REFERENCES warehouses(id),product_id INTEGER NOT NULL REFERENCES products(id),quantity REAL NOT NULL DEFAULT 0,PRIMARY KEY(warehouse_id,product_id))');
-          await customStatement('INSERT INTO warehouse_product_stock(warehouse_id,product_id,quantity) SELECT 1,id,quantity FROM products WHERE quantity>0');
           await customStatement('CREATE TABLE mtn_vehicle_refuels(id INTEGER PRIMARY KEY AUTOINCREMENT,vehicle_id INTEGER NOT NULL REFERENCES mtn_vehicles(id) ON DELETE CASCADE,quantity REAL NOT NULL,refuel_date TEXT NOT NULL,memo TEXT,job_id INTEGER REFERENCES mtn_driver_jobs(id) ON DELETE SET NULL)');
           await customStatement(
             "INSERT INTO units(name) VALUES ('متر'),('متر مربع'),('قطعة'),('كغ'),('لتر'),('طن'),('علبة')",
@@ -31,6 +29,22 @@ class AppDatabase extends _$AppDatabase {
           await customStatement("INSERT OR IGNORE INTO mtn_revenue_categories(name) VALUES('إيراد MTN')");
           await customStatement("INSERT OR IGNORE INTO mtn_revenue_categories(name) VALUES('إيراد مخزون')");
           await customStatement('CREATE TABLE IF NOT EXISTS sync_approved_movements(id INTEGER PRIMARY KEY AUTOINCREMENT,server_type TEXT NOT NULL,server_id INTEGER NOT NULL,local_kind TEXT,local_id INTEGER,confirmed INTEGER NOT NULL DEFAULT 0,notes TEXT,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,UNIQUE(server_type,server_id))');
+          await customStatement('CREATE TABLE IF NOT EXISTS warehouse_product_prices(warehouse_id INTEGER NOT NULL REFERENCES warehouses(id),product_id INTEGER NOT NULL REFERENCES products(id),sale_syp REAL NOT NULL DEFAULT 0,sale_usd REAL NOT NULL DEFAULT 0,cost_syp REAL NOT NULL DEFAULT 0,cost_usd REAL NOT NULL DEFAULT 0,PRIMARY KEY(warehouse_id,product_id))');
+          await customStatement('CREATE TABLE IF NOT EXISTS cashboxes(id INTEGER PRIMARY KEY AUTOINCREMENT,code TEXT NOT NULL UNIQUE,name TEXT NOT NULL,currency TEXT NOT NULL,owner_type TEXT NOT NULL DEFAULT \'system\',is_system INTEGER NOT NULL DEFAULT 0)');
+          await customStatement('CREATE TABLE IF NOT EXISTS shift_archives(id INTEGER PRIMARY KEY AUTOINCREMENT,server_id INTEGER,uuid TEXT,worker_name TEXT,station_name TEXT,started_at TEXT,closed_at TEXT,start_meter REAL NOT NULL DEFAULT 0,end_meter REAL NOT NULL DEFAULT 0,meter_quantity REAL NOT NULL DEFAULT 0,variance REAL NOT NULL DEFAULT 0,variance_percent REAL NOT NULL DEFAULT 0,sales_syp REAL NOT NULL DEFAULT 0,sales_usd REAL NOT NULL DEFAULT 0,settlement_status TEXT NOT NULL DEFAULT \'pending\',approval_status TEXT NOT NULL DEFAULT \'pending\',notes TEXT,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)');
+          await customStatement('CREATE TABLE IF NOT EXISTS shift_archive_readings(id INTEGER PRIMARY KEY AUTOINCREMENT,shift_archive_id INTEGER NOT NULL REFERENCES shift_archives(id) ON DELETE CASCADE,pump_name TEXT NOT NULL,start_reading REAL NOT NULL DEFAULT 0,end_reading REAL NOT NULL DEFAULT 0,quantity REAL NOT NULL DEFAULT 0,expected_quantity REAL NOT NULL DEFAULT 0,variance REAL NOT NULL DEFAULT 0,notes TEXT)');
+          await customStatement('CREATE TABLE IF NOT EXISTS worker_wallet_ledger(id INTEGER PRIMARY KEY AUTOINCREMENT,uuid TEXT,worker_name TEXT,cashbox_code TEXT NOT NULL,currency TEXT NOT NULL,amount REAL NOT NULL,kind TEXT NOT NULL,memo TEXT,occurred_at TEXT,approval_status TEXT NOT NULL DEFAULT \'pending\',created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)');
+          for (final code in ['GENERAL_SYP','GENERAL_USD','SHAM_SYP','SHAM_USD']) {
+            final name = switch (code) {
+              'GENERAL_SYP' => 'عام — ليرة سورية',
+              'GENERAL_USD' => 'عام — دولار',
+              'SHAM_SYP' => 'شام كاش — ليرة سورية',
+              'SHAM_USD' => 'شام كاش — دولار',
+              _ => code,
+            };
+            final currency = code.endsWith('_USD') ? 'USD' : 'SYP';
+            await customStatement("INSERT OR IGNORE INTO cashboxes(code,name,currency,owner_type,is_system) VALUES(?,?,?,?,1)", [code,name,currency,'system']);
+          }
         },
         onUpgrade: (m, from, to) async {
           Future<void> addColumnIfMissing(String table,String column,String sql) async {
@@ -108,9 +122,7 @@ class AppDatabase extends _$AppDatabase {
           }
           if (from < 11) {
             await customStatement('CREATE TABLE IF NOT EXISTS warehouses(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL UNIQUE)');
-            await customStatement("INSERT OR IGNORE INTO warehouses(name) VALUES('المستودع الرئيسي')");
             await customStatement('CREATE TABLE IF NOT EXISTS warehouse_product_stock(warehouse_id INTEGER NOT NULL REFERENCES warehouses(id),product_id INTEGER NOT NULL REFERENCES products(id),quantity REAL NOT NULL DEFAULT 0,PRIMARY KEY(warehouse_id,product_id))');
-            await customStatement('INSERT OR IGNORE INTO warehouse_product_stock(warehouse_id,product_id,quantity) SELECT (SELECT id FROM warehouses ORDER BY id LIMIT 1),id,quantity FROM products WHERE quantity>0');
             await customStatement('CREATE TABLE IF NOT EXISTS mtn_vehicle_refuels(id INTEGER PRIMARY KEY AUTOINCREMENT,vehicle_id INTEGER NOT NULL REFERENCES mtn_vehicles(id) ON DELETE CASCADE,quantity REAL NOT NULL,refuel_date TEXT NOT NULL,memo TEXT)');
             await addColumnIfMissing('mtn_revenues','movement_type','ALTER TABLE mtn_revenues ADD COLUMN movement_type TEXT NOT NULL DEFAULT \'مالي\'');
             await addColumnIfMissing('mtn_revenues','product_id','ALTER TABLE mtn_revenues ADD COLUMN product_id INTEGER');
@@ -153,6 +165,24 @@ class AppDatabase extends _$AppDatabase {
           }
           if (from < 15) {
             await customStatement('CREATE TABLE IF NOT EXISTS sync_approved_movements(id INTEGER PRIMARY KEY AUTOINCREMENT,server_type TEXT NOT NULL,server_id INTEGER NOT NULL,local_kind TEXT,local_id INTEGER,confirmed INTEGER NOT NULL DEFAULT 0,notes TEXT,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,UNIQUE(server_type,server_id))');
+          }
+          if (from < 16) {
+            await customStatement('CREATE TABLE IF NOT EXISTS warehouse_product_prices(warehouse_id INTEGER NOT NULL REFERENCES warehouses(id),product_id INTEGER NOT NULL REFERENCES products(id),sale_syp REAL NOT NULL DEFAULT 0,sale_usd REAL NOT NULL DEFAULT 0,cost_syp REAL NOT NULL DEFAULT 0,cost_usd REAL NOT NULL DEFAULT 0,PRIMARY KEY(warehouse_id,product_id))');
+            await customStatement('CREATE TABLE IF NOT EXISTS cashboxes(id INTEGER PRIMARY KEY AUTOINCREMENT,code TEXT NOT NULL UNIQUE,name TEXT NOT NULL,currency TEXT NOT NULL,owner_type TEXT NOT NULL DEFAULT \'system\',is_system INTEGER NOT NULL DEFAULT 0)');
+            await customStatement('CREATE TABLE IF NOT EXISTS shift_archives(id INTEGER PRIMARY KEY AUTOINCREMENT,server_id INTEGER,uuid TEXT,worker_name TEXT,station_name TEXT,started_at TEXT,closed_at TEXT,start_meter REAL NOT NULL DEFAULT 0,end_meter REAL NOT NULL DEFAULT 0,meter_quantity REAL NOT NULL DEFAULT 0,variance REAL NOT NULL DEFAULT 0,variance_percent REAL NOT NULL DEFAULT 0,sales_syp REAL NOT NULL DEFAULT 0,sales_usd REAL NOT NULL DEFAULT 0,settlement_status TEXT NOT NULL DEFAULT \'pending\',approval_status TEXT NOT NULL DEFAULT \'pending\',notes TEXT,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)');
+            await customStatement('CREATE TABLE IF NOT EXISTS shift_archive_readings(id INTEGER PRIMARY KEY AUTOINCREMENT,shift_archive_id INTEGER NOT NULL REFERENCES shift_archives(id) ON DELETE CASCADE,pump_name TEXT NOT NULL,start_reading REAL NOT NULL DEFAULT 0,end_reading REAL NOT NULL DEFAULT 0,quantity REAL NOT NULL DEFAULT 0,expected_quantity REAL NOT NULL DEFAULT 0,variance REAL NOT NULL DEFAULT 0,notes TEXT)');
+            await customStatement('CREATE TABLE IF NOT EXISTS worker_wallet_ledger(id INTEGER PRIMARY KEY AUTOINCREMENT,uuid TEXT,worker_name TEXT,cashbox_code TEXT NOT NULL,currency TEXT NOT NULL,amount REAL NOT NULL,kind TEXT NOT NULL,memo TEXT,occurred_at TEXT,approval_status TEXT NOT NULL DEFAULT \'pending\',created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)');
+            for (final code in ['GENERAL_SYP','GENERAL_USD','SHAM_SYP','SHAM_USD']) {
+              final name = switch (code) {
+                'GENERAL_SYP' => 'عام — ليرة سورية',
+                'GENERAL_USD' => 'عام — دولار',
+                'SHAM_SYP' => 'شام كاش — ليرة سورية',
+                'SHAM_USD' => 'شام كاش — دولار',
+                _ => code,
+              };
+              final currency = code.endsWith('_USD') ? 'USD' : 'SYP';
+              await customStatement("INSERT OR IGNORE INTO cashboxes(code,name,currency,owner_type,is_system) VALUES(?,?,?,?,1)", [code,name,currency,'system']);
+            }
           }
         },
       );
@@ -260,6 +290,13 @@ class AppDatabase extends _$AppDatabase {
       'INSERT OR REPLACE INTO app_settings(key,value) VALUES(?,?)',
       [Variable(key), Variable(value)]);
 
+  /// إضافة مستودع جديد (اسم فريد) — يُستخدم من شاشة تسعير المستودعات.
+  Future<void> addWarehouse(String name) async {
+    final trimmed = name.trim();
+    if (trimmed.isEmpty) throw Exception('أدخل اسم المستودع');
+    await exec('INSERT INTO warehouses(name) VALUES(?)', [Variable(trimmed)]);
+  }
+
   Future<void> resetAllData() async => transaction(() async {
     const tables = [
       'invoice_payments','invoice_items','cash_movements','vouchers','invoices',
@@ -275,7 +312,6 @@ class AppDatabase extends _$AppDatabase {
     await exec("INSERT INTO units(name) VALUES ('متر'),('متر مربع'),('قطعة'),('كغ'),('لتر'),('طن'),('علبة')");
     await exec("INSERT INTO expense_categories(name,is_default) VALUES ('المصاريف التشغيلية',1)");
     await exec("INSERT INTO revenue_categories(name) VALUES('إيراد عام')");
-    await exec("INSERT INTO warehouses(name) VALUES('المستودع الرئيسي')");
     await exec("INSERT OR IGNORE INTO mtn_revenue_categories(name) VALUES('إيراد MTN'),('إيراد مخزون')");
   });
   Future<void> addProduct(
@@ -365,8 +401,7 @@ class AppDatabase extends _$AppDatabase {
       };
 
   void _validateWallet(String wallet, String currency) {
-    final matches = currency == 'USD' ? ['GENERAL_USD', 'SHAM_USD'] : ['GENERAL_SYP', 'SHAM_SYP'];
-    if (!matches.contains(wallet)) throw Exception('اختر صندوقاً يطابق عملة الحركة');
+    if (!wallet.endsWith('_$currency')) throw Exception('اختر صندوقاً يطابق عملة الحركة');
   }
 
   int _stockDirection(String kind) => switch (kind) {
@@ -777,7 +812,8 @@ class AppDatabase extends _$AppDatabase {
 
   Future<void> transferCash({required String from, required String to, required double amount}) async => transaction(() async {
     if (from == to) throw Exception('اختر صندوقين مختلفين');
-    if (!['GENERAL_SYP', 'GENERAL_USD', 'SHAM_SYP', 'SHAM_USD'].contains(from) || !['GENERAL_SYP', 'GENERAL_USD', 'SHAM_SYP', 'SHAM_USD'].contains(to)) throw Exception('الصندوق المحدد غير صحيح');
+    if (!from.endsWith('_SYP') && !from.endsWith('_USD')) throw Exception('الصندوق المحدد غير صحيح');
+    if (!to.endsWith('_SYP') && !to.endsWith('_USD')) throw Exception('الصندوق المحدد غير صحيح');
     if (from.endsWith('_USD') != to.endsWith('_USD')) throw Exception('لا يمكن المناقلة بين عملتين مختلفتين');
     final currency = from.endsWith('_USD') ? 'USD' : 'SYP';
     if (amount <= 0) throw Exception('أدخل مبلغاً صحيحاً');

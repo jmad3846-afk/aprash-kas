@@ -3,9 +3,10 @@ class AppUser {
   final int id;
   final String name;
   final String username;
-  final String role; // admin | station_user
+  final String role; // admin | station | worker
   final String? stationName;
   final bool isActive;
+  final List<String> assignedWarehouseIds;
 
   const AppUser({
     required this.id,
@@ -14,19 +15,71 @@ class AppUser {
     required this.role,
     this.stationName,
     required this.isActive,
+    this.assignedWarehouseIds = const [],
   });
 
   bool get isAdmin => role == 'admin';
+
+  bool get isStation => role == 'station';
+
+  bool get isWorker => role == 'worker';
+
+  /// الاسم العربي للدور (للعرض).
+  String get roleLabel => switch (role) {
+        'admin' => 'مدير',
+        'station' => 'محطة / كازية',
+        'worker' => 'عامل',
+        _ => role,
+      };
+
+  AppUser copyWith({
+    int? id,
+    String? name,
+    String? username,
+    String? role,
+    String? stationName,
+    bool? isActive,
+    List<String>? assignedWarehouseIds,
+  }) =>
+      AppUser(
+        id: id ?? this.id,
+        name: name ?? this.name,
+        username: username ?? this.username,
+        role: role ?? this.role,
+        stationName: stationName ?? this.stationName,
+        isActive: isActive ?? this.isActive,
+        assignedWarehouseIds: assignedWarehouseIds ?? this.assignedWarehouseIds,
+      );
 
   factory AppUser.fromJson(Map<String, dynamic> json) {
     return AppUser(
       id: (json['id'] as num?)?.toInt() ?? 0,
       name: json['name'] as String? ?? '',
       username: json['username'] as String? ?? '',
-      role: json['role'] as String? ?? 'station_user',
+      role: _normalizeRole(json['role'] as String?),
       stationName: json['station_name'] as String?,
       isActive: json['is_active'] as bool? ?? true,
+      assignedWarehouseIds: (json['assigned_warehouse_ids'] as List?)
+              ?.map((e) => e.toString())
+              .toList() ??
+          const [],
     );
+  }
+
+  static String _normalizeRole(String? raw) {
+    switch (raw) {
+      case 'admin':
+        return 'admin';
+      case 'station':
+      case 'station_user':
+      case 'cashier':
+        return 'station';
+      case 'worker':
+      case 'employee':
+        return 'worker';
+      default:
+        return raw == null || raw.isEmpty ? 'station' : raw;
+    }
   }
 
   Map<String, dynamic> toJson() => {
@@ -36,5 +89,6 @@ class AppUser {
         'role': role,
         'station_name': stationName,
         'is_active': isActive,
+        'assigned_warehouse_ids': assignedWarehouseIds,
       };
 }

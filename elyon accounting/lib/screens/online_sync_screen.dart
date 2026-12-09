@@ -4,7 +4,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../providers/database_provider.dart';
 import '../services/sync_api_service.dart';
 import '../services/sync_service.dart';
-import 'mobile_accounts_screen.dart';
+import 'account_management_screen.dart';
+
+/// Helper: safely parse a num from num or String (handles null/empty)
+num? _asNum(dynamic v) => v == null ? null : (v is num ? v : num.tryParse(v.toString().trim()));
+int? _asInt(dynamic v) => _asNum(v)?.toInt();
 
 /// شاشة «الحسابات الواردة والاعتماد» — تجلب الحركات المعلقة من السيرفر
 /// مجمعة حسب كل حساب (كازية)، وتسمح بالاعتماد المحلي ثم تأكيد السيرفر.
@@ -131,7 +135,7 @@ class _OnlineSyncScreenState extends ConsumerState<OnlineSyncScreen> {
   }
 
   Future<void> _approveInvoice(Map<String, dynamic> invoice) async {
-    final id = (invoice['id'] as num).toInt();
+    final id = _asInt(invoice['id']) ?? 0;
     final key = 'invoice-$id';
     final confirmed = await _confirm(
       title: 'اعتماد الفاتورة',
@@ -156,7 +160,7 @@ class _OnlineSyncScreenState extends ConsumerState<OnlineSyncScreen> {
   }
 
   Future<void> _approveVoucher(Map<String, dynamic> voucher) async {
-    final id = (voucher['id'] as num).toInt();
+    final id = _asInt(voucher['id']) ?? 0;
     final key = 'voucher-$id';
     final confirmed = await _confirm(
       title: 'اعتماد السند',
@@ -166,6 +170,56 @@ class _OnlineSyncScreenState extends ConsumerState<OnlineSyncScreen> {
     setState(() => _busy.add(key));
     try {
       final msg = await _sync.approveVoucher(voucher);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+      await _loadPending();
+    } on SyncApiException catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(e.message), backgroundColor: Colors.orange.shade800),
+      );
+      await _loadPending();
+    } finally {
+      if (mounted) setState(() => _busy.remove(key));
+    }
+  }
+
+  Future<void> _approveShift(Map<String, dynamic> shift) async {
+    final id = _asInt(shift['id']) ?? 0;
+    final key = 'shift-$id';
+    final confirmed = await _confirm(
+      title: 'اعتماد الوردية',
+      content: 'سيتم أرشفة الوردية (قراءات + فرق) ثم تأكيدها على السيرفر. الفرق تحذير فقط ولا يمنع الاعتماد.',
+    );
+    if (confirmed != true) return;
+    setState(() => _busy.add(key));
+    try {
+      final msg = await _sync.approveShift(shift);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+      await _loadPending();
+    } on SyncApiException catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(e.message), backgroundColor: Colors.orange.shade800),
+      );
+      await _loadPending();
+    } finally {
+      if (mounted) setState(() => _busy.remove(key));
+    }
+  }
+
+  Future<void> _approveTransfer(Map<String, dynamic> transfer) async {
+    final id = _asInt(transfer['id']) ?? 0;
+    final key = 'transfer-$id';
+    final confirmed = await _confirm(
+      title: 'اعتماد المناقلة',
+      content: 'سيتم تسجيل المناقلة في دفتر المحفظة ثم تأكيدها على السيرفر.',
+    );
+    if (confirmed != true) return;
+    setState(() => _busy.add(key));
+    try {
+      final msg = await _sync.approveTransfer(transfer);
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
       await _loadPending();
@@ -202,7 +256,9 @@ class _OnlineSyncScreenState extends ConsumerState<OnlineSyncScreen> {
   Future<void> _approveAll(Map<String, dynamic> account) async {
     final invoices = (account['invoices'] as List? ?? []).cast<Map<String, dynamic>>();
     final vouchers = (account['vouchers'] as List? ?? []).cast<Map<String, dynamic>>();
-    final total = invoices.length + vouchers.length;
+    final shifts = (account['shifts'] as List? ?? []).cast<Map<String, dynamic>>();
+    final transfers = (account['transfers'] as List? ?? []).cast<Map<String, dynamic>>();
+    final total = invoices.length + vouchers.length + shifts.length + transfers.length;
     if (total == 0) return;
     final confirmed = await _confirm(
       title: 'اعتماد الكل',
@@ -223,6 +279,22 @@ class _OnlineSyncScreenState extends ConsumerState<OnlineSyncScreen> {
     for (final vou in vouchers) {
       try {
         await _sync.approveVoucher(vou);
+        ok++;
+      } catch (_) {
+        failed++;
+      }
+    }
+    for (final sh in shifts) {
+      try {
+        await _sync.approveShift(sh);
+        ok++;
+      } catch (_) {
+        failed++;
+      }
+    }
+    for (final tr in transfers) {
+      try {
+        await _sync.approveTransfer(tr);
         ok++;
       } catch (_) {
         failed++;
@@ -271,7 +343,7 @@ class _OnlineSyncScreenState extends ConsumerState<OnlineSyncScreen> {
 
   Future<void> _openMobileAccounts() async {
     await Navigator.of(context).push(
-      MaterialPageRoute(builder: (_) => const MobileAccountsScreen()),
+      MaterialPageRoute(builder: (_) => const AccountManagementScreen()),
     );
   }
 
@@ -441,6 +513,8 @@ class _OnlineSyncScreenState extends ConsumerState<OnlineSyncScreen> {
                   busy: _busy,
                   onApproveInvoice: _approveInvoice,
                   onApproveVoucher: _approveVoucher,
+                  onApproveShift: _approveShift,
+                  onApproveTransfer: _approveTransfer,
                   onReject: _reject,
                   onApproveAll: () => _approveAll(a),
                 ),
@@ -457,7 +531,7 @@ class _OnlineSyncScreenState extends ConsumerState<OnlineSyncScreen> {
       final result = await _sync.pushReferenceData();
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('${result.message} (${result.partiesSent} طرف، ${result.itemsSent} مادة)')),
+        SnackBar(content: Text('${result.message} (${result.partiesSent} طرف، ${result.itemsSent} مادة، ${result.warehousesSent} مستودع)')),
       );
     } on SyncApiException catch (e) {
       if (!mounted) return;
@@ -504,6 +578,8 @@ class _AccountPendingView extends StatelessWidget {
   final Set<String> busy;
   final Future<void> Function(Map<String, dynamic>) onApproveInvoice;
   final Future<void> Function(Map<String, dynamic>) onApproveVoucher;
+  final Future<void> Function(Map<String, dynamic>) onApproveShift;
+  final Future<void> Function(Map<String, dynamic>) onApproveTransfer;
   final Future<void> Function(String, int, String) onReject;
   final VoidCallback onApproveAll;
 
@@ -512,6 +588,8 @@ class _AccountPendingView extends StatelessWidget {
     required this.busy,
     required this.onApproveInvoice,
     required this.onApproveVoucher,
+    required this.onApproveShift,
+    required this.onApproveTransfer,
     required this.onReject,
     required this.onApproveAll,
   });
@@ -520,6 +598,8 @@ class _AccountPendingView extends StatelessWidget {
   Widget build(BuildContext context) {
     final invoices = (account['invoices'] as List? ?? []).cast<Map<String, dynamic>>();
     final vouchers = (account['vouchers'] as List? ?? []).cast<Map<String, dynamic>>();
+    final shifts = (account['shifts'] as List? ?? []).cast<Map<String, dynamic>>();
+    final transfers = (account['transfers'] as List? ?? []).cast<Map<String, dynamic>>();
 
     return RefreshIndicator(
       onRefresh: () async {},
@@ -530,19 +610,19 @@ class _AccountPendingView extends StatelessWidget {
             children: [
               Expanded(
                 child: Text(
-                  'فواتير: ${invoices.length} • سندات: ${vouchers.length}',
+                  'فواتير: ${invoices.length} • سندات: ${vouchers.length} • ورديات: ${shifts.length} • مناقلات: ${transfers.length}',
                   style: Theme.of(context).textTheme.bodySmall,
                 ),
               ),
               FilledButton.tonalIcon(
-                onPressed: invoices.isEmpty && vouchers.isEmpty ? null : onApproveAll,
+                onPressed: invoices.isEmpty && vouchers.isEmpty && shifts.isEmpty && transfers.isEmpty ? null : onApproveAll,
                 icon: const Icon(Icons.done_all, size: 18),
                 label: const Text('اعتماد الكل'),
               ),
             ],
           ),
           const SizedBox(height: 8),
-          if (invoices.isEmpty && vouchers.isEmpty)
+          if (invoices.isEmpty && vouchers.isEmpty && shifts.isEmpty && transfers.isEmpty)
             const Padding(
               padding: EdgeInsets.all(40),
               child: Center(child: Text('لا توجد حركات لهذا الحساب')),
@@ -554,7 +634,7 @@ class _AccountPendingView extends StatelessWidget {
                 invoice: inv,
                 busy: busy.contains('invoice-${inv['id']}'),
                 onApprove: () => onApproveInvoice(inv),
-                onReject: () => onReject('invoice', (inv['id'] as num).toInt(), 'الفاتورة'),
+                onReject: () => onReject('invoice', _asInt(inv['id']) ?? 0, 'الفاتورة'),
               ),
             ],
             if (vouchers.isNotEmpty) ...[
@@ -563,11 +643,104 @@ class _AccountPendingView extends StatelessWidget {
                 voucher: vou,
                 busy: busy.contains('voucher-${vou['id']}'),
                 onApprove: () => onApproveVoucher(vou),
-                onReject: () => onReject('voucher', (vou['id'] as num).toInt(), 'السند'),
+                onReject: () => onReject('voucher', _asInt(vou['id']) ?? 0, 'السند'),
+              ),
+            ],
+            if (shifts.isNotEmpty) ...[
+              _SectionHeader('الورديات (${shifts.length})', Icons.history),
+              for (final sh in shifts) _ShiftCard(
+                shift: sh,
+                busy: busy.contains('shift-${sh['id']}'),
+                onApprove: () => onApproveShift(sh),
+                onReject: () => onReject('shift', _asInt(sh['id']) ?? 0, 'الوردية'),
+              ),
+            ],
+            if (transfers.isNotEmpty) ...[
+              _SectionHeader('المناقلات (${transfers.length})', Icons.swap_horiz),
+              for (final tr in transfers) _TransferCard(
+                transfer: tr,
+                busy: busy.contains('transfer-${tr['id']}'),
+                onApprove: () => onApproveTransfer(tr),
+                onReject: () => onReject('transfer', _asInt(tr['id']) ?? 0, 'المناقلة'),
               ),
             ],
           ],
         ],
+      ),
+    );
+  }
+}
+
+// ===== بطاقة وردية =====
+class _ShiftCard extends StatelessWidget {
+  final Map<String, dynamic> shift;
+  final bool busy;
+  final VoidCallback onApprove;
+  final VoidCallback onReject;
+  const _ShiftCard({required this.shift, required this.busy, required this.onApprove, required this.onReject});
+  @override
+  Widget build(BuildContext context) {
+    final readings = (shift['readings'] as List? ?? []).cast<Map<String, dynamic>>();
+    return Card(
+      margin: const EdgeInsets.symmetric(vertical: 6),
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('العامل: ${shift['worker_name'] ?? ''} • ${shift['station_name'] ?? ''}', style: const TextStyle(fontWeight: FontWeight.bold)),
+            Text('البدء: ${shift['started_at'] ?? ''} | الإغلاق: ${shift['closed_at'] ?? ''}'),
+            Text('كمية العداد: ${shift['meter_quantity']} | الفرق: ${shift['variance']} (${shift['variance_percent']}%)'),
+            Text('مبيعات: ${shift['sales_syp']} SYP • ${shift['sales_usd']} USD'),
+            if (readings.isNotEmpty) ...[
+              const SizedBox(height: 6),
+              for (final r in readings)
+                Text('  ${r['pump_name']}: ${r['start_reading']} → ${r['end_reading']} = ${r['quantity']} (فرق ${r['variance']})', style: const TextStyle(fontSize: 12)),
+            ],
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                FilledButton.icon(onPressed: busy ? null : onApprove, icon: const Icon(Icons.check, size: 16), label: Text(busy ? '...' : 'اعتماد')),
+                const SizedBox(width: 8),
+                OutlinedButton.icon(onPressed: busy ? null : onReject, icon: const Icon(Icons.close, size: 16), label: const Text('رفض')),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+// ===== بطاقة مناقلة =====
+class _TransferCard extends StatelessWidget {
+  final Map<String, dynamic> transfer;
+  final bool busy;
+  final VoidCallback onApprove;
+  final VoidCallback onReject;
+  const _TransferCard({required this.transfer, required this.busy, required this.onApprove, required this.onReject});
+  @override
+  Widget build(BuildContext context) {
+    return Card(
+      margin: const EdgeInsets.symmetric(vertical: 6),
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('${transfer['transfer_type']} • ${transfer['amount']} ${transfer['currency']}', style: const TextStyle(fontWeight: FontWeight.bold)),
+            Text('من: ${transfer['from_cashbox_code']} → إلى: ${transfer['to_cashbox_code']}'),
+            if (transfer['notes'] != null) Text('${transfer['notes']}'),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                FilledButton.icon(onPressed: busy ? null : onApprove, icon: const Icon(Icons.check, size: 16), label: Text(busy ? '...' : 'اعتماد')),
+                const SizedBox(width: 8),
+                OutlinedButton.icon(onPressed: busy ? null : onReject, icon: const Icon(Icons.close, size: 16), label: const Text('رفض')),
+              ],
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -630,7 +803,7 @@ class _InvoiceCard extends StatelessWidget {
     final party = invoice['party'] as Map<String, dynamic>?;
     final partyName = party?['name'] as String? ?? '—';
     final paymentType = '${invoice['payment_type'] ?? 'cash'}';
-    final total = (invoice['total_amount'] as num?)?.toDouble() ?? 0;
+    final total = _asNum(invoice['total_amount'])?.toDouble() ?? 0;
     final date = '${invoice['invoice_date'] ?? invoice['created_at'] ?? ''}';
     final items = (invoice['items'] as List? ?? []).cast<Map<String, dynamic>>();
     final notes = '${invoice['notes'] ?? ''}'.trim();
@@ -679,7 +852,7 @@ class _InvoiceCard extends StatelessWidget {
                       children: [
                         Expanded(child: Text('• ${it['item_name'] ?? it['item_id'] ?? ''}', style: const TextStyle(fontSize: 13))),
                         Text(
-                          '×${it['quantity']} @ ${(it['unit_price'] as num?)?.toStringAsFixed(2) ?? '0'}',
+                          '×${it['quantity']} @ ${(_asNum(it['unit_price'])?.toStringAsFixed(2) ?? '0')}',
                           style: const TextStyle(fontSize: 12, color: Colors.black54),
                         ),
                       ],
@@ -754,7 +927,7 @@ class _VoucherCard extends StatelessWidget {
     final type = '${voucher['type']}';
     final party = voucher['party'] as Map<String, dynamic>?;
     final partyName = party?['name'] as String? ?? '—';
-    final amount = (voucher['amount'] as num?)?.toDouble() ?? 0;
+    final amount = _asNum(voucher['amount'])?.toDouble() ?? 0;
     final date = '${voucher['voucher_date'] ?? voucher['created_at'] ?? ''}';
     final notes = '${voucher['notes'] ?? ''}'.trim();
 
@@ -941,7 +1114,7 @@ class _SyncSettingsDialogState extends State<_SyncSettingsDialog> {
       if (!mounted) return;
       setState(() {
         _pushing = false;
-        _message = '${result.message} (${result.partiesSent} طرف، ${result.itemsSent} مادة)';
+        _message = '${result.message} (${result.partiesSent} طرف، ${result.itemsSent} مادة، ${result.warehousesSent} مستودع)';
       });
     } on SyncApiException catch (e) {
       if (!mounted) return;

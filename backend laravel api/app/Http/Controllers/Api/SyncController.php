@@ -3,110 +3,198 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Models\Cashbox;
+use App\Models\CashboxTransfer;
 use App\Models\Item;
 use App\Models\Party;
 use App\Models\PendingInvoice;
 use App\Models\PendingVoucher;
+use App\Models\Shift;
+use App\Models\Warehouse;
+use App\Models\WarehouseItemPrice;
+use App\Models\WorkerWalletEntry;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 
 class SyncController extends Controller
 {
     /**
      * GET /api/sync/reference
-     * جلب البيانات المرجعية (parties + items) لتطبيق الموبايل.
+     * جلب البيانات المرجعية (parties + items + warehouses + prices + cashboxes).
      */
-    public function pullReference()
+    public function pullReference(Request $request)
     {
+        $warehouses = Warehouse::where('is_active', true)
+            ->with(['prices' => function ($query) {
+                $query->select(
+                    'id', 'warehouse_id', 'item_id',
+                    'sale_price_syp', 'sale_price_usd',
+                    'purchase_price_syp', 'purchase_price_usd',
+                    'updated_at'
+                );
+            }])
+            ->orderBy('name')
+            ->get(['id', 'external_id', 'name', 'is_active']);
+
         return response()->json([
-            'parties' => Party::orderBy('name')->get(['id', 'name', 'type', 'phone', 'balance']),
-            'items' => Item::orderBy('name')->get(['id', 'name', 'unit', 'sale_price', 'purchase_price']),
+            'parties' => Party::orderBy('name')->get([
+                'id', 'external_id', 'name', 'type', 'phone', 'balance',
+            ]),
+            'items' => Item::orderBy('name')->get([
+                'id', 'external_id', 'name', 'unit',
+                'sale_price', 'purchase_price', 'sale_price_usd', 'purchase_price_usd',
+            ]),
+            'warehouses' => $warehouses,
+            'cashboxes' => Cashbox::where('is_active', true)->orderBy('name')->get([
+                'id', 'external_id', 'code', 'name', 'currency', 'owner_type',
+            ]),
+            'assigned_warehouse_ids' => $request->user()?->assigned_warehouse_ids ?? [],
             'synced_at' => now()->toIso8601String(),
         ]);
     }
 
     /**
      * POST /api/sync/reference
-     * استقبال تحديثات parties/items من برنامج الديسكتوب (upsert).
-     * Body: { "parties": [...], "items": [...] }
+     * استقبال تحديثات parties/items/warehouses/prices/cashboxes من الديسكتوب (upsert).
+     * كل سجل يُطابق بـ external_id أولاً ثم بالمعرّف المحلي (id) ثم يُنشأ.
      */
     public function pushReference(Request $request)
     {
         $data = $request->validate([
             'parties' => ['nullable', 'array'],
             'parties.*.id' => ['nullable', 'integer'],
+            'parties.*.external_id' => ['nullable', 'string', 'max:64'],
             'parties.*.name' => ['required', 'string', 'max:255'],
             'parties.*.type' => ['nullable', Rule::in(['supplier', 'customer', 'both'])],
             'parties.*.phone' => ['nullable', 'string', 'max:50'],
             'parties.*.balance' => ['nullable', 'numeric'],
+
             'items' => ['nullable', 'array'],
             'items.*.id' => ['nullable', 'integer'],
+            'items.*.external_id' => ['nullable', 'string', 'max:64'],
             'items.*.name' => ['required', 'string', 'max:255'],
             'items.*.unit' => ['nullable', 'string', 'max:50'],
             'items.*.sale_price' => ['nullable', 'numeric', 'min:0'],
             'items.*.purchase_price' => ['nullable', 'numeric', 'min:0'],
+            'items.*.sale_price_usd' => ['nullable', 'numeric', 'min:0'],
+            'items.*.purchase_price_usd' => ['nullable', 'numeric', 'min:0'],
+
+            'warehouses' => ['nullable', 'array'],
+            'warehouses.*.id' => ['nullable', 'integer'],
+            'warehouses.*.external_id' => ['nullable', 'string', 'max:64'],
+            'warehouses.*.name' => ['required', 'string', 'max:255'],
+
+            'prices' => ['nullable', 'array'],
+            'prices.*.warehouse_id' => ['nullable', 'integer'],
+            'prices.*.warehouse_external_id' => ['nullable', 'string', 'max:64'],
+            'prices.*.item_id' => ['nullable', 'integer'],
+            'prices.*.item_external_id' => ['nullable', 'string', 'max:64'],
+            'prices.*.sale_price_syp' => ['nullable', 'numeric', 'min:0'],
+            'prices.*.sale_price_usd' => ['nullable', 'numeric', 'min:0'],
+            'prices.*.purchase_price_syp' => ['nullable', 'numeric', 'min:0'],
+            'prices.*.purchase_price_usd' => ['nullable', 'numeric', 'min:0'],
+
+            'cashboxes' => ['nullable', 'array'],
+            'cashboxes.*.external_id' => ['nullable', 'string', 'max:64'],
+            'cashboxes.*.code' => ['required', 'string', 'max:50'],
+            'cashboxes.*.name' => ['required', 'string', 'max:255'],
+            'cashboxes.*.currency' => ['nullable', Rule::in(['SYP', 'USD'])],
+            'cashboxes.*.owner_type' => ['nullable', Rule::in(['system', 'worker'])],
         ]);
 
-        $partiesCount = 0;
-        $itemsCount = 0;
+        $counts = ['parties' => 0, 'items' => 0, 'warehouses' => 0, 'prices' => 0, 'cashboxes' => 0];
 
-        DB::transaction(function () use ($data, &$partiesCount, &$itemsCount) {
-            foreach ($data['parties'] ?? [] as $party) {
+        DB::transaction(function () use ($data, &$counts) {
+            foreach ($data['parties'] ?? [] as $row) {
+                $party = $this->findByExternalOrId(Party::class, $row);
                 $payload = [
-                    'name' => $party['name'],
-                    'type' => $party['type'] ?? Party::TYPE_BOTH,
-                    'phone' => $party['phone'] ?? null,
-                    'balance' => $party['balance'] ?? 0,
+                    'name' => $row['name'],
+                    'type' => $row['type'] ?? Party::TYPE_BOTH,
+                    'phone' => $row['phone'] ?? null,
+                    'balance' => $row['balance'] ?? 0,
                 ];
-
-                if (! empty($party['id'])) {
-                    Party::whereKey($party['id'])->update($payload);
-                } else {
-                    Party::create($payload);
-                }
-                $partiesCount++;
+                if (! empty($row['external_id'])) $payload['external_id'] = $row['external_id'];
+                $party ? $party->update($payload) : Party::create($payload);
+                $counts['parties']++;
             }
 
-            foreach ($data['items'] ?? [] as $item) {
+            foreach ($data['items'] ?? [] as $row) {
+                $item = $this->findByExternalOrId(Item::class, $row);
                 $payload = [
-                    'name' => $item['name'],
-                    'unit' => $item['unit'] ?? null,
-                    'sale_price' => $item['sale_price'] ?? 0,
-                    'purchase_price' => $item['purchase_price'] ?? 0,
+                    'name' => $row['name'],
+                    'unit' => $row['unit'] ?? null,
+                    'sale_price' => $row['sale_price'] ?? 0,
+                    'purchase_price' => $row['purchase_price'] ?? 0,
+                    'sale_price_usd' => $row['sale_price_usd'] ?? 0,
+                    'purchase_price_usd' => $row['purchase_price_usd'] ?? 0,
                 ];
+                if (! empty($row['external_id'])) $payload['external_id'] = $row['external_id'];
+                $item ? $item->update($payload) : Item::create($payload);
+                $counts['items']++;
+            }
 
-                if (! empty($item['id'])) {
-                    Item::whereKey($item['id'])->update($payload);
-                } else {
-                    Item::create($payload);
+            foreach ($data['warehouses'] ?? [] as $row) {
+                $warehouse = null;
+                if (! empty($row['external_id'])) {
+                    $warehouse = Warehouse::where('external_id', $row['external_id'])->first();
                 }
-                $itemsCount++;
+                // معرّف الديسكتوب (id) ليس معرّفاً على السيرفر — لا نستخدمه للمطابقة
+                // لتجنّب تحديث مستودع خاطئ. نعتمد على external_id ثم الاسم.
+                if (! $warehouse) {
+                    $warehouse = Warehouse::where('name', $row['name'])->first();
+                }
+                $payload = ['name' => $row['name'], 'is_active' => true];
+                if (! empty($row['external_id'])) $payload['external_id'] = $row['external_id'];
+                $warehouse ? $warehouse->update($payload) : Warehouse::create($payload);
+                $counts['warehouses']++;
+            }
+
+            foreach ($data['prices'] ?? [] as $row) {
+                $warehouse = $this->resolveWarehouse($row);
+                $item = $this->resolveItem($row);
+                if (! $warehouse || ! $item) continue;
+
+                WarehouseItemPrice::updateOrCreate(
+                    ['warehouse_id' => $warehouse->id, 'item_id' => $item->id],
+                    [
+                        'sale_price_syp' => $row['sale_price_syp'] ?? 0,
+                        'sale_price_usd' => $row['sale_price_usd'] ?? 0,
+                        'purchase_price_syp' => $row['purchase_price_syp'] ?? 0,
+                        'purchase_price_usd' => $row['purchase_price_usd'] ?? 0,
+                    ]
+                );
+                $counts['prices']++;
+            }
+
+            foreach ($data['cashboxes'] ?? [] as $row) {
+                $payload = [
+                    'name' => $row['name'],
+                    'currency' => $row['currency'] ?? 'SYP',
+                    'owner_type' => $row['owner_type'] ?? 'system',
+                    'is_active' => true,
+                ];
+                if (! empty($row['external_id'])) $payload['external_id'] = $row['external_id'];
+                Cashbox::updateOrCreate(['code' => $row['code']], $payload);
+                $counts['cashboxes']++;
             }
         });
 
         return response()->json([
             'message' => 'تم تحديث البيانات المرجعية بنجاح.',
-            'parties_received' => $partiesCount,
-            'items_received' => $itemsCount,
+            'parties_received' => $counts['parties'],
+            'items_received' => $counts['items'],
+            'warehouses_received' => $counts['warehouses'],
+            'prices_received' => $counts['prices'],
+            'cashboxes_received' => $counts['cashboxes'],
         ]);
     }
 
     /**
      * POST /api/sync/push
-     * استقبال الحركات من الموبايل (فواتير + سندات) وحفظها بحالة pending.
-     * منع التكرار عبر uuid — الحركات المكررة تُتجاهل وتُعاد في الاستجابة.
-     *
-     * Body:
-     * {
-     *   "invoices": [ { "uuid": "...", "type": "sale", "payment_type": "cash",
-     *                   "party_id": 1, "invoice_date": "2026-12-06",
-     *                   "total_amount": 100, "notes": "...",
-     *                   "items": [ {"item_id": 1, "item_name": "...", "quantity": 2,
-     *                               "unit": "قطعة", "unit_price": 50, "total": 100} ] } ],
-     *   "vouchers": [ { "uuid": "...", "type": "expense", "amount": 50,
-     *                   "party_id": null, "voucher_date": "2026-12-06", "notes": "..." } ]
-     * }
+     * استقبال الحركات من الموبايل (فواتير + سندات + ورديات + مناقلات + حركات محفظة).
+     * منع التكرار عبر uuid. لا تُرفض الحركات بسبب فرق العدّاد — يُحسب ويُخزَّن فقط.
      */
     public function push(Request $request)
     {
@@ -116,6 +204,10 @@ class SyncController extends Controller
             'invoices.*.type' => ['required', Rule::in(['sale', 'purchase', 'sale_return', 'purchase_return'])],
             'invoices.*.payment_type' => ['nullable', Rule::in(['cash', 'credit'])],
             'invoices.*.party_id' => ['nullable', 'integer', 'exists:parties,id'],
+            'invoices.*.currency' => ['nullable', Rule::in(['SYP', 'USD'])],
+            'invoices.*.cashbox' => ['nullable', 'string', 'max:50'],
+            'invoices.*.warehouse_external_id' => ['nullable', 'integer'],
+            'invoices.*.shift_id' => ['nullable', 'integer'],
             'invoices.*.invoice_date' => ['nullable', 'date'],
             'invoices.*.total_amount' => ['nullable', 'numeric', 'min:0'],
             'invoices.*.notes' => ['nullable', 'string', 'max:2000'],
@@ -126,28 +218,131 @@ class SyncController extends Controller
             'invoices.*.items.*.unit' => ['nullable', 'string', 'max:50'],
             'invoices.*.items.*.unit_price' => ['nullable', 'numeric', 'min:0'],
             'invoices.*.items.*.total' => ['nullable', 'numeric', 'min:0'],
+            'invoices.*.items.*.warehouse_external_id' => ['nullable', 'integer'],
+            'invoices.*.items.*.unit_price_usd' => ['nullable', 'numeric', 'min:0'],
+            'invoices.*.items.*.total_usd' => ['nullable', 'numeric', 'min:0'],
 
             'vouchers' => ['nullable', 'array'],
             'vouchers.*.uuid' => ['required', 'string', 'max:64'],
             'vouchers.*.type' => ['required', Rule::in(['expense', 'income', 'receipt', 'payment'])],
             'vouchers.*.party_id' => ['nullable', 'integer', 'exists:parties,id'],
+            'vouchers.*.currency' => ['nullable', Rule::in(['SYP', 'USD'])],
+            'vouchers.*.cashbox' => ['nullable', 'string', 'max:50'],
+            'vouchers.*.shift_id' => ['nullable', 'integer'],
             'vouchers.*.amount' => ['required', 'numeric', 'min:0'],
             'vouchers.*.voucher_date' => ['nullable', 'date'],
             'vouchers.*.notes' => ['nullable', 'string', 'max:2000'],
+
+            'shifts' => ['nullable', 'array'],
+            'shifts.*.uuid' => ['required', 'string', 'max:64'],
+            'shifts.*.worker_name' => ['nullable', 'string', 'max:255'],
+            'shifts.*.station_name' => ['nullable', 'string', 'max:255'],
+            'shifts.*.started_at' => ['nullable', 'date'],
+            'shifts.*.closed_at' => ['nullable', 'date'],
+            'shifts.*.start_meter' => ['nullable', 'numeric'],
+            'shifts.*.end_meter' => ['nullable', 'numeric'],
+            'shifts.*.sales_syp' => ['nullable', 'numeric'],
+            'shifts.*.sales_usd' => ['nullable', 'numeric'],
+            'shifts.*.settlement_status' => ['nullable', Rule::in(['open', 'pending', 'settled'])],
+            'shifts.*.notes' => ['nullable', 'string', 'max:2000'],
+            'shifts.*.readings' => ['nullable', 'array'],
+            'shifts.*.readings.*.pump_name' => ['required', 'string', 'max:255'],
+            'shifts.*.readings.*.start_reading' => ['nullable', 'numeric'],
+            'shifts.*.readings.*.end_reading' => ['nullable', 'numeric'],
+            'shifts.*.readings.*.quantity' => ['nullable', 'numeric'],
+            'shifts.*.readings.*.expected_quantity' => ['nullable', 'numeric'],
+            'shifts.*.readings.*.notes' => ['nullable', 'string', 'max:1000'],
+
+            'transfers' => ['nullable', 'array'],
+            'transfers.*.uuid' => ['required', 'string', 'max:64'],
+            'transfers.*.transfer_type' => ['nullable', Rule::in(['transfer', 'handover'])],
+            'transfers.*.shift_id' => ['nullable', 'integer'],
+            'transfers.*.from_cashbox_code' => ['required', 'string', 'max:50'],
+            'transfers.*.to_cashbox_code' => ['required', 'string', 'max:50'],
+            'transfers.*.amount' => ['required', 'numeric', 'min:0'],
+            'transfers.*.currency' => ['nullable', Rule::in(['SYP', 'USD'])],
+            'transfers.*.notes' => ['nullable', 'string', 'max:2000'],
+
+            'wallet_entries' => ['nullable', 'array'],
+            'wallet_entries.*.uuid' => ['required', 'string', 'max:64'],
+            'wallet_entries.*.shift_id' => ['nullable', 'integer'],
+            'wallet_entries.*.cashbox_code' => ['required', 'string', 'max:50'],
+            'wallet_entries.*.currency' => ['nullable', Rule::in(['SYP', 'USD'])],
+            'wallet_entries.*.amount' => ['required', 'numeric'],
+            'wallet_entries.*.kind' => ['nullable', 'string', 'max:50'],
+            'wallet_entries.*.reference' => ['nullable', 'string', 'max:255'],
+            'wallet_entries.*.memo' => ['nullable', 'string', 'max:2000'],
+            'wallet_entries.*.occurred_at' => ['nullable', 'date'],
         ]);
 
+        // الآجل يتطلب طرفاً؛ النقدي لا يتطلب طرفاً.
+        foreach ($data['invoices'] ?? [] as $invoice) {
+            if (($invoice['payment_type'] ?? PendingInvoice::PAYMENT_CASH) === PendingInvoice::PAYMENT_CREDIT
+                && empty($invoice['party_id'])) {
+                throw ValidationException::withMessages([
+                    'invoices' => 'فاتورة الآجل تتطلب اختيار عميل أو مورد.',
+                ]);
+            }
+        }
+
         $accountId = $request->user()->id;
-        $invoicesCreated = 0;
-        $invoicesSkipped = 0;
-        $vouchersCreated = 0;
-        $vouchersSkipped = 0;
+        $user = $request->user();
 
-        DB::transaction(function () use ($data, $accountId, &$invoicesCreated, &$invoicesSkipped, &$vouchersCreated, &$vouchersSkipped) {
+        // تحقق: المستخدم غير المدير يمكنه إرسال بنود بيع/شراء فقط للمستودعات المُسندة له.
+        if (! $user->isAdmin()) {
+            $assigned = $user->assigned_warehouse_ids ?? [];
+            foreach ($data['invoices'] ?? [] as $invoice) {
+                $invoiceWh = $invoice['warehouse_external_id'] ?? null;
+                $items = $invoice['items'] ?? [];
+                $warehouseIds = [];
+                foreach ($items as $it) {
+                    if (isset($it['warehouse_external_id']) && $it['warehouse_external_id'] !== null) {
+                        $warehouseIds[] = $it['warehouse_external_id'];
+                    }
+                }
+                if (empty($warehouseIds) && $invoiceWh !== null) {
+                    $warehouseIds[] = $invoiceWh;
+                }
+
+                if (empty($assigned)) {
+                    throw ValidationException::withMessages([
+                        'invoices' => 'لم يتم إسناد أي مستودع لهذا الحساب، يرجى مراجعة الإدارة.',
+                    ]);
+                }
+
+                foreach ($warehouseIds as $whRef) {
+                    $warehouse = null;
+                    if (is_int($whRef) || (is_string($whRef) && ctype_digit($whRef))) {
+                        $warehouse = Warehouse::find((int) $whRef);
+                    } else {
+                        $warehouse = Warehouse::where('external_id', (string) $whRef)->first();
+                    }
+                    if (! $warehouse || ! in_array($warehouse->external_id ?: (string) $warehouse->id, $assigned, true)) {
+                        throw ValidationException::withMessages([
+                            'invoices' => 'لا يُسمح بإرسال فاتورة لمستودع غير مُسنَد لهذا الحساب.',
+                        ]);
+                    }
+                }
+            }
+        }
+
+        $counts = [
+            'invoices_created' => 0,
+            'invoices_skipped_duplicates' => 0,
+            'vouchers_created' => 0,
+            'vouchers_skipped_duplicates' => 0,
+            'shifts_created' => 0,
+            'shifts_skipped_duplicates' => 0,
+            'transfers_created' => 0,
+            'transfers_skipped_duplicates' => 0,
+            'wallet_entries_created' => 0,
+            'wallet_entries_skipped_duplicates' => 0,
+        ];
+
+        DB::transaction(function () use ($data, $accountId, &$counts) {
             foreach ($data['invoices'] ?? [] as $invoiceData) {
-                $exists = PendingInvoice::where('uuid', $invoiceData['uuid'])->exists();
-
-                if ($exists) {
-                    $invoicesSkipped++;
+                if (PendingInvoice::where('uuid', $invoiceData['uuid'])->exists()) {
+                    $counts['invoices_skipped_duplicates']++;
                     continue;
                 }
 
@@ -156,6 +351,7 @@ class SyncController extends Controller
 
                 $invoiceData['account_id'] = $accountId;
                 $invoiceData['payment_type'] = $invoiceData['payment_type'] ?? PendingInvoice::PAYMENT_CASH;
+                $invoiceData['currency'] = $invoiceData['currency'] ?? 'SYP';
                 $invoiceData['approval_status'] = PendingInvoice::STATUS_PENDING;
                 $invoiceData['total_amount'] = $invoiceData['total_amount']
                     ?? collect($items)->sum(fn ($i) => (float) ($i['total'] ?? 0));
@@ -170,41 +366,123 @@ class SyncController extends Controller
                         'unit' => $item['unit'] ?? null,
                         'unit_price' => $item['unit_price'] ?? 0,
                         'total' => $item['total'] ?? 0,
+                        'warehouse_external_id' => $item['warehouse_external_id'] ?? ($invoiceData['warehouse_external_id'] ?? null),
+                        'unit_price_usd' => $item['unit_price_usd'] ?? 0,
+                        'total_usd' => $item['total_usd'] ?? 0,
                     ]);
                 }
 
-                $invoicesCreated++;
+                $counts['invoices_created']++;
             }
 
             foreach ($data['vouchers'] ?? [] as $voucherData) {
-                $exists = PendingVoucher::where('uuid', $voucherData['uuid'])->exists();
-
-                if ($exists) {
-                    $vouchersSkipped++;
+                if (PendingVoucher::where('uuid', $voucherData['uuid'])->exists()) {
+                    $counts['vouchers_skipped_duplicates']++;
                     continue;
                 }
 
                 $voucherData['account_id'] = $accountId;
+                $voucherData['currency'] = $voucherData['currency'] ?? 'SYP';
                 $voucherData['approval_status'] = PendingVoucher::STATUS_PENDING;
 
                 PendingVoucher::create($voucherData);
-                $vouchersCreated++;
+                $counts['vouchers_created']++;
+            }
+
+            foreach ($data['shifts'] ?? [] as $shiftData) {
+                if (Shift::where('uuid', $shiftData['uuid'])->exists()) {
+                    $counts['shifts_skipped_duplicates']++;
+                    continue;
+                }
+
+                $readings = $shiftData['readings'] ?? [];
+                unset($shiftData['readings']);
+
+                // الحساب مرجعي على السيرفر؛ الفرق تحذير فقط ولا يمنع الحفظ.
+                $meterQuantity = 0.0;
+                $variance = 0.0;
+                $prepared = [];
+                foreach ($readings as $reading) {
+                    $start = (float) ($reading['start_reading'] ?? 0);
+                    $end = (float) ($reading['end_reading'] ?? 0);
+                    $quantity = $end - $start;
+                    $expected = (float) ($reading['expected_quantity'] ?? 0);
+                    $diff = $quantity - $expected;
+                    $meterQuantity += $quantity;
+                    $variance += $diff;
+                    $prepared[] = [
+                        'pump_name' => $reading['pump_name'],
+                        'start_reading' => $start,
+                        'end_reading' => $end,
+                        'quantity' => $quantity,
+                        'expected_quantity' => $expected,
+                        'variance' => $diff,
+                        'notes' => $reading['notes'] ?? null,
+                    ];
+                }
+
+                $shiftData['account_id'] = $accountId;
+                $shiftData['status'] = Shift::STATUS_CLOSED;
+                $shiftData['start_meter'] = $shiftData['start_meter'] ?? 0;
+                $shiftData['end_meter'] = $shiftData['end_meter'] ?? 0;
+                $shiftData['meter_quantity'] = $meterQuantity;
+                $shiftData['variance'] = $variance;
+                $shiftData['variance_percent'] = $meterQuantity != 0.0
+                    ? round($variance / $meterQuantity * 100, 3)
+                    : 0;
+                $shiftData['sales_syp'] = $shiftData['sales_syp'] ?? 0;
+                $shiftData['sales_usd'] = $shiftData['sales_usd'] ?? 0;
+                $shiftData['settlement_status'] = $shiftData['settlement_status'] ?? 'pending';
+                $shiftData['approval_status'] = Shift::APPROVAL_PENDING;
+
+                $shift = Shift::create($shiftData);
+                foreach ($prepared as $row) {
+                    $shift->readings()->create($row);
+                }
+
+                $counts['shifts_created']++;
+            }
+
+            foreach ($data['transfers'] ?? [] as $transferData) {
+                if (CashboxTransfer::where('uuid', $transferData['uuid'])->exists()) {
+                    $counts['transfers_skipped_duplicates']++;
+                    continue;
+                }
+
+                $transferData['account_id'] = $accountId;
+                $transferData['transfer_type'] = $transferData['transfer_type'] ?? CashboxTransfer::TYPE_TRANSFER;
+                $transferData['currency'] = $transferData['currency'] ?? 'SYP';
+                $transferData['status'] = CashboxTransfer::STATUS_PENDING;
+
+                CashboxTransfer::create($transferData);
+                $counts['transfers_created']++;
+            }
+
+            foreach ($data['wallet_entries'] ?? [] as $entry) {
+                if (WorkerWalletEntry::where('uuid', $entry['uuid'])->exists()) {
+                    $counts['wallet_entries_skipped_duplicates']++;
+                    continue;
+                }
+
+                $entry['account_id'] = $accountId;
+                $entry['currency'] = $entry['currency'] ?? 'SYP';
+                $entry['kind'] = $entry['kind'] ?? 'adjustment';
+                $entry['occurred_at'] = $entry['occurred_at'] ?? now();
+
+                WorkerWalletEntry::create($entry);
+                $counts['wallet_entries_created']++;
             }
         });
 
-        return response()->json([
-            'message' => 'تم استلام الحركات بنجاح.',
-            'invoices_created' => $invoicesCreated,
-            'invoices_skipped_duplicates' => $invoicesSkipped,
-            'vouchers_created' => $vouchersCreated,
-            'vouchers_skipped_duplicates' => $vouchersSkipped,
-        ]);
+        return response()->json(array_merge(
+            ['message' => 'تم استلام الحركات بنجاح.'],
+            $counts
+        ));
     }
 
     /**
      * GET /api/sync/status
-     * جلب حالات اعتماد حركات الحساب الحالي (uuid + approval_status)
-     * ليتمكن الموبايل من تحديث sync_status محلياً (pending/synced/approved/rejected).
+     * حالات اعتماد حركات الحساب الحالي (فواتير، سندات، ورديات، مناقلات).
      */
     public function status(Request $request)
     {
@@ -216,10 +494,85 @@ class SyncController extends Controller
         $vouchers = PendingVoucher::where('account_id', $accountId)
             ->get(['uuid', 'type', 'approval_status', 'approved_at']);
 
+        $shifts = Shift::where('account_id', $accountId)
+            ->get(['uuid', 'status', 'settlement_status', 'approval_status', 'approved_at']);
+
+        $transfers = CashboxTransfer::where('account_id', $accountId)
+            ->get(['uuid', 'transfer_type', 'status', 'approved_at']);
+
         return response()->json([
             'invoices' => $invoices,
             'vouchers' => $vouchers,
+            'shifts' => $shifts,
+            'transfers' => $transfers,
             'synced_at' => now()->toIso8601String(),
         ]);
+    }
+
+    /**
+     * GET /api/sync/wallet
+     * أرصدة محافظ العامل حسب الصندوق والعملة (مجموع القيود الموقّعة).
+     */
+    public function walletSummary(Request $request)
+    {
+        $accountId = $request->user()->id;
+
+        $balances = WorkerWalletEntry::where('account_id', $accountId)
+            ->select('cashbox_code', 'currency', DB::raw('SUM(amount) as balance'))
+            ->groupBy('cashbox_code', 'currency')
+            ->orderBy('cashbox_code')
+            ->get();
+
+        return response()->json([
+            'balances' => $balances,
+            'cashboxes' => Cashbox::where('is_active', true)
+                ->orderBy('name')
+                ->get(['code', 'name', 'currency', 'owner_type']),
+            'synced_at' => now()->toIso8601String(),
+        ]);
+    }
+
+    // ===== مساعدات =====
+
+    /**
+     * مطابقة سجل مرجعي بـ external_id أولاً ثم بالمعرّف المحلي.
+     *
+     * @param  class-string<Party|Item>  $model
+     */
+    private function findByExternalOrId(string $model, array $row): Party|Item|null
+    {
+        if (! empty($row['external_id'])) {
+            $found = $model::where('external_id', $row['external_id'])->first();
+            if ($found) return $found;
+        }
+        if (! empty($row['id'])) {
+            $found = $model::find($row['id']);
+            if ($found) return $found;
+        }
+        return null;
+    }
+
+    private function resolveWarehouse(array $row): ?Warehouse
+    {
+        if (! empty($row['warehouse_external_id'])) {
+            $found = Warehouse::where('external_id', $row['warehouse_external_id'])->first();
+            if ($found) return $found;
+        }
+        if (! empty($row['warehouse_id'])) {
+            return Warehouse::find($row['warehouse_id']);
+        }
+        return null;
+    }
+
+    private function resolveItem(array $row): ?Item
+    {
+        if (! empty($row['item_external_id'])) {
+            $found = Item::where('external_id', $row['item_external_id'])->first();
+            if ($found) return $found;
+        }
+        if (! empty($row['item_id'])) {
+            return Item::find($row['item_id']);
+        }
+        return null;
     }
 }

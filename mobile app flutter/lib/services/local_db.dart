@@ -1,8 +1,11 @@
 import 'package:hive_ce_flutter/hive_ce_flutter.dart';
 
+import '../models/cashbox.dart';
 import '../models/item.dart';
 import '../models/movement.dart';
 import '../models/party.dart';
+import '../models/shift.dart';
+import '../models/warehouse.dart';
 
 /// طبقة التخزين المحلي (Offline-First) باستخدام Hive CE.
 ///
@@ -13,6 +16,9 @@ class LocalDb {
   static const String partiesBox = 'parties';
   static const String itemsBox = 'items';
   static const String movementsBox = 'movements';
+  static const String warehousesBox = 'warehouses';
+  static const String cashboxesBox = 'cashboxes';
+  static const String shiftsBox = 'shifts';
 
   static Future<void> init() async {
     await Hive.initFlutter();
@@ -20,6 +26,9 @@ class LocalDb {
     await Hive.openBox(partiesBox);
     await Hive.openBox(itemsBox);
     await Hive.openBox(movementsBox);
+    await Hive.openBox(warehousesBox);
+    await Hive.openBox(cashboxesBox);
+    await Hive.openBox(shiftsBox);
   }
 
   static Box get _settings => Hive.box(settingsBox);
@@ -112,6 +121,72 @@ class LocalDb {
       .where((e) =>
           (e as Map)['sync_status'] == Movement.statusPending)
       .length;
+
+  // ---------- Warehouses ----------
+
+  static List<Warehouse> getWarehouses() {
+    final list = Hive.box(warehousesBox).values
+        .map((e) => Warehouse.fromJson(Map<String, dynamic>.from(e as Map)))
+        .toList();
+    list.sort((a, b) => a.name.compareTo(b.name));
+    return list;
+  }
+
+  static Future<void> saveWarehouses(List<Warehouse> warehouses) async {
+    final box = Hive.box(warehousesBox);
+    await box.clear();
+    for (final w in warehouses) {
+      await box.put(w.id.toString(), w.toJson());
+    }
+  }
+
+  // ---------- Cashboxes ----------
+
+  static List<Cashbox> getCashboxes() {
+    final list = Hive.box(cashboxesBox).values
+        .map((e) => Cashbox.fromJson(Map<String, dynamic>.from(e as Map)))
+        .toList();
+    list.sort((a, b) => a.name.compareTo(b.name));
+    return list;
+  }
+
+  static Future<void> saveCashboxes(List<Cashbox> cashboxes) async {
+    final box = Hive.box(cashboxesBox);
+    await box.clear();
+    for (final c in cashboxes) {
+      await box.put(c.code, c.toJson());
+    }
+  }
+
+  // ---------- Shifts ----------
+
+  static List<Shift> getShifts() {
+    final list = Hive.box(shiftsBox).values
+        .map((e) => Shift.fromJson(Map<String, dynamic>.from(e as Map)))
+        .toList();
+    list.sort((a, b) => b.startedAt.compareTo(a.startedAt));
+    return list;
+  }
+
+  static Future<void> saveShift(Shift shift) async {
+    await Hive.box(shiftsBox).put(shift.uuid, shift.toJson());
+  }
+
+  static Shift? getCurrentShift() {
+    final uuid = _settings.get('current_shift_uuid') as String?;
+    if (uuid == null || uuid.isEmpty) return null;
+    final raw = Hive.box(shiftsBox).get(uuid);
+    if (raw == null) return null;
+    return Shift.fromJson(Map<String, dynamic>.from(raw as Map));
+  }
+
+  static Future<void> setCurrentShiftUuid(String? uuid) async {
+    if (uuid == null) {
+      await _settings.delete('current_shift_uuid');
+    } else {
+      await _settings.put('current_shift_uuid', uuid);
+    }
+  }
 
   // ---------- Session ----------
 

@@ -7,11 +7,13 @@ import 'sync_api_service.dart';
 class ReferenceSyncResult {
   final int partiesSent;
   final int itemsSent;
+  final int warehousesSent;
   final String message;
 
   ReferenceSyncResult({
     required this.partiesSent,
     required this.itemsSent,
+    required this.warehousesSent,
     required this.message,
   });
 }
@@ -32,6 +34,7 @@ class SyncService {
   static const String keyServerUrl = 'sync_server_url';
   static const String keyToken = 'sync_token';
   static const String keyUsername = 'sync_username';
+  static const String keyRole = 'sync_role';
   static const String keyCurrency = 'sync_currency';
   static const String keyCashbox = 'sync_cashbox';
 
@@ -48,6 +51,11 @@ class SyncService {
   Future<String?> token() async => await _setting(keyToken);
 
   Future<String?> username() async => await _setting(keyUsername);
+
+  /// دور الحساب المسجّل حالياً (admin | station | worker).
+  Future<String?> role() async => await _setting(keyRole);
+
+  Future<void> saveRole(String value) => db.saveSetting(keyRole, value);
 
   Future<String> currency() async =>
       await _setting(keyCurrency) ?? defaultCurrency;
@@ -97,8 +105,8 @@ class SyncService {
     await saveToken(token);
     await saveUsername(username);
     final user = data['user'] as Map<String, dynamic>?;
-    if (user != null && '${user['role']}' != 'admin') {
-      // نحذر لكن لا نمنع — السيرفر سيرفض مسارات desktop لغير المدير
+    if (user != null) {
+      await saveRole('${user['role'] ?? 'station'}');
     }
     return data;
   }
@@ -277,6 +285,153 @@ class SyncService {
     return 'تم اعتماد $label وإدخاله محلياً.';
   }
 
+  /// يعتمد وردية مغلقة: أرشفة محلياً (قراءات + فرق + تسوية) ثم تأكيد السيرفر.
+  Future<String> approveShift(Map<String, dynamic> shift) async {
+    final serverId = (shift['id'] as num).toInt();
+    final serverType = 'shift';
+    if (await db.syncRecordExists(serverType, serverId)) {
+      await _confirmWithServer(serverType, serverId);
+      return 'الوردية مُدخلة مسبقاً — تم تأكيد السيرفر.';
+    }
+    final startedAt = '${shift['started_at'] ?? ''}';
+    final closedAt = '${shift['closed_at'] ?? ''}';
+    final worker = '${shift['worker_name'] ?? ''}';
+    final station = '${shift['station_name'] ?? ''}';
+    final startMeter = (shift['start_meter'] as num?)?.toDouble() ?? 0;
+    final endMeter = (shift['end_meter'] as num?)?.toDouble() ?? 0;
+    final meterQty = (shift['meter_quantity'] as num?)?.toDouble() ?? 0;
+    final variance = (shift['variance'] as num?)?.toDouble() ?? 0;
+    final variancePct = (shift['variance_percent'] as num?)?.toDouble() ?? 0;
+    final salesSyp = (shift['sales_syp'] as num?)?.toDouble() ?? 0;
+    final salesUsd = (shift['sales_usd'] as num?)?.toDouble() ?? 0;
+    final notes = '${shift['notes'] ?? ''}';
+
+    int localId;
+    await db.transaction(() async {
+      await db.exec(
+        'INSERT INTO shift_archives(server_id,uuid,worker_name,station_name,started_at,closed_at,start_meter,end_meter,meter_quantity,variance,variance_percent,sales_syp,sales_usd,settlement_status,approval_status,notes) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+        [
+          Variable(serverId),
+          Variable('${shift['uuid'] ?? ''}'),
+          Variable(worker),
+          Variable(station),
+          Variable(startedAt),
+          Variable(closedAt),
+          Variable(startMeter),
+          Variable(endMeter),
+          Variable(meterQty),
+          Variable(variance),
+          Variable(variancePct),
+          Variable(salesSyp),
+          Variable(salesUsd),
+          const Variable('pending'),
+          const Variable('pending'),
+          Variable(notes),
+        ],
+      );
+      localId = (await db.rows('SELECT last_insert_rowid() AS id')).first['id'] as int;
+      final readings = (shift['readings'] as List?) ?? [];
+      for (final r in readings) {
+        if (r is! Map) continue;
+        final m = r.cast<String, dynamic>();
+        final start = (m['start_reading'] as num?)?.toDouble() ?? 0;
+        final end = (m['end_reading'] as num?)?.toDouble() ?? 0;
+        final qty = (m['quantity'] as num?)?.toDouble() ?? (end - start);
+        final expected = (m['expected_quantity'] as num?)?.toDouble() ?? 0;
+        final diff = qty - expected;
+        await db.exec(
+          'INSERT INTO shift_archive_readings(shift_archive_id,pump_name,start_reading,end_reading,quantity,expected_quantity,variance,notes) VALUES(?,?,?,?,?,?,?,?)',
+          [
+            Variable(localId),
+            Variable('${m['pump_name'] ?? ''}'),
+            Variable(start),
+            Variable(end),
+            Variable(qty),
+            Variable(expected),
+            Variable(diff),
+            Variable('${m['notes'] ?? ''}'),
+          ],
+        );
+      }
+      await db.recordSyncApproval(
+        serverType: serverType,
+        serverId: serverId,
+        localKind: 'shift_archive',
+        localId: localId,
+        notes: notes,
+      );
+    });
+
+    await _confirmWithServer(serverType, serverId);
+    await db.exec(
+      'UPDATE shift_archives SET approval_status=? , settlement_status=? WHERE server_id=?',
+      [const Variable('approved'), const Variable('settled'), Variable(serverId)],
+    );
+    return 'تم اعتماد الوردية وأرشفتها locally.';
+  }
+
+  /// يعتمد مناقلة/تسليم صندوق: إدخال في دفتر المحفظة ثم تأكيد السيرفر.
+  Future<String> approveTransfer(Map<String, dynamic> transfer) async {
+    final serverId = (transfer['id'] as num).toInt();
+    final serverType = 'transfer';
+    if (await db.syncRecordExists(serverType, serverId)) {
+      await _confirmWithServer(serverType, serverId);
+      return 'المناقلة مُدخلة مسبقاً — تم تأكيد السيرفر.';
+    }
+    final from = '${transfer['from_cashbox_code']}';
+    final to = '${transfer['to_cashbox_code']}';
+    final amount = (transfer['amount'] as num).toDouble();
+    final currency = '${transfer['currency'] ?? 'SYP'}';
+    final kind = '${transfer['transfer_type'] ?? 'transfer'}' == 'handover'
+        ? 'handover'
+        : 'transfer_out';
+    final notes = '${transfer['notes'] ?? ''}';
+    final worker = (transfer['account'] is Map)
+        ? '${(transfer['account'] as Map)['name'] ?? ''}'
+        : '';
+
+    await db.transaction(() async {
+      await db.exec(
+        'INSERT INTO worker_wallet_ledger(uuid,worker_name,cashbox_code,currency,amount,kind,memo,occurred_at,approval_status) VALUES(?,?,?,?,?,?,?,?,?)',
+        [
+          Variable('${transfer['uuid'] ?? ''}'),
+          Variable(worker),
+          Variable(from),
+          Variable(currency),
+          Variable(-amount),
+          Variable(kind),
+          Variable('من $from إلى $to • $notes'),
+          Variable('${transfer['created_at'] ?? DateTime.now().toIso8601String()}'),
+          const Variable('approved'),
+        ],
+      );
+      await db.exec(
+        'INSERT INTO worker_wallet_ledger(uuid,worker_name,cashbox_code,currency,amount,kind,memo,occurred_at,approval_status) VALUES(?,?,?,?,?,?,?,?,?)',
+        [
+          Variable('${transfer['uuid'] ?? ''}_in'),
+          Variable(worker),
+          Variable(to),
+          Variable(currency),
+          Variable(amount),
+          Variable('transfer_in'),
+          Variable('من $from إلى $to • $notes'),
+          Variable('${transfer['created_at'] ?? DateTime.now().toIso8601String()}'),
+          const Variable('approved'),
+        ],
+      );
+      await db.recordSyncApproval(
+        serverType: serverType,
+        serverId: serverId,
+        localKind: 'transfer',
+        localId: null,
+        notes: notes,
+      );
+    });
+
+    await _confirmWithServer(serverType, serverId);
+    return 'تم اعتماد المناقلة وتسجيلها في دفتر المحفظة.';
+  }
+
   /// يرفض حركة على السيرفر فقط (لا إدخال محلي).
   Future<void> rejectMovement(String type, int id) async {
     await api.approve(type: type, id: id, status: 'rejected');
@@ -420,19 +575,96 @@ class SyncService {
     return (data['account'] as Map<String, dynamic>?) ?? {};
   }
 
+  /// جلب الحسابات مع الأدوار المتاحة من مسار الإدارة (مدير فقط).
+  Future<({List<Map<String, dynamic>> accounts, List<String> roles})>
+      fetchManagedAccounts() async {
+    final data = await api.fetchManagedAccounts();
+    final accounts = (data['accounts'] as List?)?.cast<Map<String, dynamic>>() ?? const [];
+    final roles =
+        (data['roles'] as List?)?.map((e) => '$e').toList() ?? const ['admin', 'station', 'worker'];
+    return (accounts: accounts, roles: roles);
+  }
+
+  /// إنشاء حساب جديد وإرجاع رسالة السيرفر.
+  Future<String> createAccount({
+    required String name,
+    required String username,
+    String? email,
+    required String password,
+    required String role,
+    String? stationName,
+    bool isActive = true,
+    List<String>? assignedWarehouseIds,
+  }) async {
+    final data = await api.createManagedAccount(
+      name: name,
+      username: username,
+      email: email,
+      password: password,
+      role: role,
+      stationName: stationName,
+      isActive: isActive,
+      assignedWarehouseIds: assignedWarehouseIds,
+    );
+    return '${data['message'] ?? 'تم إنشاء الحساب بنجاح.'}';
+  }
+
+  /// تعديل حساب موجود وإرجاع رسالة السيرفر.
+  Future<String> updateAccount(
+    int accountId, {
+    String? name,
+    String? username,
+    String? email,
+    String? password,
+    String? role,
+    String? stationName,
+    bool? isActive,
+    List<String>? assignedWarehouseIds,
+  }) async {
+    final data = await api.updateManagedAccount(
+      accountId,
+      name: name,
+      username: username,
+      email: email,
+      password: password,
+      role: role,
+      stationName: stationName,
+      isActive: isActive,
+      assignedWarehouseIds: assignedWarehouseIds,
+    );
+    return '${data['message'] ?? 'تم تحديث الحساب بنجاح.'}';
+  }
+
+  /// حذف حساب نهائياً وإرجاع رسالة السيرفر.
+  Future<String> deleteAccount(int accountId) async {
+    final data = await api.deleteManagedAccount(accountId);
+    return '${data['message'] ?? 'تم حذف الحساب بنجاح.'}';
+  }
+
   // ===== دفع البيانات المرجعية =====
 
-  /// يرسل الموردين/الزبائن والمواد إلى السيرفر بمعرّفاتها المحلية.
+  /// يرسل الموردين/الزبائن والمواد والمستودعات والتسعير والصناديق إلى السيرفر.
   Future<ReferenceSyncResult> pushReferenceData() async {
+    // ضمان تهيئة عميل API (الرابط + التوكن) من الإعدادات المحفوظة
+    // (وإلا سيفشل الدفع بصمت كما حدث بعد إضافة الحسابات).
+    final url = await serverUrl();
+    final authToken = await token();
+    api.updateConfig(baseUrl: url, token: authToken);
+
     final persons = await db.rows('SELECT * FROM persons ORDER BY name');
     final products = await db.rows(
       'SELECT p.*,u.name AS unit_name FROM products p JOIN units u ON u.id=p.unit_id ORDER BY p.name',
     );
+    final warehouses = await db.rows('SELECT id, name FROM warehouses ORDER BY name');
+    final prices = await db.rows('SELECT * FROM warehouse_product_prices');
+    final cashboxes = await db.rows('SELECT * FROM cashboxes ORDER BY name');
 
     final parties = persons.map((p) {
       final type = _mapPersonType('${p['type']}');
+      final id = (p['id'] as num).toInt();
       return <String, dynamic>{
-        'id': (p['id'] as num).toInt(),
+        'id': id,
+        'external_id': 'desktop_party_$id',
         'name': '${p['name']}',
         'type': type,
         'phone': '${p['phone'] ?? ''}',
@@ -445,19 +677,62 @@ class SyncService {
       final costSyp = (p['cost_syp'] as num?)?.toDouble() ?? 0;
       final saleLegacy = (p['sale_price'] as num?)?.toDouble() ?? 0;
       final costLegacy = (p['cost_price'] as num?)?.toDouble() ?? 0;
+      final saleUsd = (p['sale_usd'] as num?)?.toDouble() ?? 0;
+      final costUsd = (p['cost_usd'] as num?)?.toDouble() ?? 0;
+      final id = (p['id'] as num).toInt();
       return <String, dynamic>{
-        'id': (p['id'] as num).toInt(),
+        'id': id,
+        'external_id': 'desktop_item_$id',
         'name': '${p['name']}',
         'unit': '${p['unit_name'] ?? ''}',
         'sale_price': saleSyp > 0 ? saleSyp : saleLegacy,
         'purchase_price': costSyp > 0 ? costSyp : costLegacy,
+        'sale_price_usd': saleUsd,
+        'purchase_price_usd': costUsd,
       };
     }).toList();
 
-    final data = await api.pushReference(parties: parties, items: items);
+    final warehousePayload = warehouses.map((w) {
+      final id = (w['id'] as num).toInt();
+      return <String, dynamic>{
+        'id': id,
+        'external_id': 'desktop_warehouse_$id',
+        'name': '${w['name']}',
+      };
+    }).toList();
+
+    final pricePayload = prices.map((pr) {
+      return <String, dynamic>{
+        'warehouse_external_id': 'desktop_warehouse_${pr['warehouse_id']}',
+        'item_external_id': 'desktop_item_${pr['product_id']}',
+        'sale_price_syp': (pr['sale_syp'] as num?)?.toDouble() ?? 0,
+        'sale_price_usd': (pr['sale_usd'] as num?)?.toDouble() ?? 0,
+        'purchase_price_syp': (pr['cost_syp'] as num?)?.toDouble() ?? 0,
+        'purchase_price_usd': (pr['cost_usd'] as num?)?.toDouble() ?? 0,
+      };
+    }).toList();
+
+    final cashboxPayload = cashboxes.map((c) {
+      return <String, dynamic>{
+        'external_id': 'desktop_cashbox_${c['code']}',
+        'code': '${c['code']}',
+        'name': '${c['name']}',
+        'currency': '${c['currency']}',
+        'owner_type': '${c['owner_type']}',
+      };
+    }).toList();
+
+    final data = await api.pushReference(
+      parties: parties,
+      items: items,
+      warehouses: warehousePayload,
+      prices: pricePayload,
+      cashboxes: cashboxPayload,
+    );
     return ReferenceSyncResult(
       partiesSent: (data['parties_received'] as num?)?.toInt() ?? parties.length,
       itemsSent: (data['items_received'] as num?)?.toInt() ?? items.length,
+      warehousesSent: (data['warehouses_received'] as num?)?.toInt() ?? warehouses.length,
       message: '${data['message'] ?? 'تم تحديث البيانات المرجعية بنجاح.'}',
     );
   }

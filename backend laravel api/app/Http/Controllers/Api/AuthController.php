@@ -75,6 +75,7 @@ class AuthController extends Controller
             'role' => $user->role,
             'station_name' => $user->station_name,
             'is_active' => $user->is_active,
+            'assigned_warehouse_ids' => $user->assigned_warehouse_ids ?? [],
         ];
     }
 }

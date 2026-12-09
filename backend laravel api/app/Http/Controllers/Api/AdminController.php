@@ -105,7 +105,7 @@ class AdminController extends Controller
         ];
 
         // ---- تفصيل حسب الكازية/الحساب ----
-        $perStation = User::where('role', User::ROLE_STATION_USER)->get()->map(function (User $account) {
+        $perStation = User::whereIn('role', [User::ROLE_STATION, User::ROLE_WORKER])->get()->map(function (User $account) {
             $inv = PendingInvoice::where('account_id', $account->id)
                 ->select('approval_status', DB::raw('count(*) as count'), DB::raw('sum(total_amount) as total'))
                 ->groupBy('approval_status')
@@ -122,6 +122,7 @@ class AdminController extends Controller
                     'id' => $account->id,
                     'name' => $account->name,
                     'username' => $account->username,
+                    'role' => $account->role,
                     'station_name' => $account->station_name,
                     'is_active' => $account->is_active,
                 ],

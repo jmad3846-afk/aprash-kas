@@ -29,8 +29,8 @@ class ApiService {
         receiveTimeout: const Duration(seconds: 20),
         sendTimeout: const Duration(seconds: 20),
         headers: const {
-          'Accept': 'application/json',
-          'Content-Type': 'application/json',
+          'Accept': 'application/json; charset=utf-8',
+          'Content-Type': 'application/json; charset=utf-8',
         },
       ),
     );
@@ -127,6 +127,18 @@ class ApiService {
 
   Future<Map<String, dynamic>> syncStatus() =>
       _request(() => _dio.get('/sync/status'));
+
+  Future<Map<String, dynamic>> walletSummary() =>
+      _request(() => _dio.get('/sync/wallet'));
+
+  Future<Map<String, dynamic>> pushShifts(List<Map<String, dynamic>> shifts) =>
+      _request(() => _dio.post('/sync/push', data: {'shifts': shifts}));
+
+  Future<Map<String, dynamic>> pushTransfers(List<Map<String, dynamic>> transfers) =>
+      _request(() => _dio.post('/sync/push', data: {'transfers': transfers}));
+
+  Future<Map<String, dynamic>> pushWalletEntries(List<Map<String, dynamic>> entries) =>
+      _request(() => _dio.post('/sync/push', data: {'wallet_entries': entries}));
 
   // ---------- Admin ----------
 

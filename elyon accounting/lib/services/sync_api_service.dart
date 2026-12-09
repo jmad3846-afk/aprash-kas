@@ -50,8 +50,8 @@ class SyncApiService {
   }
 
   Map<String, String> get _headers => {
-        'Accept': 'application/json',
-        'Content-Type': 'application/json',
+        'Accept': 'application/json; charset=utf-8',
+        'Content-Type': 'application/json; charset=utf-8',
         if (_token != null && _token!.isNotEmpty)
           'Authorization': 'Bearer $_token',
       };
@@ -171,12 +171,78 @@ class SyncApiService {
   Future<Map<String, dynamic>> toggleAccountActive(int accountId) =>
       _request('PATCH', '/desktop/accounts/$accountId/toggle-active');
 
+  // ===== Admin: إدارة الحسابات (إنشاء / تعديل / حذف) =====
+
+  /// جلب كل الحسابات مع الأدوار المتاحة (مدير فقط).
+  Future<Map<String, dynamic>> fetchManagedAccounts() =>
+      _request('GET', '/admin/accounts');
+
+  /// إنشاء حساب جديد.
+  Future<Map<String, dynamic>> createManagedAccount({
+    required String name,
+    required String username,
+    String? email,
+    required String password,
+    required String role,
+    String? stationName,
+    bool isActive = true,
+    List<String>? assignedWarehouseIds,
+  }) =>
+      _request('POST', '/admin/accounts', body: {
+        'name': name,
+        'username': username,
+        'email': (email != null && email.isNotEmpty) ? email : null,
+        'password': password,
+        'role': role,
+        'station_name': stationName,
+        'is_active': isActive,
+        if (assignedWarehouseIds != null)
+          'assigned_warehouse_ids': assignedWarehouseIds,
+      });
+
+  /// تعديل بيانات حساب موجود.
+  Future<Map<String, dynamic>> updateManagedAccount(
+    int accountId, {
+    String? name,
+    String? username,
+    String? email,
+    String? password,
+    String? role,
+    String? stationName,
+    bool? isActive,
+    List<String>? assignedWarehouseIds,
+  }) =>
+      _request('PATCH', '/admin/accounts/$accountId', body: {
+        if (name != null) 'name': name,
+        if (username != null) 'username': username,
+        if (email != null) 'email': email,
+        if (password != null && password.isNotEmpty) 'password': password,
+        if (role != null) 'role': role,
+        if (stationName != null) 'station_name': stationName,
+        if (isActive != null) 'is_active': isActive,
+        if (assignedWarehouseIds != null)
+          'assigned_warehouse_ids': assignedWarehouseIds,
+      });
+
+  /// حذف حساب نهائياً.
+  Future<Map<String, dynamic>> deleteManagedAccount(int accountId) =>
+      _request('DELETE', '/admin/accounts/$accountId');
+
   // ===== Reference data push =====
 
-  /// دفع الموردين/الزبائن والمواد إلى السيرفر (upsert بالمعرّف المحلي).
+  /// دفع الموردين/الزبائن والمواد والمستودعات والتسعير والصناديق إلى السيرفر.
   Future<Map<String, dynamic>> pushReference({
     required List<Map<String, dynamic>> parties,
     required List<Map<String, dynamic>> items,
+    List<Map<String, dynamic>> warehouses = const [],
+    List<Map<String, dynamic>> prices = const [],
+    List<Map<String, dynamic>> cashboxes = const [],
   }) =>
-      _request('POST', '/sync/reference', body: {'parties': parties, 'items': items});
+      _request('POST', '/sync/reference', body: {
+        'parties': parties,
+        'items': items,
+        'warehouses': warehouses,
+        'prices': prices,
+        'cashboxes': cashboxes,
+      });
 }

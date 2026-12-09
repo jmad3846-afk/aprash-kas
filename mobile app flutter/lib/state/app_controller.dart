@@ -1,12 +1,16 @@
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
+import 'package:uuid/uuid.dart';
 
 import '../core/api_config.dart';
 import '../models/app_user.dart';
+import '../models/cashbox.dart';
 import '../models/item.dart';
 import '../models/movement.dart';
 import '../models/party.dart';
+import '../models/shift.dart';
+import '../models/warehouse.dart';
 import '../services/api_service.dart';
 import '../services/local_db.dart';
 import '../services/sync_service.dart';
@@ -135,6 +139,10 @@ class AppController extends ChangeNotifier {
       lastSyncAt = LocalDb.lastSyncAt;
       pendingCount = LocalDb.pendingCount;
       accountBlocked = false;
+      if (result.assignedWarehouseIds != null && user != null) {
+        user = user!.copyWith(assignedWarehouseIds: result.assignedWarehouseIds);
+        await LocalDb.setUserJson(jsonEncode(user!.toJson()));
+      }
       return result;
     } on ApiException catch (e) {
       if (e.isAccountInactive) {
@@ -148,8 +156,11 @@ class AppController extends ChangeNotifier {
         error = e.message;
       }
       return null;
-    } catch (e) {
-      if (!silent) error = 'فشلت المزامنة. تحقق من الاتصال بالسيرفر.';
+    } catch (e, st) {
+      // إظهار التفاصيل الفعلية للخطأ (وليس رسالة اتصال عامة)
+      // لتسهيل تشخيص فشل المزامنة حتى عندما يكون السيرفر متاحاً.
+      debugPrint('Sync failed: $e\n$st');
+      if (!silent) error = 'فشلت المزامنة: $e';
       return null;
     } finally {
       syncing = false;
@@ -181,4 +192,62 @@ class AppController extends ChangeNotifier {
   List<Movement> get movements => LocalDb.getMovements();
   List<Party> get parties => LocalDb.getParties();
   List<Item> get items => LocalDb.getItems();
+  List<Warehouse> get warehouses => LocalDb.getWarehouses();
+  List<Cashbox> get cashboxes => LocalDb.getCashboxes();
+  Shift? get currentShift => LocalDb.getCurrentShift();
+
+  Future<void> startShift({
+    required String workerName,
+    required String stationName,
+    required List<ShiftMeterReading> readings,
+  }) async {
+    final now = DateTime.now();
+    final shift = Shift(
+      uuid: const Uuid().v4(),
+      workerName: workerName,
+      stationName: stationName,
+      startedAt: now,
+      status: 'open',
+      readings: readings,
+      syncStatus: Movement.statusPending,
+    );
+    await LocalDb.saveShift(shift);
+    await LocalDb.setCurrentShiftUuid(shift.uuid);
+    notifyListeners();
+    await syncNow(silent: true);
+  }
+
+  Future<void> closeShift({
+    required double endMeter,
+    required double salesSyp,
+    required double salesUsd,
+    required List<ShiftMeterReading> closingReadings,
+  }) async {
+    final current = LocalDb.getCurrentShift();
+    if (current == null) return;
+    final meterQty = closingReadings.fold<double>(0, (s, r) => s + r.quantity);
+    final variance = closingReadings.fold<double>(0, (s, r) => s + r.variance);
+    // rebuild with readings + sales
+    final updated = Shift(
+      uuid: current.uuid,
+      workerName: current.workerName,
+      stationName: current.stationName,
+      startedAt: current.startedAt,
+      closedAt: DateTime.now(),
+      startMeter: current.startMeter,
+      endMeter: endMeter,
+      meterQuantity: meterQty,
+      variance: variance,
+      salesSyp: salesSyp,
+      salesUsd: salesUsd,
+      status: 'closed',
+      settlementStatus: 'pending',
+      syncStatus: Movement.statusPending,
+      readings: closingReadings,
+    );
+    await LocalDb.saveShift(updated);
+    await LocalDb.setCurrentShiftUuid(null);
+    notifyListeners();
+    await syncNow(silent: true);
+  }
 }

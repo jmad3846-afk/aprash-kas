@@ -1,18 +1,21 @@
 import 'package:flutter/material.dart';
 
 import '../../models/item.dart';
+import '../../models/warehouse.dart';
 
 /// حوار اختيار مادة مع بحث فوري.
 /// يُرجع Item المختار أو null عند الإلغاء.
 class ItemPickerDialog extends StatefulWidget {
   final List<Item> items;
+  final Map<int, WarehousePrice>? warehousePrices;
 
-  const ItemPickerDialog({super.key, required this.items});
+  const ItemPickerDialog({super.key, required this.items, this.warehousePrices});
 
-  static Future<Item?> show(BuildContext context, {required List<Item> items}) {
+  static Future<Item?> show(BuildContext context,
+      {required List<Item> items, Map<int, WarehousePrice>? warehousePrices}) {
     return showDialog<Item>(
       context: context,
-      builder: (_) => ItemPickerDialog(items: items),
+      builder: (_) => ItemPickerDialog(items: items, warehousePrices: warehousePrices),
     );
   }
 
@@ -64,11 +67,33 @@ class _ItemPickerDialogState extends State<ItemPickerDialog> {
                       separatorBuilder: (_, _) => const Divider(height: 1),
                       itemBuilder: (context, i) {
                         final item = filtered[i];
+                        final wp = widget.warehousePrices?[item.id];
+                        final saleSyp = wp != null ? wp.salePriceSyp : item.salePrice;
+                        final saleUsd = wp != null ? wp.salePriceUsd : item.salePriceUsd;
+                        final purSyp = wp != null ? wp.purchasePriceSyp : item.purchasePrice;
+                        final purUsd = wp != null ? wp.purchasePriceUsd : item.purchasePriceUsd;
+                        final updated = wp?.updatedToday ?? false;
                         return ListTile(
                           leading: const Icon(Icons.inventory_2_outlined),
-                          title: Text(item.name),
+                          title: Row(
+                            children: [
+                              Expanded(child: Text(item.name)),
+                              if (updated)
+                                Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                  decoration: BoxDecoration(
+                                    color: Colors.orange.shade100,
+                                    borderRadius: BorderRadius.circular(8),
+                                  ),
+                                  child: Text(
+                                    'تم تحديث السعر اليوم',
+                                    style: TextStyle(fontSize: 10, color: Colors.orange.shade800),
+                                  ),
+                                ),
+                            ],
+                          ),
                           subtitle: Text(
-                            'الوحدة: ${item.unit ?? '-'} • بيع: ${item.salePrice.toStringAsFixed(2)} • شراء: ${item.purchasePrice.toStringAsFixed(2)}',
+                            'الوحدة: ${item.unit ?? '-'} • بيع: ${saleSyp.toStringAsFixed(2)} ل.س / ${saleUsd.toStringAsFixed(2)} USD • شراء: ${purSyp.toStringAsFixed(2)} ل.س / ${purUsd.toStringAsFixed(2)} USD',
                           ),
                           onTap: () => Navigator.of(context).pop(item),
                         );

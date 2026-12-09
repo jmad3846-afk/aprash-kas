@@ -1,5 +1,4 @@
 /// حركة محلية موحدة (فاتورة أو سند) — تُحفظ في Hive وتُزامَن مع Laravel API.
-///
 /// sync_status: pending | synced | approved | rejected
 class MovementItem {
   final int? itemId;
@@ -8,6 +7,9 @@ class MovementItem {
   final String? unit;
   final double unitPrice;
   final double total;
+  final int? warehouseExternalId;
+  final double unitPriceUsd;
+  final double totalUsd;
 
   const MovementItem({
     this.itemId,
@@ -16,6 +18,9 @@ class MovementItem {
     this.unit,
     required this.unitPrice,
     required this.total,
+    this.warehouseExternalId,
+    this.unitPriceUsd = 0,
+    this.totalUsd = 0,
   });
 
   factory MovementItem.fromJson(Map<String, dynamic> json) {
@@ -26,6 +31,9 @@ class MovementItem {
       unit: json['unit'] as String?,
       unitPrice: (json['unit_price'] as num?)?.toDouble() ?? 0,
       total: (json['total'] as num?)?.toDouble() ?? 0,
+      warehouseExternalId: (json['warehouse_external_id'] as num?)?.toInt(),
+      unitPriceUsd: (json['unit_price_usd'] as num?)?.toDouble() ?? 0,
+      totalUsd: (json['total_usd'] as num?)?.toDouble() ?? 0,
     );
   }
 
@@ -36,6 +44,9 @@ class MovementItem {
         'unit': unit,
         'unit_price': unitPrice,
         'total': total,
+        'warehouse_external_id': warehouseExternalId,
+        'unit_price_usd': unitPriceUsd,
+        'total_usd': totalUsd,
       };
 }
 
@@ -57,6 +68,10 @@ class Movement {
   final List<MovementItem> items;
   final double amount; // للسندات
   final double totalAmount; // للفواتير
+  final String currency; // SYP | USD
+  final String? cashbox;
+  final int? warehouseId;
+  final String? shiftUuid;
   final String? notes;
   final String date; // yyyy-MM-dd
   final String syncStatus;
@@ -72,6 +87,10 @@ class Movement {
     this.items = const [],
     this.amount = 0,
     this.totalAmount = 0,
+    this.currency = 'SYP',
+    this.cashbox,
+    this.warehouseId,
+    this.shiftUuid,
     this.notes,
     required this.date,
     this.syncStatus = statusPending,
@@ -98,7 +117,13 @@ class Movement {
         _ => syncStatus,
       };
 
-  Movement copyWith({String? syncStatus}) {
+  Movement copyWith({
+    String? syncStatus,
+    String? currency,
+    String? cashbox,
+    int? warehouseId,
+    String? shiftUuid,
+  }) {
     return Movement(
       uuid: uuid,
       kind: kind,
@@ -109,6 +134,10 @@ class Movement {
       items: items,
       amount: amount,
       totalAmount: totalAmount,
+      currency: currency ?? this.currency,
+      cashbox: cashbox ?? this.cashbox,
+      warehouseId: warehouseId ?? this.warehouseId,
+      shiftUuid: shiftUuid ?? this.shiftUuid,
       notes: notes,
       date: date,
       syncStatus: syncStatus ?? this.syncStatus,
@@ -132,6 +161,10 @@ class Movement {
           : const [],
       amount: (json['amount'] as num?)?.toDouble() ?? 0,
       totalAmount: (json['total_amount'] as num?)?.toDouble() ?? 0,
+      currency: json['currency'] as String? ?? 'SYP',
+      cashbox: json['cashbox'] as String?,
+      warehouseId: (json['warehouse_id'] as num?)?.toInt(),
+      shiftUuid: json['shift_uuid'] as String?,
       notes: json['notes'] as String?,
       date: json['date'] as String? ?? '',
       syncStatus: json['sync_status'] as String? ?? statusPending,
@@ -149,29 +182,36 @@ class Movement {
         'items': items.map((e) => e.toJson()).toList(),
         'amount': amount,
         'total_amount': totalAmount,
+        'currency': currency,
+        'cashbox': cashbox,
+        'warehouse_id': warehouseId,
+        'shift_uuid': shiftUuid,
         'notes': notes,
         'date': date,
         'sync_status': syncStatus,
         'created_at': createdAt,
       };
 
-  /// حمولة الفاتورة لـ POST /api/sync/push
   Map<String, dynamic> toInvoicePayload() => {
         'uuid': uuid,
         'type': type,
         'payment_type': paymentType,
         'party_id': partyId,
+        'currency': currency,
+        'cashbox': cashbox,
+        'warehouse_external_id': warehouseId,
         'invoice_date': date,
         'total_amount': totalAmount,
         'notes': notes,
         'items': items.map((e) => e.toJson()).toList(),
       };
 
-  /// حمولة السند لـ POST /api/sync/push
   Map<String, dynamic> toVoucherPayload() => {
         'uuid': uuid,
         'type': type,
         'party_id': partyId,
+        'currency': currency,
+        'cashbox': cashbox,
         'amount': amount,
         'voucher_date': date,
         'notes': notes,

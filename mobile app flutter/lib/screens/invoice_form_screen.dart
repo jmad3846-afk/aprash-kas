@@ -6,6 +6,7 @@ import '../core/theme.dart';
 import '../models/item.dart';
 import '../models/movement.dart';
 import '../models/party.dart';
+import '../models/warehouse.dart';
 import '../state/app_controller.dart';
 import 'widgets/item_picker.dart';
 import 'widgets/party_picker.dart';
@@ -45,6 +46,8 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
   final List<_InvoiceLine> _lines = [];
 
   Party? _party;
+  Warehouse? _warehouse;
+  String _currency = 'SYP'; // SYP | USD
   String _paymentType = 'cash'; // cash | credit
   DateTime _date = DateTime.now();
   bool _saving = false;
@@ -56,6 +59,13 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
   void initState() {
     super.initState();
     _lines.add(_InvoiceLine());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final controller = context.read<AppController>();
+      if (controller.warehouses.isNotEmpty && _warehouse == null) {
+        setState(() => _warehouse = controller.warehouses.first);
+      }
+    });
   }
 
   @override
@@ -70,6 +80,29 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
   void _recalcLine(_InvoiceLine line) {
     line.totalController.text = line.total.toStringAsFixed(2);
     setState(() {});
+  }
+
+  double _priceForItem(Item item, {required bool purchase}) {
+    final wp = _warehouse?.priceFor(item.id);
+    if (_currency == 'USD') {
+      if (purchase) {
+        if (wp != null && wp.purchasePriceUsd > 0) return wp.purchasePriceUsd;
+        if (item.purchasePriceUsd > 0) return item.purchasePriceUsd;
+        return item.purchasePrice;
+      } else {
+        if (wp != null && wp.salePriceUsd > 0) return wp.salePriceUsd;
+        if (item.salePriceUsd > 0) return item.salePriceUsd;
+        return item.salePrice;
+      }
+    } else {
+      if (purchase) {
+        if (wp != null && wp.purchasePriceSyp > 0) return wp.purchasePriceSyp;
+        return item.purchasePrice;
+      } else {
+        if (wp != null && wp.salePriceSyp > 0) return wp.salePriceSyp;
+        return item.salePrice;
+      }
+    }
   }
 
   double get _grandTotal =>
@@ -89,12 +122,26 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
 
   Future<void> _pickItem(_InvoiceLine line) async {
     final controller = context.read<AppController>();
-    final picked = await ItemPickerDialog.show(context, items: controller.items);
+    // عرض المواد المسعّرة في المستودع المختار فقط (تجنب المواد الوهمية)
+    final availableItems = _warehouse == null
+        ? controller.items
+        : controller.items
+            .where((i) => _warehouse!.prices.any((p) => p.itemId == i.id))
+            .toList();
+    final wpMap = <int, WarehousePrice>{
+      for (final p in (_warehouse?.prices ?? <WarehousePrice>[])) p.itemId: p,
+    };
+    final picked = await ItemPickerDialog.show(
+      context,
+      items: availableItems.isEmpty ? controller.items : availableItems,
+      warehousePrices: wpMap.isEmpty ? null : wpMap,
+    );
     if (picked != null) {
+      final price = _priceForItem(picked, purchase: _isPurchase);
       setState(() {
         line.item = picked;
         line.nameController.text = picked.name;
-        line.priceController.text = picked.priceFor(widget.type).toStringAsFixed(2);
+        line.priceController.text = price.toStringAsFixed(2);
         _recalcLine(line);
       });
     }
@@ -111,10 +158,22 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
   }
 
   Future<void> _save() async {
-    if (!_formKey.currentState!.validate()) return;
-    if (_party == null) {
+    final currentUser = context.read<AppController>().user;
+    if (widget.type == 'sale' &&
+        !(currentUser?.isAdmin ?? false) &&
+        (currentUser?.assignedWarehouseIds.isEmpty ?? true)) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('اختر الطرف أولاً'), backgroundColor: Colors.red),
+        const SnackBar(
+          content: Text('لم يتم إسناد أي مستودع لهذا الحساب، يرجى مراجعة الإدارة'),
+          backgroundColor: Colors.red,
+        ),
+      );
+      return;
+    }
+    if (!_formKey.currentState!.validate()) return;
+    if (_paymentType == 'credit' && _party == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('فاتورة آجل تتطلب اختيار عميل/مورد'), backgroundColor: Colors.red),
       );
       return;
     }
@@ -135,13 +194,16 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
     final dateStr =
         '${_date.year}-${_date.month.toString().padLeft(2, '0')}-${_date.day.toString().padLeft(2, '0')}';
 
+    final controller = context.read<AppController>();
+    final boxes = controller.cashboxes.where((c) => c.currency == _currency).toList();
+    final cashbox = boxes.isNotEmpty ? boxes.first.code : null;
     final movement = Movement(
       uuid: const Uuid().v4(),
       kind: Movement.kindInvoice,
       type: widget.type,
       paymentType: _paymentType,
-      partyId: _party!.id,
-      partyName: _party!.name,
+      partyId: _party?.id,
+      partyName: _party?.name,
       items: validLines
           .map(
             (l) => MovementItem(
@@ -151,17 +213,22 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
               unit: l.item?.unit,
               unitPrice: l.unitPrice,
               total: l.total,
+              warehouseExternalId: _warehouse?.id,
+              unitPriceUsd: _warehouse?.priceFor(l.item?.id ?? 0)?.salePriceUsd ?? (l.item?.salePriceUsd ?? 0),
+              totalUsd: l.quantity * (_warehouse?.priceFor(l.item?.id ?? 0)?.salePriceUsd ?? (l.item?.salePriceUsd ?? 0)),
             ),
           )
           .toList(),
       totalAmount: _grandTotal,
+      currency: _currency,
+      cashbox: cashbox,
+      warehouseId: _warehouse?.id,
       notes: _notesController.text.trim().isEmpty ? null : _notesController.text.trim(),
       date: dateStr,
       syncStatus: Movement.statusPending,
       createdAt: now.toIso8601String(),
     );
 
-    final controller = context.read<AppController>();
     final error = await controller.saveMovement(movement);
 
     if (!mounted) return;
@@ -183,6 +250,44 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final controller = context.watch<AppController>();
+    final currentUser = controller.user;
+    final isAdminUser = currentUser?.isAdmin ?? false;
+    final assignedIds = currentUser?.assignedWarehouseIds ?? const <String>[];
+    final warehouses = isAdminUser
+        ? controller.warehouses
+        : (assignedIds.isEmpty
+            ? <Warehouse>[]
+            : controller.warehouses
+                .where((w) =>
+                    assignedIds.contains(w.externalId) ||
+                    assignedIds.contains(w.id.toString()))
+                .toList());
+    final noAssigned =
+        widget.type == 'sale' && !isAdminUser && assignedIds.isEmpty;
+    // مزامنة _warehouse مع نسخة القائمة الحالية (للحفاظ على الأسعار/الهوية)
+    if (_warehouse != null) {
+      final match = warehouses.where((w) => w.id == _warehouse!.id).firstOrNull;
+      if (match != null && !identical(match, _warehouse)) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) setState(() => _warehouse = match);
+        });
+      }
+    }
+    // إعادة تعيين _warehouse إذا لم يعد موجوداً في القائمة (يمنع crash ويعيد الاختيار التلقائي)
+    if (_warehouse != null && !warehouses.any((w) => w.id == _warehouse!.id)) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) setState(() => _warehouse = null);
+      });
+    }
+    // ضمان اختيار أول مستودع تلقائياً عند توفره
+    if (_warehouse == null && warehouses.isNotEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _warehouse == null && warehouses.isNotEmpty) {
+          setState(() => _warehouse = warehouses.first);
+        }
+      });
+    }
     return Scaffold(
       appBar: AppBar(title: Text(_title)),
       body: Form(
@@ -190,6 +295,21 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
         child: ListView(
           padding: const EdgeInsets.all(16),
           children: [
+            if (noAssigned)
+              Container(
+                margin: const EdgeInsets.only(bottom: 12),
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: Colors.red.shade50,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: Colors.red.shade200),
+                ),
+                child: const Text(
+                  'لم يتم إسناد أي مستودع لهذا الحساب، يرجى مراجعة الإدارة',
+                  style: TextStyle(color: Colors.red, fontWeight: FontWeight.bold),
+                  textAlign: TextAlign.center,
+                ),
+              ),
             // الطرف
             _SectionCard(
               title: _isPurchase ? 'المورد' : 'العميل / المعتمد',
@@ -207,6 +327,31 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
                     ),
                   ),
                 ),
+              ),
+            ),
+            const SizedBox(height: 12),
+
+            // العملة
+            _SectionCard(
+              title: 'العملة',
+              child: SegmentedButton<String>(
+                segments: const [
+                  ButtonSegment(value: 'SYP', label: Text('ليرة سورية (SYP)')),
+                  ButtonSegment(value: 'USD', label: Text('دولار (USD)')),
+                ],
+                selected: {_currency},
+                onSelectionChanged: (s) {
+                  final newCurrency = s.first;
+                  setState(() => _currency = newCurrency);
+                  // إعادة احتساب الأسعار في البنود عند تغيير العملة
+                  for (final l in _lines) {
+                    if (l.item != null) {
+                      l.priceController.text =
+                          _priceForItem(l.item!, purchase: _isPurchase).toStringAsFixed(2);
+                      _recalcLine(l);
+                    }
+                  }
+                },
               ),
             ),
             const SizedBox(height: 12),
@@ -253,7 +398,34 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
             _SectionCard(
               title: 'بنود الفاتورة',
               child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
+                  // اختيار المستودع (من المستودعات المُسندة للحساب)
+                  DropdownButtonFormField<Warehouse?>(
+                    value: _warehouse,
+                    decoration: const InputDecoration(
+                      labelText: 'المستودع',
+                      border: OutlineInputBorder(),
+                    ),
+                    items: [
+                      const DropdownMenuItem<Warehouse?>(value: null, child: Text('—')),
+                      ...warehouses.map((w) => DropdownMenuItem<Warehouse?>(
+                            value: w,
+                            child: Text(w.name),
+                          )),
+                    ],
+                    onChanged: (w) {
+                      setState(() => _warehouse = w);
+                      for (final l in _lines) {
+                        if (l.item != null) {
+                          l.priceController.text =
+                              _priceForItem(l.item!, purchase: _isPurchase).toStringAsFixed(2);
+                          _recalcLine(l);
+                        }
+                      }
+                    },
+                  ),
+                  const SizedBox(height: 8),
                   for (int i = 0; i < _lines.length; i++) ...[
                     _InvoiceLineTile(
                       line: _lines[i],
@@ -294,7 +466,7 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
                 children: [
                   const Text('الإجمالي', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
                   Text(
-                    '${_grandTotal.toStringAsFixed(2)} ج.م',
+                    '${_grandTotal.toStringAsFixed(2)} ${_currency == 'USD' ? 'USD' : 'ل.س'}',
                     style: TextStyle(
                       fontSize: 22,
                       fontWeight: FontWeight.bold,

@@ -6,7 +6,10 @@ import '../state/app_controller.dart';
 import 'admin_dashboard_screen.dart';
 import 'invoice_form_screen.dart';
 import 'login_screen.dart';
+import 'shift_close_screen.dart';
+import 'shift_start_screen.dart';
 import 'voucher_form_screen.dart';
+import 'worker_wallet_screen.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -78,6 +81,9 @@ class _HomeScreenState extends State<HomeScreen> {
   Widget build(BuildContext context) {
     final controller = context.watch<AppController>();
     final user = controller.user;
+    // الأزرار حسب الدور: العامل يرى (فاتورة بيع + بدء وردية + إنهاء وردية + المحفظة) فقط،
+    // المحطة ترى كل العمليات التشغيلية، والمدير يرى الكل بما فيها لوحة المتابعة.
+    final full = !(user?.isWorker ?? false);
 
     return Scaffold(
       appBar: AppBar(
@@ -146,35 +152,58 @@ class _HomeScreenState extends State<HomeScreen> {
                     color: AppColors.sale,
                     onTap: () => _onButtonTap(() => _openInvoice('sale')),
                   ),
-                  _ActionButton(
+                  if (full)
+                    _ActionButton(
                     label: 'فاتورة شراء',
                     icon: Icons.shopping_cart_checkout,
                     color: AppColors.purchase,
                     onTap: () => _onButtonTap(() => _openInvoice('purchase')),
                   ),
-                  _ActionButton(
+                  if (full)
+                    _ActionButton(
                     label: 'مصروف',
                     icon: Icons.money_off,
                     color: AppColors.expense,
                     onTap: () => _onButtonTap(() => _openVoucher('expense')),
                   ),
-                  _ActionButton(
+                  if (full)
+                    _ActionButton(
                     label: 'إيراد',
                     icon: Icons.attach_money,
                     color: AppColors.income,
                     onTap: () => _onButtonTap(() => _openVoucher('income')),
                   ),
-                  _ActionButton(
+                  if (full)
+                    _ActionButton(
                     label: 'سند قبض',
                     icon: Icons.south_west,
                     color: AppColors.receipt,
                     onTap: () => _onButtonTap(() => _openVoucher('receipt')),
                   ),
-                  _ActionButton(
+                  if (full)
+                    _ActionButton(
                     label: 'سند دفع',
                     icon: Icons.north_east,
                     color: AppColors.payment,
                     onTap: () => _onButtonTap(() => _openVoucher('payment')),
+                  ),
+                  _ActionButton(
+                    label: 'بدء وردية',
+                    icon: Icons.play_arrow,
+                    color: AppColors.income,
+                    onTap: () => _onButtonTap(() => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const ShiftStartScreen()))),
+                  ),
+                  _ActionButton(
+                    label: 'إغلاق وردية',
+                    icon: Icons.stop,
+                    color: AppColors.expense,
+                    onTap: () => _onButtonTap(() => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const ShiftCloseScreen()))),
+                  ),
+                  _ActionButton(
+                    label: 'محفظة العامل',
+                    icon: Icons.account_balance_wallet,
+                    color: AppColors.receipt,
+                    onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const WorkerWalletScreen())),
                   ),
                 ],
               ),
@@ -245,11 +274,9 @@ class _StatusBar extends StatelessWidget {
                   style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
                 ),
                 Text(
-                  user?.isAdmin == true
-                      ? 'مدير'
-                      : (user?.stationName?.isNotEmpty == true
-                          ? user!.stationName!
-                          : 'كاشير'),
+                  user?.stationName?.isNotEmpty == true
+                      ? '${user!.roleLabel} • ${user.stationName}'
+                      : (user?.roleLabel ?? 'كاشير'),
                   style: const TextStyle(fontSize: 12, color: AppColors.textSecondary),
                 ),
               ],
