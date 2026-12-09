@@ -46,22 +46,26 @@ class SyncService {
       if (e is! Map) continue;
       try {
         parties.add(Party.fromJson(Map<String, dynamic>.from(e)));
-      } catch (_) {}
+      } catch (e) {
+        print('Failed to parse party: $e');
+      }
     }
     final items = <Item>[];
     for (final e in (ref['items'] as List? ?? [])) {
       if (e is! Map) continue;
       try {
         items.add(Item.fromJson(Map<String, dynamic>.from(e)));
-      } catch (_) {}
+      } catch (e) {
+        print('Failed to parse item: $e');
+      }
     }
     final warehouses = <Warehouse>[];
     for (final e in (ref['warehouses'] as List? ?? [])) {
       if (e is! Map) continue;
       try {
         warehouses.add(Warehouse.fromJson(Map<String, dynamic>.from(e)));
-      } catch (_) {
-        // تجاهل سجلات غير قابلة للتحليل — لا نوقف المزامنة
+      } catch (e) {
+        print('Failed to parse warehouse: $e');
       }
     }
     final cashboxes = <Cashbox>[];
@@ -69,7 +73,9 @@ class SyncService {
       if (e is! Map) continue;
       try {
         cashboxes.add(Cashbox.fromJson(Map<String, dynamic>.from(e)));
-      } catch (_) {}
+      } catch (e) {
+        print('Failed to parse cashbox: $e');
+      }
     }
     // حفظ المستودعات أولاً لضمان ظهورها حتى لو فشل حفظ غيرها
     await LocalDb.saveWarehouses(warehouses);

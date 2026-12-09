@@ -267,7 +267,6 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
         SnackBar(content: Text(error), backgroundColor: Colors.orange.shade800),
       );
       // الحركة محفوظة محلياً — نعود للشاشة الرئيسية
-      Navigator.of(context).pop(true);
     }
   }
 
@@ -450,7 +449,7 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
                 children: [
                   // اختيار المستودع (من المستودعات المُسندة للحساب)
                   DropdownButtonFormField<String?>(
-                    value: _warehouse == null ? null : _warehouse!.uniqueKey,
+                    value: _warehouse != null && warehouses.any((w) => w.uniqueKey == _warehouse!.uniqueKey) ? _warehouse!.uniqueKey : null,
                     decoration: const InputDecoration(
                       labelText: 'المستودع',
                       border: OutlineInputBorder(),

@@ -54,7 +54,8 @@ class AppController extends ChangeNotifier {
         user = AppUser.fromJson(
           Map<String, dynamic>.from(jsonDecode(userJson) as Map),
         );
-      } catch (_) {
+      } catch (e) {
+        debugPrint('Failed to parse user JSON: $e');
         user = null;
       }
     }
