@@ -2,7 +2,7 @@
 class Item {
   final int id;
   final String name;
-  final String? unit;
+  final String unit;
   final double salePrice;
   final double purchasePrice;
   final double salePriceUsd;
@@ -11,7 +11,7 @@ class Item {
   const Item({
     required this.id,
     required this.name,
-    this.unit,
+    this.unit = 'لتر',
     required this.salePrice,
     required this.purchasePrice,
     this.salePriceUsd = 0,
@@ -26,7 +26,7 @@ class Item {
     return Item(
       id: _asNum(json['id'])?.toInt() ?? 0,
       name: json['name'] as String? ?? '',
-      unit: json['unit'] as String?,
+      unit: 'لتر',
       salePrice: _asNum(json['sale_price'])?.toDouble() ?? 0,
       purchasePrice: _asNum(json['purchase_price'])?.toDouble() ?? 0,
       salePriceUsd: _asNum(json['sale_price_usd'])?.toDouble() ?? 0,

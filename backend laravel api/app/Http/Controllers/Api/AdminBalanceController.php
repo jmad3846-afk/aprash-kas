@@ -44,6 +44,14 @@ class AdminBalanceController extends Controller
             'applied_movement_ids.*.id' => ['required', 'integer'],
         ]);
 
+        foreach ($data['warehouses'] as &$warehouse) {
+            foreach ($warehouse['items'] as &$item) {
+                $item['unit'] = 'لتر';
+            }
+            unset($item);
+        }
+        unset($warehouse);
+
         $balances->publishSnapshot($data, (int) $request->user()->id);
 
         return response()->json([

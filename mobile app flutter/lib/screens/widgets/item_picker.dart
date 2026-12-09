@@ -93,7 +93,7 @@ class _ItemPickerDialogState extends State<ItemPickerDialog> {
                             ],
                           ),
                           subtitle: Text(
-                            'الوحدة: ${item.unit ?? '-'} • بيع: ${saleSyp.toStringAsFixed(2)} ل.س / ${saleUsd.toStringAsFixed(2)} USD • شراء: ${purSyp.toStringAsFixed(2)} ل.س / ${purUsd.toStringAsFixed(2)} USD',
+                            'الوحدة: ${item.unit} • بيع: ${saleSyp.toStringAsFixed(2)} ل.س / ${saleUsd.toStringAsFixed(2)} USD • شراء: ${purSyp.toStringAsFixed(2)} ل.س / ${purUsd.toStringAsFixed(2)} USD',
                           ),
                           onTap: () => Navigator.of(context).pop(item),
                         );

@@ -228,7 +228,7 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
               itemId: null,
               itemName: l.warehouse?.name ?? l.nameController.text.trim(),
               quantity: l.quantity,
-              unit: null,
+              unit: 'لتر',
               unitPrice: l.unitPrice,
               total: l.total,
               warehouseExternalId: l.warehouse?.id ?? _warehouse?.id,

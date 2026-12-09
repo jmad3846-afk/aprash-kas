@@ -4,7 +4,7 @@ class MovementItem {
   final int? itemId;
   final String itemName;
   final double quantity;
-  final String? unit;
+  final String unit;
   final double unitPrice;
   final double total;
   final int? warehouseExternalId;
@@ -15,7 +15,7 @@ class MovementItem {
     this.itemId,
     required this.itemName,
     required this.quantity,
-    this.unit,
+    this.unit = 'لتر',
     required this.unitPrice,
     required this.total,
     this.warehouseExternalId,
@@ -28,7 +28,7 @@ class MovementItem {
       itemId: (json['item_id'] as num?)?.toInt(),
       itemName: json['item_name'] as String? ?? '',
       quantity: (json['quantity'] as num?)?.toDouble() ?? 0,
-      unit: json['unit'] as String?,
+      unit: 'لتر',
       unitPrice: (json['unit_price'] as num?)?.toDouble() ?? 0,
       total: (json['total'] as num?)?.toDouble() ?? 0,
       warehouseExternalId: (json['warehouse_external_id'] as num?)?.toInt(),

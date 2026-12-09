@@ -703,7 +703,7 @@ class SyncService {
     final warehouseRows = await db.rows(
       'SELECT w.id warehouse_id,w.name warehouse_name,w.quantity opening_quantity,'
       'w.cost_syp legacy_cost_syp,w.cost_usd legacy_cost_usd,w.sale_syp legacy_sale_syp,w.sale_usd legacy_sale_usd,'
-      'p.id item_id,p.name item_name,u.name unit_name,COALESCE(s.quantity,0) quantity,'
+      "p.id item_id,p.name item_name,COALESCE(u.name,'لتر') unit_name,COALESCE(s.quantity,0) quantity,"
       'COALESCE(pr.cost_syp,p.cost_syp,0) cost_syp,COALESCE(pr.cost_usd,p.cost_usd,0) cost_usd,'
       'COALESCE(pr.sale_syp,p.sale_syp,0) sale_syp,COALESCE(pr.sale_usd,p.sale_usd,0) sale_usd '
       'FROM warehouses w LEFT JOIN warehouse_product_stock s ON s.warehouse_id=w.id '
@@ -729,7 +729,7 @@ class SyncService {
       (warehouse['items'] as List<Map<String, dynamic>>).add({
         'item_external_id': 'desktop_item_${row['item_id']}',
         'name': '${row['item_name']}',
-        'unit': '${row['unit_name'] ?? ''}',
+        'unit': '${row['unit_name'] ?? 'لتر'}',
         'quantity': (row['quantity'] as num?)?.toDouble() ?? 0,
         'cost_syp': (row['cost_syp'] as num?)?.toDouble() ?? 0,
         'cost_usd': (row['cost_usd'] as num?)?.toDouble() ?? 0,
@@ -766,7 +766,7 @@ class SyncService {
 
     final persons = await db.rows('SELECT * FROM persons ORDER BY name');
     final products = await db.rows(
-      'SELECT p.*,u.name AS unit_name FROM products p JOIN units u ON u.id=p.unit_id ORDER BY p.name',
+      "SELECT p.*,COALESCE(u.name,'لتر') AS unit_name FROM products p LEFT JOIN units u ON u.id=p.unit_id WHERE p.code IS NULL OR p.code NOT LIKE 'WAREHOUSE-%' ORDER BY p.name",
     );
     final warehouses = await db.rows('SELECT * FROM warehouses ORDER BY name');
     final prices = await db.rows('SELECT * FROM warehouse_product_prices');
@@ -797,7 +797,7 @@ class SyncService {
         'id': id,
         'external_id': 'desktop_item_$id',
         'name': '${p['name']}',
-        'unit': '${p['unit_name'] ?? ''}',
+        'unit': '${p['unit_name'] ?? 'لتر'}',
         'sale_price': saleSyp > 0 ? saleSyp : saleLegacy,
         'purchase_price': costSyp > 0 ? costSyp : costLegacy,
         'sale_price_usd': saleUsd,

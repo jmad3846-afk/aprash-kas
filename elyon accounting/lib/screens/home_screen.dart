@@ -35,7 +35,6 @@ enum Module {
   unifiedBalances,
   mtn,
   onlineSync,
-  units,
   accounts,
   warehouses,
   shiftArchive,
@@ -60,7 +59,6 @@ const moduleNames = <Module, String>{
   Module.mtn: 'MTN',
   Module.onlineSync: 'المزامنة الأونلاين',
   Module.accounts: 'إدارة الحسابات',
-  Module.units: 'وحدات القياس',
   Module.warehouses: 'المستودعات',
   Module.shiftArchive: 'أرشيف الورديات',
 };
@@ -83,7 +81,6 @@ const moduleIcons = <Module, IconData>{
   Module.mtn: Icons.local_shipping_outlined,
   Module.onlineSync: Icons.cloud_sync_outlined,
   Module.accounts: Icons.manage_accounts_outlined,
-  Module.units: Icons.straighten,
   Module.warehouses: Icons.warehouse_outlined,
   Module.shiftArchive: Icons.history,
 };
@@ -171,7 +168,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
         return db.rows('SELECT * FROM persons ORDER BY name');
       case Module.products:
         return db.rows(
-          'SELECT p.*,u.name AS unit FROM products p JOIN units u ON u.id=p.unit_id ORDER BY p.name',
+          "SELECT p.*,COALESCE(u.name,'لتر') AS unit FROM products p LEFT JOIN units u ON u.id=p.unit_id WHERE p.code IS NULL OR p.code NOT LIKE 'WAREHOUSE-%' ORDER BY p.name",
         );
       case Module.sales:
       case Module.purchases:
@@ -198,8 +195,6 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
         return db.rows('SELECT r.*,c.name AS category FROM revenues r LEFT JOIN revenue_categories c ON c.id=r.category_id ORDER BY r.id DESC');
       case Module.cash:
         return db.rows('SELECT * FROM cash_movements ORDER BY id DESC');
-      case Module.units:
-        return db.rows('SELECT * FROM units ORDER BY name');
       case Module.warehouses:
         return db.rows('SELECT * FROM warehouses ORDER BY name');
       case Module.settings:
@@ -979,7 +974,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     Map<String, Object?> invoice,
   ) async {
     final items = await db.rows(
-      'SELECT p.name,u.name AS unit,ii.quantity,ii.unit_price,ii.line_total FROM invoice_items ii JOIN products p ON p.id=ii.product_id JOIN units u ON u.id=p.unit_id WHERE ii.invoice_id=?',
+      "SELECT p.name,COALESCE(u.name,'لتر') AS unit,ii.quantity,ii.unit_price,ii.line_total FROM invoice_items ii JOIN products p ON p.id=ii.product_id LEFT JOIN units u ON u.id=p.unit_id WHERE ii.invoice_id=?",
       [Variable(invoice['id'])],
     );
     final payments = await db.rows('SELECT wallet,amount,invoice_amount,exchange_rate FROM invoice_payments WHERE invoice_id=? ORDER BY id', [Variable(invoice['id'])]);
@@ -990,11 +985,6 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   Future<void> _editProduct(
       AppDatabase db, Map<String, Object?> product) async {
     final stockApproved = await db.settingEnabled('stock_approved');
-    var units = await db.rows('SELECT * FROM units ORDER BY name');
-    if (units.isEmpty) {
-      await db.exec("INSERT OR IGNORE INTO units(name) VALUES('قطعة')");
-      units = await db.rows('SELECT * FROM units ORDER BY name');
-    }
     final name = TextEditingController(text: '${product['name']}');
     final code = TextEditingController(text: '${product['code'] ?? ''}');
     final cost = TextEditingController(text: '${product['cost_price']}');
@@ -1005,7 +995,6 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     final priceUsd = TextEditingController(text: '${product['sale_usd'] ?? 0}');
     final openingQty = TextEditingController(text: '${product['quantity'] ?? 0}');
     final state = <String, Object?>{
-      'unit': product['unit_id'],
       'currency': product['currency']
     };
     final saved = await showDialog<bool>(
@@ -1020,8 +1009,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                               Column(mainAxisSize: MainAxisSize.min, children: [
                         _input(name, 'اسم المادة'),
                         _input(code, 'الكود / الباركود'),
-                        _select('وحدة القياس', state, 'unit',
-                            units.map((u) => [u['id'], u['name']]).toList()),
+                        const Align(alignment: Alignment.centerRight, child: Text('الوحدة الثابتة: لتر')),
                         const Align(alignment: Alignment.centerRight, child: Text('أسعار الليرة السورية', style: TextStyle(fontWeight: FontWeight.bold))),
                         Row(children: [Expanded(child: _input(costSyp, 'سعر التكلفة', numeric: true)), const SizedBox(width: 8), Expanded(child: _input(priceSyp, 'سعر البيع', numeric: true))]),
                         const Align(alignment: Alignment.centerRight, child: Text('أسعار الدولار', style: TextStyle(fontWeight: FontWeight.bold))),
@@ -1035,13 +1023,10 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                         child: const Text('إلغاء')),
                     FilledButton(
                         onPressed: () async {
-                          final unit = state['unit'];
-                          if (unit is! int) return;
                           await db.updateProduct(
                               id: product['id'] as int,
                               name: name.text,
                               code: code.text,
-                              unit: unit,
                               currency: '${state['currency']}',
                               cost: double.tryParse(cost.text) ?? 0,
                               price: double.tryParse(price.text) ?? 0,
@@ -1368,7 +1353,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                         final walletTotals = await db.rows("SELECT ip.wallet,SUM(CASE WHEN i.kind IN ('بيع','مرتجع توريد','سماح مشتريات') THEN ip.amount WHEN i.kind IN ('توريد','مرتجع مبيعات','سماح مبيعات') THEN -ip.amount ELSE 0 END) AS amount FROM invoice_payments ip JOIN invoices i ON i.id=ip.invoice_id WHERE i.person_id=? GROUP BY ip.wallet", [Variable(selectedPerson!)]);
                         final invoiceIds = s.data!.where((r)=>r['invoice_id']!=null).map((r)=>r['invoice_id'] as int).toList();
                         final invoiceItems=<int,List<Map<String,Object?>>>{};
-                        for(final id in invoiceIds){invoiceItems[id]=await db.rows('SELECT p.name,u.name AS unit,ii.quantity,ii.unit_price,ii.line_total FROM invoice_items ii JOIN products p ON p.id=ii.product_id JOIN units u ON u.id=p.unit_id WHERE ii.invoice_id=? ORDER BY ii.id',[Variable(id)]);}
+                        for(final id in invoiceIds){invoiceItems[id]=await db.rows("SELECT p.name,COALESCE(u.name,'لتر') AS unit,ii.quantity,ii.unit_price,ii.line_total FROM invoice_items ii JOIN products p ON p.id=ii.product_id LEFT JOIN units u ON u.id=p.unit_id WHERE ii.invoice_id=? ORDER BY ii.id",[Variable(id)]);}
                         await PdfService.showStatementPreview(
                           context,
                           person['name'].toString(),
@@ -1417,7 +1402,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
           columns:const[DataColumn(label:Text('التاريخ')),DataColumn(label:Text('النوع')),DataColumn(label:Text('البيان')),DataColumn(label:Text('مدين - عليه')),DataColumn(label:Text('دائن - له')),DataColumn(label:Text('الرصيد التراكمي'))],
           rows:[DataRow(cells:[DataCell(Text('${r['created_at']??''}')),DataCell(Text('${r['kind']??''}')),DataCell(SizedBox(width:220,child:Text('${r['memo']??''}',maxLines:2,overflow:TextOverflow.ellipsis))),DataCell(Text(delta>0?'$delta $currency':'')),DataCell(Text(delta<0?'${-delta} $currency':'')),DataCell(Text('${balance.toStringAsFixed(2)} $currency')),]),],
         ))),
-        if(r['invoice_id']!=null) FutureBuilder<List<Map<String,Object?>>>(future:db.rows('SELECT p.name,u.name AS unit,ii.quantity,ii.unit_price,ii.line_total FROM invoice_items ii JOIN products p ON p.id=ii.product_id JOIN units u ON u.id=p.unit_id WHERE ii.invoice_id=? ORDER BY ii.id',[Variable(r['invoice_id'])]),builder:(c,it)=>it.hasData?Card(margin:const EdgeInsetsDirectional.only(start:28,bottom:8),child:SingleChildScrollView(scrollDirection:Axis.horizontal,child:DataTable(columns:const[DataColumn(label:Text('اسم المادة')),DataColumn(label:Text('الوحدة')),DataColumn(label:Text('الكمية')),DataColumn(label:Text('السعر الإفرادي')),DataColumn(label:Text('الإجمالي'))],rows:it.data!.map((x)=>DataRow(cells:[DataCell(Text('${x['name']}')),DataCell(Text('${x['unit']}')),DataCell(Text('${x['quantity']}')),DataCell(Text('${x['unit_price']}')),DataCell(Text('${x['line_total']}'))])).toList()))):const SizedBox.shrink()),
+        if(r['invoice_id']!=null) FutureBuilder<List<Map<String,Object?>>>(future:db.rows("SELECT p.name,COALESCE(u.name,'لتر') AS unit,ii.quantity,ii.unit_price,ii.line_total FROM invoice_items ii JOIN products p ON p.id=ii.product_id LEFT JOIN units u ON u.id=p.unit_id WHERE ii.invoice_id=? ORDER BY ii.id",[Variable(r['invoice_id'])]),builder:(c,it)=>it.hasData?Card(margin:const EdgeInsetsDirectional.only(start:28,bottom:8),child:SingleChildScrollView(scrollDirection:Axis.horizontal,child:DataTable(columns:const[DataColumn(label:Text('اسم المادة')),DataColumn(label:Text('الوحدة')),DataColumn(label:Text('الكمية')),DataColumn(label:Text('السعر الإفرادي')),DataColumn(label:Text('الإجمالي'))],rows:it.data!.map((x)=>DataRow(cells:[DataCell(Text('${x['name']}')),DataCell(Text('${x['unit']}')),DataCell(Text('${x['quantity']}')),DataCell(Text('${x['unit_price']}')),DataCell(Text('${x['line_total']}'))])).toList()))):const SizedBox.shrink()),
       ]));
     }
     return widgets;
@@ -1495,14 +1480,9 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
         discountCtrl = TextEditingController(),
         memoCtrl = TextEditingController(),
         jobCtrl = TextEditingController();
-    var units = await db.rows('SELECT * FROM units ORDER BY name');
-    if (units.isEmpty) {
-      await db.exec("INSERT OR IGNORE INTO units(name) VALUES('قطعة')");
-      units = await db.rows('SELECT * FROM units ORDER BY name');
-    }
     final people = await db.rows('SELECT * FROM persons ORDER BY name');
     final products = await db.rows(
-      'SELECT p.*,u.name AS unit FROM products p JOIN units u ON u.id=p.unit_id ORDER BY p.name',
+      "SELECT p.*,COALESCE(u.name,'لتر') AS unit,w.id AS warehouse_id,w.name AS warehouse_name,w.quantity AS warehouse_quantity,w.sale_syp AS warehouse_sale_syp,w.sale_usd AS warehouse_sale_usd,w.cost_syp AS warehouse_cost_syp,w.cost_usd AS warehouse_cost_usd FROM warehouses w JOIN products p ON p.id=w.product_id LEFT JOIN units u ON u.id=p.unit_id ORDER BY w.name",
     );
     final cats = await db.rows(
       'SELECT * FROM expense_categories ORDER BY name',
@@ -1514,7 +1494,6 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     final state = <String, Object?>{
       'type': 'كلاهما',
       'currency': 'SYP',
-      'unit': units.isNotEmpty ? units.first['id'] : null,
       'category': cats.isNotEmpty ? cats.first['id'] : null,
       'revenueCategory': revenueCats.isNotEmpty ? revenueCats.first['id'] : null,
       'person': people.isNotEmpty ? people.first['id'] : null,
@@ -1536,6 +1515,9 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
       if (initialSyp.abs() < 0.000001 && initialUsd.abs() > 0.000001) state['accountCurrency'] = 'USD';
     }
     final invoiceItems = <Map<String, Object?>>[];
+    bool invoiceUsesSalePrice() => active == Module.sales ||
+        (active == Module.returns &&
+            ['مرتجع مبيعات', 'سماح مبيعات'].contains(state['returnKind']));
     final result = await showDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
@@ -1551,7 +1533,6 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                     Module.persons,
                     Module.products,
                     Module.employees,
-                    Module.units,
                   ].contains(active))
                     _input(
                       titleCtrl,
@@ -1559,9 +1540,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                           ? 'الاسم الكامل'
                           : active == Module.products
                               ? 'اسم المادة'
-                              : active == Module.employees
-                                  ? 'اسم العامل'
-                                  : 'اسم الوحدة',
+                              : 'اسم العامل',
                     ),
                   if (active == Module.persons) ...[
                     _input(phoneCtrl, 'رقم الهاتف'),
@@ -1581,12 +1560,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                   ],
                   if (active == Module.products) ...[
                     _input(codeCtrl, 'الكود / الباركود (اختياري)'),
-                    _select(
-                      'وحدة القياس',
-                      state,
-                      'unit',
-                      units.map((u) => [u['id'], u['name']]).toList(),
-                    ),
+                    const Align(alignment: Alignment.centerRight, child: Text('الوحدة الثابتة: لتر')),
                     const Align(alignment: Alignment.centerRight, child: Text('أسعار الليرة السورية', style: TextStyle(fontWeight: FontWeight.bold))),
                     Row(children: [Expanded(child: _input(costSypCtrl, 'سعر التكلفة', numeric: true)), const SizedBox(width: 8), Expanded(child: _input(priceSypCtrl, 'سعر البيع', numeric: true))]),
                     const Align(alignment: Alignment.centerRight, child: Text('أسعار الدولار', style: TextStyle(fontWeight: FontWeight.bold))),
@@ -1602,7 +1576,6 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                     _input(priceCtrl, 'الأجر المتفق عليه', numeric: true),
                     _choice('العملة', state, 'currency', ['SYP', 'USD']),
                   ],
-                  if (active == Module.units) _input(notesCtrl, ''),
                   if (active == Module.persons ||
                       active == Module.vouchers ||
                       active == Module.sales ||
@@ -1706,8 +1679,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                       active == Module.returns) ...[
                     if (active == Module.returns)
                       _choice('نوع المرتجع', state, 'returnKind',
-                          ['مرتجع مبيعات', 'مرتجع مشتريات', 'سماح مبيعات', 'سماح مشتريات'], onChanged: (_) { final p=products.where((p)=>p['id']==state['product']); if(p.isNotEmpty){final x=p.first;final selling=['مرتجع مبيعات','سماح مبيعات'].contains(state['returnKind']);unitPriceCtrl.text='${(state['currency']=='USD'?(selling?x['sale_usd']:x['cost_usd']):(selling?x['sale_syp']:x['cost_syp'])) ?? 0}';} refresh(() {}); }),
-                    _choice('عملة الفاتورة', state, 'currency', ['SYP', 'USD'], onChanged: (_) { final p = products.where((p) => p['id'] == state['product']); if (p.isNotEmpty) { final x=p.first; final selling=active==Module.sales || ['مرتجع مبيعات','سماح مبيعات'].contains(state['returnKind']); unitPriceCtrl.text='${(state['currency']=='USD' ? (selling ? x['sale_usd'] : x['cost_usd']) : (selling ? x['sale_syp'] : x['cost_syp'])) ?? 0}'; } refresh(() {}); }),
+                          ['مرتجع مبيعات', 'مرتجع مشتريات', 'سماح مبيعات', 'سماح مشتريات'], onChanged: (_) { final p=products.where((p)=>p['id']==state['product']); if(p.isNotEmpty){final x=p.first;final selling=invoiceUsesSalePrice();unitPriceCtrl.text='${(state['currency']=='USD'?(selling?x['warehouse_sale_usd']:x['warehouse_cost_usd']):(selling?x['warehouse_sale_syp']:x['warehouse_cost_syp'])) ?? 0}';} refresh(() {}); }),
+                    _choice('عملة الفاتورة', state, 'currency', ['SYP', 'USD'], onChanged: (_) { final p = products.where((p) => p['id'] == state['product']); if (p.isNotEmpty) { final x=p.first; final selling=invoiceUsesSalePrice(); unitPriceCtrl.text='${(state['currency']=='USD' ? (selling ? x['warehouse_sale_usd'] : x['warehouse_cost_usd']) : (selling ? x['warehouse_sale_syp'] : x['warehouse_cost_syp'])) ?? 0}'; } refresh(() {}); }),
                     _input(discountCtrl, active == Module.sales ? 'خصم ممنوح' : 'خصم مكتسب', numeric: true, onChanged: (_) => refresh(() {})),
                     const Divider(),
                     for (var i = 0; i < invoiceItems.length; i++)
@@ -1721,19 +1694,19 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                       ]))),
                     Row(children: [Expanded(child: _input(qtyCtrl, 'كمية الصنف', numeric: true, onChanged: (_) => refresh(() {}))), const SizedBox(width: 8), Expanded(child: _input(unitPriceCtrl, 'سعر الوحدة', numeric: true, onChanged: (_) => refresh(() {})))]),
                     _searchSelect(
-                      'الصنف • تظهر وحدته',
+                      'الصنف / البند (من المستودعات)',
                       state,
                       'product',
                       products
-                          .map((p) => [p['id'], '${p['name']} (${p['unit']})'])
+                          .map((p) => [p['id'], '${p['warehouse_name']} (${p['unit']})'])
                           .toList(),
-                      onSelection: () { final p=products.where((p)=>p['id']==state['product']); if(p.isNotEmpty){final x=p.first;final selling=active==Module.sales||['مرتجع مبيعات','سماح مبيعات'].contains(state['returnKind']);unitPriceCtrl.text='${(state['currency']=='USD'?(selling?x['sale_usd']:x['cost_usd']):(selling?x['sale_syp']:x['cost_syp'])) ?? 0}';} refresh(() {}); },
+                      onSelection: () { final p=products.where((p)=>p['id']==state['product']); if(p.isNotEmpty){final x=p.first;final selling=invoiceUsesSalePrice();unitPriceCtrl.text='${(state['currency']=='USD'?(selling?x['warehouse_sale_usd']:x['warehouse_cost_usd']):(selling?x['warehouse_sale_syp']:x['warehouse_cost_syp'])) ?? 0}';} refresh(() {}); },
                     ),
                     if (products.where((p) => p['id'] == state['product']).isNotEmpty) ...[
                       Builder(builder: (_) {
                         final p = products.firstWhere((p) => p['id'] == state['product']);
-                        final selling = active == Module.sales || ['مرتجع مبيعات', 'سماح مبيعات'].contains(state['returnKind']);
-                        final defaultPrice = state['currency']=='USD' ? (selling ? p['sale_usd'] : p['cost_usd']) : (selling ? p['sale_syp'] : p['cost_syp']);
+                        final selling = invoiceUsesSalePrice();
+                        final defaultPrice = state['currency']=='USD' ? (selling ? p['warehouse_sale_usd'] : p['warehouse_cost_usd']) : (selling ? p['warehouse_sale_syp'] : p['warehouse_cost_syp']);
                         if (unitPriceCtrl.text.isEmpty) unitPriceCtrl.text='${defaultPrice ?? 0}';
                         final unitPrice = double.tryParse(unitPriceCtrl.text) ?? 0;
                         final q = double.tryParse(qtyCtrl.text) ?? 0;
@@ -1748,15 +1721,15 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                         final p = matches.isEmpty ? null : matches.first;
                         final q = double.tryParse(qtyCtrl.text) ?? 0;
                         if (p != null && q > 0) {
-                          final selling = active == Module.sales ||
-                              ['مرتجع مبيعات', 'سماح مبيعات'].contains(state['returnKind']);
-                          final selectedPrice = state['currency']=='USD' ? (selling ? p['sale_usd'] : p['cost_usd']) : (selling ? p['sale_syp'] : p['cost_syp']);
+                          final selling = invoiceUsesSalePrice();
+                          final selectedPrice = state['currency']=='USD' ? (selling ? p['warehouse_sale_usd'] : p['warehouse_cost_usd']) : (selling ? p['warehouse_sale_syp'] : p['warehouse_cost_syp']);
                           final unitPrice = double.tryParse(unitPriceCtrl.text) ?? (selectedPrice as num? ?? 0).toDouble();
-                          final cost = (state['currency']=='USD' ? p['cost_usd'] : p['cost_syp']) as num? ?? 0;
+                          final cost = (state['currency']=='USD' ? p['warehouse_cost_usd'] : p['warehouse_cost_syp']) as num? ?? 0;
                           refresh(
                             () => invoiceItems.add({
                               'product': p['id'],
-                              'name': p['name'],
+                              'warehouse': p['warehouse_id'],
+                              'name': p['warehouse_name'],
                               'quantity': q,
                               'price': unitPrice,
                               'cost': cost,
@@ -1815,17 +1788,12 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                       }
                       break;
                     case Module.products:
-                      final selectedUnit = state['unit'];
                       if (titleCtrl.text.trim().isEmpty) {
                         throw Exception('أدخل اسم المادة');
-                      }
-                      if (selectedUnit is! int) {
-                        throw Exception('اختر وحدة القياس');
                       }
                       await db.addProduct(
                         titleCtrl.text.trim(),
                         codeCtrl.text,
-                        selectedUnit,
                         'SYP',
                         double.tryParse(costSypCtrl.text) ?? 0,
                         double.tryParse(priceSypCtrl.text) ?? 0,
@@ -1844,12 +1812,6 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                       } catch (_) {
                         // تجاهل أخطاء المزامنة — الحفظ المحلي تم بنجاح
                       }
-                      break;
-                    case Module.units:
-                      if (notesCtrl.text.trim().isNotEmpty)
-                        await db.exec('INSERT INTO units(name) VALUES(?)', [
-                          Variable(notesCtrl.text),
-                        ]);
                       break;
                     case Module.employees:
                       await db.exec(

@@ -128,7 +128,7 @@ class UnifiedBalanceService
                 $warehouses[$key]['items'][$itemKey] = [
                     'item_external_id' => $itemKey,
                     'name' => (string) ($item['name'] ?? ''),
-                    'unit' => (string) ($item['unit'] ?? ''),
+                    'unit' => 'لتر',
                     'quantity' => (float) ($item['quantity'] ?? 0),
                     'cost_syp' => (float) ($item['cost_syp'] ?? 0),
                     'cost_usd' => (float) ($item['cost_usd'] ?? 0),
@@ -162,7 +162,7 @@ class UnifiedBalanceService
             $item ??= [
                 'item_external_id' => $itemKey,
                 'name' => $line->reference_item_name ?: ($line->item_name ?: 'مادة'),
-                'unit' => $line->reference_unit ?: '',
+                'unit' => 'لتر',
                 'quantity' => 0.0,
                 'cost_syp' => (float) ($line->purchase_price ?? 0),
                 'cost_usd' => (float) ($line->purchase_price_usd ?? 0),

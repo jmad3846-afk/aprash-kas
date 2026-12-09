@@ -130,7 +130,7 @@ class SyncController extends Controller
                 $item = $this->findByExternalOrId(Item::class, $row);
                 $payload = [
                     'name' => $row['name'],
-                    'unit' => $row['unit'] ?? null,
+                    'unit' => 'لتر',
                     'sale_price' => $row['sale_price'] ?? 0,
                     'purchase_price' => $row['purchase_price'] ?? 0,
                     'sale_price_usd' => $row['sale_price_usd'] ?? 0,
@@ -402,7 +402,7 @@ class SyncController extends Controller
                         'item_id' => $item['item_id'] ?? null,
                         'item_name' => $item['item_name'] ?? null,
                         'quantity' => $item['quantity'] ?? 1,
-                        'unit' => $item['unit'] ?? null,
+                        'unit' => 'لتر',
                         'unit_price' => $item['unit_price'] ?? 0,
                         'total' => $item['total'] ?? 0,
                         'warehouse_external_id' => $item['warehouse_external_id'] ?? ($invoiceData['warehouse_external_id'] ?? null),

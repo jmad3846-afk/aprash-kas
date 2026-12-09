@@ -7,7 +7,7 @@ part 'app_database.g.dart';
 class AppDatabase extends _$AppDatabase {
   AppDatabase() : super(driftDatabase(name: 'elyon_accounting'));
   @override
-  int get schemaVersion => 18;
+  int get schemaVersion => 20;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -16,11 +16,11 @@ class AppDatabase extends _$AppDatabase {
             await customStatement(sql);
           }
           for (final sql in _mtnSchema) { await customStatement(sql); }
-          await customStatement('CREATE TABLE warehouses(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL UNIQUE,quantity REAL NOT NULL DEFAULT 0,sale_syp REAL NOT NULL DEFAULT 0,sale_usd REAL NOT NULL DEFAULT 0,cost_syp REAL NOT NULL DEFAULT 0,cost_usd REAL NOT NULL DEFAULT 0,approved INTEGER NOT NULL DEFAULT 0)');
+          await customStatement('CREATE TABLE warehouses(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL UNIQUE,quantity REAL NOT NULL DEFAULT 0,sale_syp REAL NOT NULL DEFAULT 0,sale_usd REAL NOT NULL DEFAULT 0,cost_syp REAL NOT NULL DEFAULT 0,cost_usd REAL NOT NULL DEFAULT 0,approved INTEGER NOT NULL DEFAULT 0,product_id INTEGER UNIQUE REFERENCES products(id))');
           await customStatement('CREATE TABLE warehouse_product_stock(warehouse_id INTEGER NOT NULL REFERENCES warehouses(id),product_id INTEGER NOT NULL REFERENCES products(id),quantity REAL NOT NULL DEFAULT 0,PRIMARY KEY(warehouse_id,product_id))');
           await customStatement('CREATE TABLE mtn_vehicle_refuels(id INTEGER PRIMARY KEY AUTOINCREMENT,vehicle_id INTEGER NOT NULL REFERENCES mtn_vehicles(id) ON DELETE CASCADE,quantity REAL NOT NULL,refuel_date TEXT NOT NULL,memo TEXT,job_id INTEGER REFERENCES mtn_driver_jobs(id) ON DELETE SET NULL)');
           await customStatement(
-            "INSERT INTO units(name) VALUES ('متر'),('متر مربع'),('قطعة'),('كغ'),('لتر'),('طن'),('علبة')",
+            "INSERT INTO units(name) VALUES ('لتر')",
           );
           await customStatement(
             "INSERT INTO expense_categories(name,is_default) VALUES ('المصاريف التشغيلية',1)",
@@ -200,6 +200,29 @@ class AppDatabase extends _$AppDatabase {
               await customStatement('UPDATE warehouses SET approved=1 WHERE approved=0 OR approved IS NULL');
             }
           }
+          if (from < 19) {
+            await addColumnIfMissing('warehouses', 'product_id', 'ALTER TABLE warehouses ADD COLUMN product_id INTEGER REFERENCES products(id)');
+            await customStatement("INSERT OR IGNORE INTO units(name) VALUES('لتر')");
+            final unit = (await customSelect("SELECT id FROM units WHERE name='لتر' LIMIT 1").get()).first.data['id'] as int;
+            final warehouses = await customSelect('SELECT * FROM warehouses WHERE product_id IS NULL ORDER BY id').get();
+            for (final row in warehouses) {
+              final w = row.data;
+              await customStatement(
+                'INSERT INTO products(name,code,unit_id,currency,cost_price,sale_price,cost_syp,sale_syp,cost_usd,sale_usd,quantity,opening_qty,opening_locked) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                [w['name'], 'WAREHOUSE-${w['id']}', unit, 'SYP', w['cost_syp'] ?? 0, w['sale_syp'] ?? 0, w['cost_syp'] ?? 0, w['sale_syp'] ?? 0, w['cost_usd'] ?? 0, w['sale_usd'] ?? 0, w['quantity'] ?? 0, w['quantity'] ?? 0, ((w['approved'] as int?) ?? 0) == 1 ? 1 : 0],
+              );
+              final productId = (await customSelect('SELECT last_insert_rowid() AS id').get()).first.data['id'];
+              await customStatement('UPDATE warehouses SET product_id=? WHERE id=?', [productId, w['id']]);
+              // warehouse.quantity is opening stock; item stock stores post-opening movement only.
+              await customStatement('INSERT OR REPLACE INTO warehouse_product_stock(warehouse_id,product_id,quantity) VALUES(?,?,0)', [w['id'], productId]);
+            }
+          }
+          if (from < 20) {
+            await customStatement("INSERT OR IGNORE INTO units(name) VALUES('لتر')");
+            final literId = (await customSelect("SELECT id FROM units WHERE name='لتر' LIMIT 1").get()).first.data['id'];
+            await customStatement('UPDATE products SET unit_id=?', [literId]);
+            await customStatement("DELETE FROM units WHERE name<>'لتر'");
+          }
         },
       );
 
@@ -310,22 +333,40 @@ class AppDatabase extends _$AppDatabase {
   Future<void> addWarehouse(String name) async {
     final trimmed = name.trim();
     if (trimmed.isEmpty) throw Exception('أدخل اسم المستودع');
-    await exec('INSERT INTO warehouses(name,approved) VALUES(?,0)', [Variable(trimmed)]);
+    await transaction(() async {
+      final unit = await ensureLiterUnitId();
+      await exec('INSERT INTO warehouses(name,approved) VALUES(?,0)', [Variable(trimmed)]);
+      final warehouseId = (await rows('SELECT last_insert_rowid() AS id')).first['id'];
+      await exec(
+        'INSERT INTO products(name,code,unit_id,currency,cost_price,sale_price,cost_syp,sale_syp,cost_usd,sale_usd,quantity,opening_qty,opening_locked) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,0)',
+        [Variable(trimmed), Variable('WAREHOUSE-$warehouseId'), Variable(unit), const Variable('SYP'), const Variable(0), const Variable(0), const Variable(0), const Variable(0), const Variable(0), const Variable(0), const Variable(0), const Variable(0)],
+      );
+      final productId = (await rows('SELECT last_insert_rowid() AS id')).first['id'];
+      await exec('UPDATE warehouses SET product_id=? WHERE id=?', [Variable(productId), Variable(warehouseId)]);
+      await exec('INSERT OR REPLACE INTO warehouse_product_stock(warehouse_id,product_id,quantity) VALUES(?,?,0)', [Variable(warehouseId), Variable(productId)]);
+    });
+  }
+
+  Future<int> ensureLiterUnitId() async {
+    await exec("INSERT OR IGNORE INTO units(name) VALUES('لتر')");
+    final result = await rows("SELECT id FROM units WHERE name='لتر' LIMIT 1");
+    if (result.isEmpty) throw Exception('تعذر تهيئة وحدة اللتر');
+    return (result.first['id'] as num).toInt();
   }
 
   Future<void> resetAllData() async => transaction(() async {
     const tables = [
       'invoice_payments','invoice_items','cash_movements','vouchers','invoices',
       'mtn_revenue_distributions',
-      'warehouse_product_stock',
+      'warehouse_product_stock','warehouse_product_prices',
       'employee_transactions','employees','expenses','revenues','expense_categories','revenue_categories',
-      'products','persons','units','mtn_vehicle_refuels','mtn_driver_payments',
+      'warehouses','products','persons','units','mtn_vehicle_refuels','mtn_driver_payments',
       'mtn_driver_jobs','mtn_drivers','mtn_vehicles','mtn_revenues',
-      'mtn_expenses','mtn_revenue_categories','mtn_expense_categories','warehouses','app_settings',
+      'mtn_expenses','mtn_revenue_categories','mtn_expense_categories','app_settings',
     ];
     for (final table in tables) { await exec('DELETE FROM $table'); }
     await exec('DELETE FROM sqlite_sequence');
-    await exec("INSERT INTO units(name) VALUES ('متر'),('متر مربع'),('قطعة'),('كغ'),('لتر'),('طن'),('علبة')");
+    await exec("INSERT INTO units(name) VALUES ('لتر')");
     await exec("INSERT INTO expense_categories(name,is_default) VALUES ('المصاريف التشغيلية',1)");
     await exec("INSERT INTO revenue_categories(name) VALUES('إيراد عام')");
     await exec("INSERT OR IGNORE INTO mtn_revenue_categories(name) VALUES('إيراد MTN'),('إيراد مخزون')");
@@ -333,7 +374,6 @@ class AppDatabase extends _$AppDatabase {
   Future<void> addProduct(
     String name,
     String code,
-    int unit,
     String currency,
     double cost,
     double price,
@@ -341,10 +381,9 @@ class AppDatabase extends _$AppDatabase {
     {double costSyp=0,double saleSyp=0,double costUsd=0,double saleUsd=0}
   ) async =>
       transaction(() async {
+        final unit = await ensureLiterUnitId();
         if(await settingEnabled('stock_approved')&&quantity>0)throw Exception('المخزون معتمد ولا يمكن إدخال كمية افتتاحية جديدة');
         if (name.trim().isEmpty) throw Exception('أدخل اسم المادة');
-        final unitExists = await rows('SELECT id FROM units WHERE id=?', [Variable(unit)]);
-        if (unitExists.isEmpty) throw Exception('وحدة القياس المحددة غير موجودة؛ اختر وحدة أخرى');
         if ([cost, price, quantity, costSyp, saleSyp, costUsd, saleUsd].any((value) => value < 0)) throw Exception('لا يمكن إدخال أسعار أو كمية سالبة');
         await exec(
           'INSERT INTO products(name,code,unit_id,currency,cost_price,sale_price,cost_syp,sale_syp,cost_usd,sale_usd,quantity,opening_qty,opening_locked) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,0)',
@@ -370,7 +409,6 @@ class AppDatabase extends _$AppDatabase {
           {required int id,
           required String name,
           required String code,
-          required int unit,
           required String currency,
           required double cost,
           required double price,
@@ -380,6 +418,7 @@ class AppDatabase extends _$AppDatabase {
           required double saleUsd,
           double? openingQuantity}) async =>
       transaction(() async {
+        final unit = await ensureLiterUnitId();
         final approved=await settingEnabled('stock_approved');
         if(approved&&openingQuantity!=null)throw Exception('المخزون معتمد ولا يمكن تعديل الرصيد الافتتاحي');
         if ([cost, price, costSyp, saleSyp, costUsd, saleUsd].any((value) => value < 0) || (openingQuantity != null && openingQuantity < 0)) throw Exception('لا يمكن إدخال أسعار أو كمية سالبة');
@@ -450,9 +489,13 @@ class AppDatabase extends _$AppDatabase {
         for (final i in items) {
           final q = (i['quantity'] as num).toDouble();
           final p = (i['price'] as num).toDouble();
-          final stock = await rows('SELECT quantity FROM products WHERE id=?', [
-            Variable(i['product']),
-          ]);
+          final warehouseId = (i['warehouse'] as num?)?.toInt();
+          if (warehouseId != null) {
+            final linked = await rows('SELECT id FROM warehouses WHERE id=? AND product_id=?', [Variable(warehouseId), Variable(i['product'])]);
+            if (linked.isEmpty) throw Exception('الصنف المحدد لم يعد مرتبطاً بمستودع موجود');
+          }
+          final stock = await rows('SELECT quantity FROM products WHERE id=?', [Variable(i['product'])]);
+          if (stock.isEmpty) throw Exception('المستودع المحدد غير موجود');
           if (stockDirection < 0 && (stock.first['quantity'] as num) < q)
             throw Exception('الكمية المتوفرة غير كافية للصنف ${i['name']}');
           gross += q * p;
@@ -521,11 +564,21 @@ class AppDatabase extends _$AppDatabase {
               'UPDATE products SET quantity=quantity ${stockDirection < 0 ? '-' : '+'} ? WHERE id=?',
               [Variable(q), Variable(i['product'])],
             );
-            await exec('INSERT INTO warehouse_product_stock(warehouse_id,product_id,quantity) VALUES((SELECT id FROM warehouses ORDER BY id LIMIT 1),?,?) ON CONFLICT(warehouse_id,product_id) DO UPDATE SET quantity=quantity+excluded.quantity',[Variable(i['product']),Variable(q*stockDirection)]);
+            final warehouseId = (i['warehouse'] as num?)?.toInt();
+            if (warehouseId != null) {
+              await exec('INSERT INTO warehouse_product_stock(warehouse_id,product_id,quantity) VALUES(?,?,?) ON CONFLICT(warehouse_id,product_id) DO UPDATE SET quantity=quantity+excluded.quantity', [Variable(warehouseId), Variable(i['product']), Variable(q * stockDirection)]);
+            } else {
+              await exec('INSERT INTO warehouse_product_stock(warehouse_id,product_id,quantity) VALUES((SELECT id FROM warehouses ORDER BY id LIMIT 1),?,?) ON CONFLICT(warehouse_id,product_id) DO UPDATE SET quantity=quantity+excluded.quantity',[Variable(i['product']),Variable(q*stockDirection)]);
+            }
           }
-          if (kind == 'توريد')
+          if (kind == 'توريد') {
             await exec('UPDATE products SET $costColumn=?,$saleColumn=?,cost_price=?,sale_price=?,currency=? WHERE id=?',
                 [Variable(cost),Variable(price),Variable(cost),Variable(price),Variable(currency),Variable(i['product'])]);
+            final warehouseId = (i['warehouse'] as num?)?.toInt();
+            if (warehouseId != null) {
+              await exec('UPDATE warehouses SET $costColumn=?,$saleColumn=? WHERE id=?', [Variable(cost), Variable(price), Variable(warehouseId)]);
+            }
+          }
         }
         final receivableSign = switch (kind) {
           'بيع' => 1,
@@ -578,12 +631,23 @@ class AppDatabase extends _$AppDatabase {
       }
       if (oldDirection != 0) {
         await exec('UPDATE products SET quantity=quantity ${oldDirection < 0 ? '+' : '-'} ? WHERE id=?', [Variable(qty), Variable(item['product_id'])]);
-        await exec('INSERT INTO warehouse_product_stock(warehouse_id,product_id,quantity) VALUES((SELECT id FROM warehouses ORDER BY id LIMIT 1),?,?) ON CONFLICT(warehouse_id,product_id) DO UPDATE SET quantity=quantity+excluded.quantity',[Variable(item['product_id']),Variable(qty*(oldDirection < 0 ? 1 : -1))]);
+        final linkedWarehouse = await rows('SELECT id FROM warehouses WHERE product_id=? LIMIT 1', [Variable(item['product_id'])]);
+        final delta = qty * (oldDirection < 0 ? 1 : -1);
+        if (linkedWarehouse.isNotEmpty) {
+          final warehouseId = linkedWarehouse.first['id'];
+          await exec('INSERT INTO warehouse_product_stock(warehouse_id,product_id,quantity) VALUES(?,?,?) ON CONFLICT(warehouse_id,product_id) DO UPDATE SET quantity=quantity+excluded.quantity', [Variable(warehouseId), Variable(item['product_id']), Variable(delta)]);
+        } else {
+          await exec('INSERT INTO warehouse_product_stock(warehouse_id,product_id,quantity) VALUES((SELECT id FROM warehouses ORDER BY id LIMIT 1),?,?) ON CONFLICT(warehouse_id,product_id) DO UPDATE SET quantity=quantity+excluded.quantity',[Variable(item['product_id']),Variable(delta)]);
+        }
       }
       if (invoice['kind'] == 'توريد' && item['previous_cost_price'] != null && item['previous_sale_price'] != null) {
         final current = await rows('SELECT $oldCostColumn,$oldSaleColumn FROM products WHERE id=?', [Variable(item['product_id'])]);
         if ((current.first[oldCostColumn] as num).toDouble() == (item['cost_price'] as num).toDouble() && (current.first[oldSaleColumn] as num).toDouble() == (item['unit_price'] as num).toDouble()) {
           await exec('UPDATE products SET $oldCostColumn=?,$oldSaleColumn=?,cost_price=?,sale_price=?,currency=? WHERE id=?', [Variable(item['previous_cost_price']), Variable(item['previous_sale_price']), Variable(item['previous_cost_price']), Variable(item['previous_sale_price']), Variable(oldCurrency), Variable(item['product_id'])]);
+          final linkedWarehouse = await rows('SELECT id FROM warehouses WHERE product_id=? LIMIT 1', [Variable(item['product_id'])]);
+          if (linkedWarehouse.isNotEmpty) {
+            await exec('UPDATE warehouses SET $oldCostColumn=?,$oldSaleColumn=? WHERE id=?', [Variable(item['previous_cost_price']), Variable(item['previous_sale_price']), Variable(linkedWarehouse.first['id'])]);
+          }
         }
       }
     }
@@ -669,9 +733,19 @@ class AppDatabase extends _$AppDatabase {
       await exec('INSERT INTO invoice_items(invoice_id,product_id,quantity,unit_price,cost_price,line_total,previous_cost_price,previous_sale_price) VALUES(?,?,?,?,?,?,?,?)', [Variable(id), Variable(item['product']), Variable(qty), Variable(price), Variable(effectiveCost), Variable(qty * price), Variable(before[costColumn]), Variable(before[saleColumn])]);
       if (stockDirection != 0) {
         await exec('UPDATE products SET quantity=quantity ${stockDirection < 0 ? '-' : '+'} ? WHERE id=?', [Variable(qty), Variable(item['product'])]);
-        await exec('INSERT INTO warehouse_product_stock(warehouse_id,product_id,quantity) VALUES((SELECT id FROM warehouses ORDER BY id LIMIT 1),?,?) ON CONFLICT(warehouse_id,product_id) DO UPDATE SET quantity=quantity+excluded.quantity',[Variable(item['product']),Variable(qty*stockDirection)]);
+        final linkedWarehouse = await rows('SELECT id FROM warehouses WHERE product_id=? LIMIT 1', [Variable(item['product'])]);
+        if (linkedWarehouse.isNotEmpty) {
+          final warehouseId = linkedWarehouse.first['id'];
+          await exec('INSERT INTO warehouse_product_stock(warehouse_id,product_id,quantity) VALUES(?,?,?) ON CONFLICT(warehouse_id,product_id) DO UPDATE SET quantity=quantity+excluded.quantity', [Variable(warehouseId), Variable(item['product']), Variable(qty * stockDirection)]);
+        } else {
+          await exec('INSERT INTO warehouse_product_stock(warehouse_id,product_id,quantity) VALUES((SELECT id FROM warehouses ORDER BY id LIMIT 1),?,?) ON CONFLICT(warehouse_id,product_id) DO UPDATE SET quantity=quantity+excluded.quantity',[Variable(item['product']),Variable(qty*stockDirection)]);
+        }
       }
-      if (kind == 'توريد') await exec('UPDATE products SET $costColumn=?,$saleColumn=?,cost_price=?,sale_price=?,currency=? WHERE id=?', [Variable(effectiveCost), Variable(price), Variable(effectiveCost), Variable(price), Variable(currency), Variable(item['product'])]);
+      if (kind == 'توريد') {
+        await exec('UPDATE products SET $costColumn=?,$saleColumn=?,cost_price=?,sale_price=?,currency=? WHERE id=?', [Variable(effectiveCost), Variable(price), Variable(effectiveCost), Variable(price), Variable(currency), Variable(item['product'])]);
+        final linkedWarehouse = await rows('SELECT id FROM warehouses WHERE product_id=? LIMIT 1', [Variable(item['product'])]);
+        if (linkedWarehouse.isNotEmpty) await exec('UPDATE warehouses SET $costColumn=?,$saleColumn=? WHERE id=?', [Variable(effectiveCost), Variable(price), Variable(linkedWarehouse.first['id'])]);
+      }
     }
     final paid = payments.fold<double>(0, (sum, p) {
       final amount = (p['amount'] as num?)?.toDouble() ?? 0;

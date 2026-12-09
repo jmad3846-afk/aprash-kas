@@ -116,7 +116,19 @@ class _WarehousesScreenState extends ConsumerState<WarehousesScreen> {
     if (confirmed != true) return;
     final db = ref.read(databaseProvider);
     try {
+      final linkedProduct = (w['product_id'] as num?)?.toInt();
+      await db.exec('DELETE FROM warehouse_product_stock WHERE warehouse_id=?', [Variable(id)]);
+      await db.exec('DELETE FROM warehouse_product_prices WHERE warehouse_id=?', [Variable(id)]);
       await db.exec('DELETE FROM warehouses WHERE id=?', [Variable(id)]);
+      if (linkedProduct != null) {
+        final invoiceUsesProduct = await db.rows(
+          'SELECT id FROM invoice_items WHERE product_id=? LIMIT 1',
+          [Variable(linkedProduct)],
+        );
+        if (invoiceUsesProduct.isEmpty) {
+          await db.exec('DELETE FROM products WHERE id=?', [Variable(linkedProduct)]);
+        }
+      }
       _ctrls.remove(id);
       await _pushReferenceData();
       await _load();
@@ -131,6 +143,7 @@ class _WarehousesScreenState extends ConsumerState<WarehousesScreen> {
 
   Future<void> _save() async {
     final db = ref.read(databaseProvider);
+    final literUnitId = await db.ensureLiterUnitId();
     for (final w in _warehouses) {
       final id = (w['id'] as num).toInt();
       final c = _ctrls[id]!;
@@ -151,6 +164,25 @@ class _WarehousesScreenState extends ConsumerState<WarehousesScreen> {
           Variable(id),
         ],
       );
+      final productId = (w['product_id'] as num?)?.toInt();
+      if (productId != null) {
+        await db.exec(
+          'UPDATE products SET name=?,unit_id=?,quantity=COALESCE(?,quantity),cost_syp=?,sale_syp=?,cost_usd=?,sale_usd=?,cost_price=?,sale_price=?,currency=? WHERE id=?',
+          [
+            Variable(c['name']!.text.trim().isEmpty ? '${w['name']}' : c['name']!.text.trim()),
+            Variable(literUnitId),
+            Variable(isApproved ? null : qtyToSave),
+            Variable(double.tryParse(c['cost_syp']!.text) ?? 0),
+            Variable(double.tryParse(c['sale_syp']!.text) ?? 0),
+            Variable(double.tryParse(c['cost_usd']!.text) ?? 0),
+            Variable(double.tryParse(c['sale_usd']!.text) ?? 0),
+            Variable(double.tryParse(c['cost_syp']!.text) ?? 0),
+            Variable(double.tryParse(c['sale_syp']!.text) ?? 0),
+            const Variable('SYP'),
+            Variable(productId),
+          ],
+        );
+      }
     }
     await _pushReferenceData();
     await _load();
@@ -186,6 +218,10 @@ class _WarehousesScreenState extends ConsumerState<WarehousesScreen> {
         'UPDATE warehouses SET quantity=? WHERE id=?',
         [Variable(qty), Variable(id)],
       );
+      final productId = (w['product_id'] as num?)?.toInt();
+      if (productId != null) {
+        await db.exec('UPDATE products SET quantity=?,opening_qty=? WHERE id=?', [Variable(qty), Variable(qty), Variable(productId)]);
+      }
     }
     await db.approveOpeningStock();
     await db.exec('UPDATE warehouses SET approved=1 WHERE approved=0 OR approved IS NULL');
@@ -253,6 +289,7 @@ class _WarehousesScreenState extends ConsumerState<WarehousesScreen> {
               child: DataTable(
                 columns: const [
                   DataColumn(label: Text('اسم المستودع')),
+                  DataColumn(label: Text('الوحدة الثابتة')),
                   DataColumn(label: Text('كمية افتتاحية')),
                   DataColumn(label: Text('بيع SYP')),
                   DataColumn(label: Text('بيع USD')),
@@ -266,6 +303,7 @@ class _WarehousesScreenState extends ConsumerState<WarehousesScreen> {
                   final isApproved = ((w['approved'] as num?)?.toInt() ?? 0) == 1;
                   return DataRow(cells: [
                     DataCell(SizedBox(width: 140, child: TextField(controller: c['name']))),
+                    const DataCell(Text('لتر')),
                     DataCell(SizedBox(width: 90, child: TextField(controller: c['qty'], keyboardType: TextInputType.number, enabled: !isApproved))),
                     DataCell(SizedBox(width: 90, child: TextField(controller: c['sale_syp'], keyboardType: TextInputType.number))),
                     DataCell(SizedBox(width: 90, child: TextField(controller: c['sale_usd'], keyboardType: TextInputType.number))),
