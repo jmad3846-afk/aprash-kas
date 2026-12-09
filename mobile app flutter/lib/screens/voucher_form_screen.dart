@@ -24,6 +24,7 @@ class _VoucherFormScreenState extends State<VoucherFormScreen> {
   final _notesController = TextEditingController();
 
   Party? _party;
+  String _cashbox = 'GENERAL_SYP';
   DateTime _date = DateTime.now();
   bool _saving = false;
 
@@ -88,6 +89,8 @@ class _VoucherFormScreenState extends State<VoucherFormScreen> {
       type: widget.type,
       partyId: _party?.id,
       partyName: _party?.name,
+      cashbox: _cashbox,
+      currency: _cashbox.endsWith('_USD') ? 'USD' : 'SYP',
       amount: amount,
       notes: _notesController.text.trim().isEmpty ? null : _notesController.text.trim(),
       date: dateStr,
@@ -150,6 +153,14 @@ class _VoucherFormScreenState extends State<VoucherFormScreen> {
               ),
             ),
             const SizedBox(height: 12),
+
+            if (widget.type == 'expense') Card(child: Padding(padding: const EdgeInsets.all(14), child: DropdownButtonFormField<String>(
+              value: _cashbox,
+              decoration: const InputDecoration(labelText: 'الصندوق الذي دُفع منه المصروف'),
+              items: const [DropdownMenuItem(value:'GENERAL_SYP',child:Text('عام سوري')),DropdownMenuItem(value:'GENERAL_USD',child:Text('عام دولار')),DropdownMenuItem(value:'SHAM_SYP',child:Text('شام كاش سوري')),DropdownMenuItem(value:'SHAM_USD',child:Text('شام كاش دولار'))],
+              onChanged: (v) { if (v != null) setState(() => _cashbox = v); },
+            ))),
+            if (widget.type == 'expense') const SizedBox(height: 12),
 
             // المبلغ + التاريخ
             Row(

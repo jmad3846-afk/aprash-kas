@@ -42,6 +42,12 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
   final _formKey = GlobalKey<FormState>();
   final _notesController = TextEditingController();
   final List<_InvoiceLine> _lines = [];
+  final Map<String, TextEditingController> _paymentAmounts = {
+    'GENERAL_SYP': TextEditingController(), 'GENERAL_USD': TextEditingController(),
+    'SHAM_SYP': TextEditingController(), 'SHAM_USD': TextEditingController(),
+  };
+  final _exchangeRate = TextEditingController();
+  List<Map<String, dynamic>> _payments = [];
 
   Party? _party;
   Warehouse? _warehouse;
@@ -69,6 +75,8 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
   @override
   void dispose() {
     _notesController.dispose();
+    for (final c in _paymentAmounts.values) { c.dispose(); }
+    _exchangeRate.dispose();
     for (final l in _lines) {
       l.dispose();
     }
@@ -102,6 +110,38 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
 
   double get _grandTotal =>
       _lines.fold(0.0, (sum, l) => sum + l.quantity * l.unitPrice);
+  double get _paidAmount => !_isPurchase && _payments.isEmpty && _paymentType == 'cash'
+      ? _grandTotal
+      : _payments.fold<double>(0, (s, p) => s + ((p['invoice_amount'] as num?)?.toDouble() ?? 0));
+
+  Future<void> _recordPayment() async {
+    const codes = ['GENERAL_SYP', 'GENERAL_USD', 'SHAM_SYP', 'SHAM_USD'];
+    final hasEnteredAmount = _paymentAmounts.values.any((c) => c.text.trim().isNotEmpty);
+    if (!hasEnteredAmount && _paymentType == 'cash') {
+      final code = _currency == 'USD' ? 'GENERAL_USD' : 'GENERAL_SYP';
+      _paymentAmounts[code]!.text = _grandTotal.toStringAsFixed(2);
+    }
+    final result = await showDialog<List<Map<String, dynamic>>>(context: context, builder: (ctx) => StatefulBuilder(builder: (ctx, refresh) {
+      double value(String code) {
+        final amount = double.tryParse(_paymentAmounts[code]!.text) ?? 0;
+        if (code.endsWith(_currency)) return amount;
+        final rate = double.tryParse(_exchangeRate.text) ?? 0;
+        if (rate <= 0) return 0;
+        return _currency == 'USD' ? amount / rate : amount * rate;
+      }
+      final paid = codes.fold<double>(0, (s, c) => s + value(c));
+      final invalidAmount = _paymentAmounts.values.any((c) => (double.tryParse(c.text) ?? 0) < 0);
+      final needsRate = codes.any((c) => (double.tryParse(_paymentAmounts[c]!.text) ?? 0) > 0 && !c.endsWith(_currency));
+      return AlertDialog(title: const Text('تسجيل دفعة'), content: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [
+        for (final e in const {'GENERAL_SYP':'عام سوري', 'GENERAL_USD':'عام دولار', 'SHAM_SYP':'شام كاش سوري', 'SHAM_USD':'شام كاش دولار'}.entries)
+          TextField(controller: _paymentAmounts[e.key], keyboardType: const TextInputType.numberWithOptions(decimal: true), decoration: InputDecoration(labelText: '${e.value} (${e.key.endsWith('_USD')?'USD':'SYP'})'), onChanged: (_) => refresh(() {})),
+        if (needsRate) TextField(controller: _exchangeRate, keyboardType: const TextInputType.numberWithOptions(decimal: true), decoration: const InputDecoration(labelText: 'سعر صرف الدولار (SYP لكل USD)'), onChanged: (_) => refresh(() {})),
+        Text('المسدّد: ${paid.toStringAsFixed(2)} $_currency'), Text('المتبقي: ${(_grandTotal-paid).toStringAsFixed(2)} $_currency'),
+        if (paid > _grandTotal + .000001) const Text('مجموع الدفعات يتجاوز إجمالي الفاتورة', style: TextStyle(color: Colors.red)),
+      ])), actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('إلغاء')), FilledButton(onPressed: !invalidAmount && paid <= _grandTotal + .000001 && (!needsRate || (double.tryParse(_exchangeRate.text) ?? 0) > 0) ? () => Navigator.pop(ctx, codes.where((c) => (double.tryParse(_paymentAmounts[c]!.text) ?? 0) > 0).map((c) => <String,dynamic>{'cashbox_code':c,'amount':double.parse(_paymentAmounts[c]!.text),'currency':c.endsWith('_USD')?'USD':'SYP','exchange_rate':needsRate?double.tryParse(_exchangeRate.text):null,'invoice_amount':value(c)}).toList()) : null, child: const Text('حفظ الدفعة'))]);
+    }));
+    if (result != null) setState(() => _payments = result);
+  }
 
   Future<void> _pickParty() async {
     final controller = context.read<AppController>();
@@ -215,6 +255,9 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
     final controller = context.read<AppController>();
     final boxes = controller.cashboxes.where((c) => c.currency == _currency).toList();
     final cashbox = boxes.isNotEmpty ? boxes.first.code : null;
+    final invoicePayments = !_isPurchase && _payments.isEmpty && _paymentType == 'cash'
+        ? <Map<String, dynamic>>[{'cashbox_code': _currency == 'USD' ? 'GENERAL_USD' : 'GENERAL_SYP', 'amount': _grandTotal, 'currency': _currency, 'invoice_amount': _grandTotal}]
+        : _payments;
     final movement = Movement(
       uuid: const Uuid().v4(),
       kind: Movement.kindInvoice,
@@ -245,6 +288,7 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
       totalAmount: _grandTotal,
       currency: _currency,
       cashbox: cashbox,
+      payments: !_isPurchase ? invoicePayments : const [],
       warehouseId: _warehouse?.id,
       notes: _notesController.text.trim().isEmpty ? null : _notesController.text.trim(),
       date: dateStr,
@@ -440,6 +484,12 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
               ],
             ),
             const SizedBox(height: 12),
+
+            if (!_isPurchase) _SectionCard(title: 'الدفعات', child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              Text('المسدّد: ${_paidAmount.toStringAsFixed(2)} $_currency  •  المتبقي على العميل: ${(_grandTotal - _paidAmount).toStringAsFixed(2)} $_currency'),
+              OutlinedButton.icon(onPressed: _recordPayment, icon: const Icon(Icons.payments_outlined), label: Text('تسجيل دفعة • ${_payments.length} حركة')),
+            ])),
+            if (!_isPurchase) const SizedBox(height: 12),
 
             // بنود الفاتورة
             _SectionCard(

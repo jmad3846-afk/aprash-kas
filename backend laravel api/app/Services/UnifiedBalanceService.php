@@ -55,18 +55,27 @@ class UnifiedBalanceService
             $cash[$code][$column] += $amount;
         };
 
-        $invoices = DB::table('pending_invoices')->where('approval_status', 'approved')->get();
+        $invoices = DB::table('pending_invoices as i')->join('users as u', 'u.id', '=', 'i.account_id')
+            ->where('i.approval_status', 'approved')->select('i.*', 'u.role as account_role')->get();
         foreach ($invoices as $invoice) {
-            if ($applied->has('invoice:' . $invoice->id) || ($invoice->payment_type ?? 'cash') !== 'cash') continue;
+            // Mobile worker/station receipts stay in their account wallet until the shift settles.
+            if (in_array($invoice->account_role, ['worker', 'station'], true)) continue;
+            if ($applied->has('invoice:' . $invoice->id)) continue;
             $sign = match ($invoice->type) {
                 'sale', 'purchase_return' => 1.0,
                 'purchase', 'sale_return' => -1.0,
                 default => 0.0,
             };
-            $addCash($invoice->cashbox, $invoice->currency, $sign * (float) $invoice->total_amount);
+            $payments = DB::table('pending_invoice_payments')->where('pending_invoice_id', $invoice->id)->get();
+            if ($payments->isNotEmpty()) {
+                foreach ($payments as $payment) $addCash($payment->cashbox_code, $payment->currency, $sign * (float) $payment->amount);
+            } elseif (($invoice->payment_type ?? 'cash') === 'cash') {
+                $addCash($invoice->cashbox, $invoice->currency, $sign * (float) $invoice->total_amount);
+            }
         }
 
-        foreach (DB::table('pending_vouchers')->where('approval_status', 'approved')->get() as $voucher) {
+        foreach (DB::table('pending_vouchers as v')->join('users as u', 'u.id', '=', 'v.account_id')
+            ->where('v.approval_status', 'approved')->whereNotIn('u.role', ['worker', 'station'])->select('v.*')->get() as $voucher) {
             if ($applied->has('voucher:' . $voucher->id)) continue;
             $sign = match ($voucher->type) {
                 'income', 'receipt' => 1.0,
@@ -83,14 +92,13 @@ class UnifiedBalanceService
             $addCash($transfer->to_cashbox_code, $transfer->currency, $amount);
         }
 
-        // Standalone wallet opening/adjustment entries are not invoice or voucher
-        // submissions. Include shift-linked entries only after that shift is approved.
+        // Account wallet balances remain separate from Desktop cashboxes until final shift settlement.
         $walletEntries = DB::table('worker_wallet_entries as e')
             ->leftJoin('shifts as s', 's.id', '=', 'e.shift_id')
-            ->whereIn('e.kind', ['opening', 'adjustment', 'closing'])
             ->where(function ($query) {
-                $query->whereNull('e.shift_id')->orWhere('s.approval_status', 'approved');
+                $query->whereNull('e.shift_id')->orWhere('s.approval_status', '!=', 'approved');
             })
+            ->where('e.kind', '!=', 'shift_settlement')
             ->select('e.cashbox_code', 'e.currency', 'e.amount')
             ->get();
         foreach ($walletEntries as $entry) {

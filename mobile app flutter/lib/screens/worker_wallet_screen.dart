@@ -15,6 +15,10 @@ class WorkerWalletScreen extends StatefulWidget {
 class _WorkerWalletScreenState extends State<WorkerWalletScreen> {
   List<Map<String, dynamic>> _balances = [];
   bool _loading = false;
+  static const _wallets = <String, String>{
+    'GENERAL_SYP': 'عام سوري', 'GENERAL_USD': 'عام دولار',
+    'SHAM_SYP': 'شام كاش سوري', 'SHAM_USD': 'شام كاش دولار',
+  };
 
   @override
   void initState() {
@@ -115,11 +119,17 @@ class _WorkerWalletScreenState extends State<WorkerWalletScreen> {
               children: [
                 const Text('الأرصدة (من السيرفر)', style: TextStyle(fontWeight: FontWeight.bold)),
                 const SizedBox(height: 8),
-                for (final b in _balances)
-                  ListTile(
-                    title: Text('${b['cashbox_code']} • ${b['currency']}'),
-                    trailing: Text('${b['balance']}'),
-                  ),
+                for (final entry in _wallets.entries)
+                  Builder(builder: (_) {
+                    final row = _balances.where((b) => b['cashbox_code'] == entry.key).firstOrNull;
+                    final currency = entry.key.endsWith('_USD') ? 'USD' : 'SYP';
+                    return Card(child: ListTile(
+                      leading: const Icon(Icons.account_balance_wallet_outlined),
+                      title: Text(entry.value),
+                      subtitle: Text(currency),
+                      trailing: Text('${row?['balance'] ?? '0.00'} $currency', style: const TextStyle(fontWeight: FontWeight.bold)),
+                    ));
+                  }),
                 const Divider(),
                 Row(
                   children: [

@@ -52,6 +52,11 @@ class PendingInvoice extends Model
         return $this->hasMany(PendingInvoiceItem::class);
     }
 
+    public function payments(): HasMany
+    {
+        return $this->hasMany(PendingInvoicePayment::class);
+    }
+
     public function party(): BelongsTo
     {
         return $this->belongsTo(Party::class);

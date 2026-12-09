@@ -226,6 +226,12 @@ class SyncController extends Controller
             'invoices.*.shift_uuid' => ['nullable', 'string', 'max:64'],
             'invoices.*.invoice_date' => ['nullable', 'date'],
             'invoices.*.total_amount' => ['nullable', 'numeric', 'min:0'],
+            'invoices.*.payments' => ['nullable', 'array'],
+            'invoices.*.payments.*.cashbox_code' => ['required', 'string', Rule::in(['GENERAL_SYP','GENERAL_USD','SHAM_SYP','SHAM_USD'])],
+            'invoices.*.payments.*.currency' => ['required', Rule::in(['SYP','USD'])],
+            'invoices.*.payments.*.amount' => ['required', 'numeric', 'min:0'],
+            'invoices.*.payments.*.invoice_amount' => ['required', 'numeric', 'min:0'],
+            'invoices.*.payments.*.exchange_rate' => ['nullable', 'numeric', 'gt:0'],
             'invoices.*.notes' => ['nullable', 'string', 'max:2000'],
             'invoices.*.items' => ['nullable', 'array'],
             'invoices.*.items.*.item_id' => ['nullable', 'integer', 'exists:items,id'],
@@ -385,7 +391,8 @@ class SyncController extends Controller
                 }
 
                 $items = $invoiceData['items'] ?? [];
-                unset($invoiceData['items']);
+                $payments = $invoiceData['payments'] ?? [];
+                unset($invoiceData['items'], $invoiceData['payments']);
                 $activeShiftId($invoiceData);
 
                 $invoiceData['account_id'] = $accountId;
@@ -394,6 +401,30 @@ class SyncController extends Controller
                 $invoiceData['approval_status'] = PendingInvoice::STATUS_PENDING;
                 $invoiceData['total_amount'] = $invoiceData['total_amount']
                     ?? collect($items)->sum(fn ($i) => (float) ($i['total'] ?? 0));
+
+                foreach ($payments as &$payment) {
+                    $walletCurrency = str_ends_with($payment['cashbox_code'], '_USD') ? 'USD' : 'SYP';
+                    if ($walletCurrency !== $payment['currency']) {
+                        throw ValidationException::withMessages(['invoices' => 'عملة الصندوق لا تطابق عملته المحددة.']);
+                    }
+                    if ($walletCurrency === $invoiceData['currency']) {
+                        $payment['invoice_amount'] = (float) $payment['amount'];
+                    } else {
+                        $rate = (float) ($payment['exchange_rate'] ?? 0);
+                        if ($rate <= 0) throw ValidationException::withMessages(['invoices' => 'سعر الصرف مطلوب عند الدفع بعملة مختلفة.']);
+                        $payment['invoice_amount'] = $invoiceData['currency'] === 'USD'
+                            ? (float) $payment['amount'] / $rate
+                            : (float) $payment['amount'] * $rate;
+                    }
+                }
+                unset($payment);
+
+                $paid = collect($payments)->sum(fn ($p) => (float) ($p['invoice_amount'] ?? 0));
+                if ($paid > (float) $invoiceData['total_amount'] + 0.000001) {
+                    throw ValidationException::withMessages(['invoices' => 'مجموع دفعات الفاتورة يتجاوز إجماليها.']);
+                }
+                $invoiceData['payment_type'] = $paid + 0.000001 >= (float) $invoiceData['total_amount']
+                    ? PendingInvoice::PAYMENT_CASH : PendingInvoice::PAYMENT_CREDIT;
 
                 $invoice = PendingInvoice::create($invoiceData);
 
@@ -411,6 +442,18 @@ class SyncController extends Controller
                     ]);
                 }
 
+                foreach ($payments as $index => $payment) {
+                    $invoice->payments()->create($payment);
+                    if (($user->isWorker() || $user->isStation()) && $invoice->type === PendingInvoice::TYPE_SALE) {
+                        WorkerWalletEntry::firstOrCreate(['uuid' => $invoice->uuid . ':pay:' . $index], [
+                            'account_id' => $accountId, 'shift_id' => $invoice->shift_id,
+                            'cashbox_code' => $payment['cashbox_code'], 'currency' => $payment['currency'],
+                            'amount' => $payment['amount'], 'kind' => 'sale', 'reference' => $invoice->uuid,
+                            'memo' => 'تحصيل فاتورة بيع', 'occurred_at' => $invoice->invoice_date ?? now(),
+                        ]);
+                    }
+                }
+
                 $counts['invoices_created']++;
             }
 
@@ -425,7 +468,16 @@ class SyncController extends Controller
                 $voucherData['currency'] = $voucherData['currency'] ?? 'SYP';
                 $voucherData['approval_status'] = PendingVoucher::STATUS_PENDING;
 
-                PendingVoucher::create($voucherData);
+                $voucher = PendingVoucher::create($voucherData);
+                if (($user->isWorker() || $user->isStation()) && $voucher->type === 'expense' && $voucher->cashbox) {
+                    WorkerWalletEntry::firstOrCreate(['uuid' => $voucher->uuid . ':expense'], [
+                        'account_id' => $accountId, 'shift_id' => $voucher->shift_id,
+                        'cashbox_code' => $voucher->cashbox, 'currency' => $voucher->currency,
+                        'amount' => -abs((float) $voucher->amount), 'kind' => 'expense',
+                        'reference' => $voucher->uuid, 'memo' => $voucher->notes,
+                        'occurred_at' => $voucher->voucher_date ?? now(),
+                    ]);
+                }
                 $counts['vouchers_created']++;
             }
 

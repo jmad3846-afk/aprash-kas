@@ -155,7 +155,6 @@ class SyncService {
       await _confirmWithServer(serverType, serverId);
       return 'الفاتورة مُدخلة مسبقاً — تم تأكيد السيرفر.';
     }
-
     final kind = _mapInvoiceKind('${invoice['type']}');
     final currencyCode = '${invoice['currency'] ?? await currency()}';
     final wallet = _walletFor(currencyCode, '${invoice['cashbox'] ?? await cashbox()}');
@@ -164,8 +163,21 @@ class SyncService {
     final total = (invoice['total_amount'] as num?)?.toDouble() ??
         items.fold<double>(0, (s, i) => s + ((i['quantity'] as num) * (i['price'] as num)).toDouble());
     final paymentType = '${invoice['payment_type'] ?? 'cash'}';
+    final accountRole = '${(invoice['account'] as Map?)?['role'] ?? ''}';
+    final deferWalletCash = accountRole == 'worker' || accountRole == 'station';
 
-    final payments = paymentType == 'cash'
+    final serverPayments = (invoice['payments'] as List? ?? []).cast<Map>();
+    final payments = serverPayments.isNotEmpty
+        ? serverPayments.map((p) {
+            final code = '${p['cashbox_code']}';
+            return <String, Object?>{
+              'wallet': code,
+              'amount': (p['amount'] as num).toDouble(),
+              'invoice_amount': (p['invoice_amount'] as num).toDouble(),
+              'exchange_rate': (p['exchange_rate'] as num?)?.toDouble(),
+            };
+          }).toList()
+        : paymentType == 'cash'
         ? [
             {
               'wallet': wallet,
@@ -185,6 +197,7 @@ class SyncService {
         person: personId,
         currency: currencyCode,
         payments: payments,
+        postPaymentsToCashbox: !deferWalletCash,
         items: items,
         discount: 0,
       );
@@ -299,6 +312,9 @@ class SyncService {
       await _confirmWithServer(serverType, serverId);
       return 'الوردية مُدخلة مسبقاً — تم تأكيد السيرفر.';
     }
+    final approvalResponse = await api.approve(type: serverType, id: serverId, status: 'approved');
+    final walletSettlement = (approvalResponse['wallet_settlement'] as List? ?? [])
+        .whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
     final startedAt = '${shift['started_at'] ?? ''}';
     final closedAt = '${shift['closed_at'] ?? ''}';
     final worker = '${shift['worker_name'] ?? ''}';
@@ -357,6 +373,14 @@ class SyncService {
             Variable(diff),
             Variable('${m['notes'] ?? ''}'),
           ],
+        );
+      }
+      for (final row in walletSettlement) {
+        final amount = (row['amount'] as num?)?.toDouble() ?? 0;
+        if (amount.abs() <= 0.000001) continue;
+        await db.exec(
+          'INSERT INTO cash_movements(kind,amount,currency,cashbox,memo) VALUES(?,?,?,?,?)',
+          [const Variable('تسوية محفظة وردية'), Variable(amount), Variable('${row['currency']}'), Variable('${row['cashbox_code']}'), Variable('تحويل من محفظة ${shift['worker_name'] ?? ''} عند اعتماد الوردية ${shift['uuid'] ?? ''}')],
         );
       }
       await db.recordSyncApproval(

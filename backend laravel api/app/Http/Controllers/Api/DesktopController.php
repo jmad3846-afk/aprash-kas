@@ -23,7 +23,7 @@ class DesktopController extends Controller
      */
     public function pending()
     {
-        $invoices = PendingInvoice::with(['items.item', 'party', 'account'])
+        $invoices = PendingInvoice::with(['items.item', 'payments', 'party', 'account'])
             ->where('approval_status', PendingInvoice::STATUS_PENDING)
             ->orderBy('created_at')
             ->get();
@@ -150,25 +150,50 @@ class DesktopController extends Controller
         }
 
         if ($data['type'] === 'shift') {
-            $shift = Shift::findOrFail($data['id']);
-            if ($shift->status !== Shift::STATUS_CLOSED || $shift->start_approval_status !== Shift::APPROVAL_APPROVED) {
-                return response()->json(['message' => 'لا يمكن اعتماد الوردية نهائياً قبل إغلاقها والموافقة على بدئها.'], 422);
-            }
-            if ($shift->approval_status !== Shift::APPROVAL_PENDING) {
-                return response()->json(['message' => 'تمت مراجعة الوردية نهائياً مسبقاً.'], 422);
-            }
-            $shift->update([
-                'approval_status' => $data['status'],
-                'approved_by' => $approverId,
-                'approved_at' => now(),
-                'settlement_status' => $data['status'] === 'approved'
-                    ? 'settled'
-                    : $shift->settlement_status,
-            ]);
+            $walletSettlement = [];
+            $shift = DB::transaction(function () use ($data, $approverId, &$walletSettlement) {
+                $shift = Shift::whereKey($data['id'])->lockForUpdate()->firstOrFail();
+                if ($shift->status !== Shift::STATUS_CLOSED || $shift->start_approval_status !== Shift::APPROVAL_APPROVED) {
+                    abort(422, 'لا يمكن اعتماد الوردية نهائياً قبل إغلاقها والموافقة على بدئها.');
+                }
+                if ($shift->approval_status !== Shift::APPROVAL_PENDING && $data['status'] !== 'approved') {
+                    abort(422, 'تمت مراجعة الوردية نهائياً مسبقاً.');
+                }
+                if ($shift->approval_status === Shift::APPROVAL_PENDING) {
+                    if ($data['status'] === 'approved') {
+                        $codes = ['GENERAL_SYP' => 'SYP', 'GENERAL_USD' => 'USD', 'SHAM_SYP' => 'SYP', 'SHAM_USD' => 'USD'];
+                        foreach ($codes as $code => $currency) {
+                            $settlementUuid = $shift->uuid . ':settle:' . $code;
+                            $settled = WorkerWalletEntry::where('uuid', $settlementUuid)->first();
+                            if (! $settled) {
+                                $balance = (float) WorkerWalletEntry::where('account_id', $shift->account_id)
+                                    ->where('shift_id', $shift->id)->where('cashbox_code', $code)->where('currency', $currency)->sum('amount');
+                                $settled = WorkerWalletEntry::create([
+                                    'uuid' => $settlementUuid, 'account_id' => $shift->account_id, 'shift_id' => $shift->id,
+                                    'cashbox_code' => $code, 'currency' => $currency, 'amount' => -$balance,
+                                    'kind' => 'shift_settlement', 'reference' => $shift->uuid,
+                                    'memo' => 'تحويل رصيد المحفظة إلى صندوق الديسكتوب', 'occurred_at' => now(),
+                                ]);
+                            }
+                            $walletSettlement[] = ['cashbox_code' => $code, 'currency' => $currency, 'amount' => -(float) $settled->amount];
+                        }
+                    }
+                    $shift->update([
+                        'approval_status' => $data['status'], 'approved_by' => $approverId, 'approved_at' => now(),
+                        'settlement_status' => $data['status'] === 'approved' ? 'settled' : $shift->settlement_status,
+                    ]);
+                } elseif ($data['status'] === 'approved') {
+                    foreach (WorkerWalletEntry::where('account_id', $shift->account_id)->where('shift_id', $shift->id)->where('kind', 'shift_settlement')->get() as $row) {
+                        $walletSettlement[] = ['cashbox_code' => $row->cashbox_code, 'currency' => $row->currency, 'amount' => -(float) $row->amount];
+                    }
+                }
+                return $shift->fresh(['readings', 'account', 'approver']);
+            });
 
             return response()->json([
                 'message' => 'تم تحديث حالة الوردية بنجاح.',
-                'shift' => $shift->fresh(['readings', 'account', 'approver']),
+                'shift' => $shift,
+                'wallet_settlement' => $walletSettlement,
             ]);
         }
 

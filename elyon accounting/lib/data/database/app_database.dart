@@ -479,6 +479,7 @@ class AppDatabase extends _$AppDatabase {
     required int person,
     required String currency,
     required List<Map<String, Object?>> payments,
+    bool postPaymentsToCashbox = true,
     required List<Map<String, Object?>> items,
     double discount = 0,
   }) async =>
@@ -603,7 +604,7 @@ class AppDatabase extends _$AppDatabase {
           final wallet = '${p['wallet']}';
           final paidCurrency = wallet.endsWith('_USD') ? 'USD' : 'SYP';
           await exec('INSERT INTO invoice_payments(invoice_id,wallet,amount,invoice_amount,exchange_rate) VALUES(?,?,?,?,?)', [Variable(id), Variable(wallet), Variable(p['amount']), Variable(p['invoice_amount']), Variable(p['exchange_rate'])]);
-          await exec(
+          if (postPaymentsToCashbox) await exec(
             'INSERT INTO cash_movements(kind,amount,currency,cashbox,memo,invoice_id) VALUES(?,?,?,?,?,?)',
             [
               Variable('دفعة فاتورة'),

@@ -70,6 +70,7 @@ class Movement {
   final double totalAmount; // للفواتير
   final String currency; // SYP | USD
   final String? cashbox;
+  final List<Map<String, dynamic>> payments;
   final int? warehouseId;
   final String? shiftUuid;
   final String? notes;
@@ -89,6 +90,7 @@ class Movement {
     this.totalAmount = 0,
     this.currency = 'SYP',
     this.cashbox,
+    this.payments = const [],
     this.warehouseId,
     this.shiftUuid,
     this.notes,
@@ -121,6 +123,7 @@ class Movement {
     String? syncStatus,
     String? currency,
     String? cashbox,
+    List<Map<String, dynamic>>? payments,
     int? warehouseId,
     String? shiftUuid,
   }) {
@@ -136,6 +139,7 @@ class Movement {
       totalAmount: totalAmount,
       currency: currency ?? this.currency,
       cashbox: cashbox ?? this.cashbox,
+      payments: payments ?? this.payments,
       warehouseId: warehouseId ?? this.warehouseId,
       shiftUuid: shiftUuid ?? this.shiftUuid,
       notes: notes,
@@ -163,6 +167,7 @@ class Movement {
       totalAmount: (json['total_amount'] as num?)?.toDouble() ?? 0,
       currency: json['currency'] as String? ?? 'SYP',
       cashbox: json['cashbox'] as String?,
+      payments: (json['payments'] as List? ?? []).map((e) => Map<String, dynamic>.from(e as Map)).toList(),
       warehouseId: (json['warehouse_id'] as num?)?.toInt(),
       shiftUuid: json['shift_uuid'] as String?,
       notes: json['notes'] as String?,
@@ -184,6 +189,7 @@ class Movement {
         'total_amount': totalAmount,
         'currency': currency,
         'cashbox': cashbox,
+        'payments': payments,
         'warehouse_id': warehouseId,
         'shift_uuid': shiftUuid,
         'notes': notes,
@@ -199,6 +205,7 @@ class Movement {
         'party_id': partyId,
         'currency': currency,
         'cashbox': cashbox,
+        'payments': payments,
         'warehouse_external_id': warehouseId,
         'shift_uuid': shiftUuid,
         'invoice_date': date,
