@@ -24,6 +24,7 @@ class AppController extends ChangeNotifier {
   bool initialized = false;
   bool loading = false;
   bool syncing = false;
+  Future<SyncResult?>? _syncInFlight;
   String? error;
 
   /// true إذا تم تعطيل الحساب من الديسكتوب — يمنع رفع حركات جديدة
@@ -127,7 +128,17 @@ class AppController extends ChangeNotifier {
 
   // ---------- Sync ----------
 
-  Future<SyncResult?> syncNow({bool silent = false}) async {
+  Future<SyncResult?> syncNow({bool silent = false}) {
+    final activeSync = _syncInFlight;
+    if (activeSync != null) return activeSync;
+    final sync = _runSync(silent: silent);
+    _syncInFlight = sync;
+    return sync.whenComplete(() {
+      if (identical(_syncInFlight, sync)) _syncInFlight = null;
+    });
+  }
+
+  Future<SyncResult?> _runSync({required bool silent}) async {
     if (user == null) return null;
     syncing = true;
     if (!silent) {

@@ -14,6 +14,7 @@ use App\Models\Warehouse;
 use App\Models\WarehouseItemPrice;
 use App\Models\WorkerWalletEntry;
 use Illuminate\Http\Request;
+use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
 use Ramsey\Uuid\Uuid;
@@ -546,7 +547,13 @@ class SyncController extends Controller
                     ? Shift::APPROVAL_PENDING
                     : Shift::APPROVAL_APPROVED;
 
-                $shift = Shift::where('uuid', $shiftData['uuid'])->where('account_id', $accountId)->first();
+                // Lock by globally unique UUID so simultaneous Mobile sync requests share one lifecycle.
+                $shift = Shift::where('uuid', $shiftData['uuid'])->lockForUpdate()->first();
+                if ($shift && (int) $shift->account_id !== (int) $accountId) {
+                    throw ValidationException::withMessages([
+                        'shifts' => 'معرّف الوردية مسجل مسبقاً لحساب آخر. سجّل الخروج من الحساب السابق أو أعد إنشاء طلب الوردية لهذا الحساب.',
+                    ]);
+                }
                 if ($shift) {
                     // Same UUID is the same lifecycle: start request then close submission.
                     if ($shift->status === Shift::STATUS_CLOSED || $incomingStatus === Shift::STATUS_OPEN) {
@@ -561,7 +568,22 @@ class SyncController extends Controller
                     $shift->update($shiftData);
                     $shift->readings()->delete();
                 } else {
-                    $shift = Shift::create($shiftData);
+                    try {
+                        $shift = Shift::create($shiftData);
+                    } catch (QueryException $exception) {
+                        // A concurrent request may win the insert after the UUID lookup.
+                        $shift = Shift::where('uuid', $shiftData['uuid'])->lockForUpdate()->first();
+                        if (! $shift || (int) $shift->account_id !== (int) $accountId) {
+                            if ($shift) {
+                                throw ValidationException::withMessages([
+                                    'shifts' => 'معرّف الوردية مسجل مسبقاً لحساب آخر. سجّل الخروج من الحساب السابق أو أعد إنشاء طلب الوردية لهذا الحساب.',
+                                ]);
+                            }
+                            throw $exception;
+                        }
+                        $counts['shifts_skipped_duplicates']++;
+                        continue;
+                    }
                 }
                 foreach ($prepared as $row) {
                     $shift->readings()->create($row);
