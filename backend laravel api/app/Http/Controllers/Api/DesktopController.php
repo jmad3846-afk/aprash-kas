@@ -48,6 +48,42 @@ class DesktopController extends Controller
             ->orderBy('created_at')
             ->get();
 
+        foreach ($shifts as $shift) {
+            $walletBalances = WorkerWalletEntry::where('account_id', $shift->account_id)
+                ->where('shift_id', $shift->id)
+                ->where('kind', '!=', 'shift_settlement')
+                ->select('cashbox_code', 'currency', DB::raw('SUM(amount) as balance'))
+                ->groupBy('cashbox_code', 'currency')->get();
+            $walletSummary = ['GENERAL_SYP' => 0.0, 'GENERAL_USD' => 0.0, 'SHAM_SYP' => 0.0, 'SHAM_USD' => 0.0];
+            foreach ($walletBalances as $balance) {
+                if (array_key_exists($balance->cashbox_code, $walletSummary)) {
+                    $walletSummary[$balance->cashbox_code] = (float) $balance->balance;
+                }
+            }
+
+            $sales = PendingInvoice::with('payments')
+                ->where('account_id', $shift->account_id)->where('shift_id', $shift->id)
+                ->where('type', PendingInvoice::TYPE_SALE)->get();
+            $salesTotals = ['SYP' => 0.0, 'USD' => 0.0];
+            $salesByCashbox = ['GENERAL_SYP' => 0.0, 'GENERAL_USD' => 0.0, 'SHAM_SYP' => 0.0, 'SHAM_USD' => 0.0];
+            foreach ($sales as $sale) {
+                $salesTotals[$sale->currency] = ($salesTotals[$sale->currency] ?? 0) + (float) $sale->total_amount;
+                if ($sale->payments->isNotEmpty()) {
+                    foreach ($sale->payments as $payment) {
+                        if (array_key_exists($payment->cashbox_code, $salesByCashbox)) {
+                            $salesByCashbox[$payment->cashbox_code] += (float) $payment->amount;
+                        }
+                    }
+                } elseif ($sale->payment_type === PendingInvoice::PAYMENT_CASH && array_key_exists($sale->cashbox, $salesByCashbox)) {
+                    $salesByCashbox[$sale->cashbox] += (float) $sale->total_amount;
+                }
+            }
+            $shift->setAttribute('invoice_count', $sales->count());
+            $shift->setAttribute('sales_totals', $salesTotals);
+            $shift->setAttribute('sales_by_cashbox', $salesByCashbox);
+            $shift->setAttribute('wallet_balances', $walletSummary);
+        }
+
         $transfers = CashboxTransfer::with(['account'])
             ->where('status', CashboxTransfer::STATUS_PENDING)
             ->orderBy('created_at')

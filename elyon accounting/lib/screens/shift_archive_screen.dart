@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -53,6 +55,18 @@ class _ShiftArchiveScreenState extends ConsumerState<ShiftArchiveScreen> {
                   [Variable(sid)]),
           builder: (context, snap) {
             final readings = snap.data ?? [];
+            Map<String, dynamic> summary = {};
+            try {
+              final decoded = jsonDecode('${s['summary_json'] ?? '{}'}');
+              if (decoded is Map) summary = Map<String, dynamic>.from(decoded);
+            } catch (_) {}
+            final start = DateTime.tryParse('${s['started_at'] ?? ''}');
+            final end = DateTime.tryParse('${s['closed_at'] ?? ''}');
+            final hours = start == null || end == null ? null : end.difference(start).inMinutes / 60;
+            final totals = Map<String, dynamic>.from(summary['sales_totals'] as Map? ?? const {});
+            final byCashbox = Map<String, dynamic>.from(summary['sales_by_cashbox'] as Map? ?? const {});
+            final wallet = Map<String, dynamic>.from(summary['wallet_balances'] as Map? ?? const {});
+            const names = {'GENERAL_SYP':'عام سوري', 'GENERAL_USD':'عام دولار', 'SHAM_SYP':'شام كاش سوري', 'SHAM_USD':'شام كاش دولار'};
             return Card(
               margin: const EdgeInsets.all(8),
               child: ExpansionTile(
@@ -63,6 +77,10 @@ class _ShiftArchiveScreenState extends ConsumerState<ShiftArchiveScreen> {
                     'الكمية: ${s['meter_quantity']} | الفرق: ${s['variance']} | '
                     'الحالة: ${s['settlement_status']}'),
                 children: [
+                  ListTile(dense: true, title: const Text('ملخص الوردية'), subtitle: Text('عدد ساعات الوردية: ${hours?.toStringAsFixed(2) ?? '—'} • عدد الفواتير المباعة: ${summary['invoice_count'] ?? 0}\nإجمالي الفواتير: ${totals['SYP'] ?? 0} ل.س • ${totals['USD'] ?? 0} دولار')),
+                  for (final entry in names.entries)
+                    ListTile(dense: true, title: Text(entry.value), subtitle: Text('رصيد المحفظة: ${wallet[entry.key] ?? 0} ${entry.key.endsWith('_USD') ? 'USD' : 'SYP'} • مبيعات الصندوق: ${byCashbox[entry.key] ?? 0} ${entry.key.endsWith('_USD') ? 'USD' : 'SYP'}')),
+                  ListTile(dense: true, leading: Icon(s['settlement_status'] == 'settled' ? Icons.check_circle : Icons.pending), title: Text(s['settlement_status'] == 'settled' ? 'تم النقل إلى صناديق الديسكتوب' : 'لم يكتمل نقل رصيد الوردية')),
                   for (final r in readings)
                     ListTile(
                       dense: true,

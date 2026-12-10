@@ -19,6 +19,7 @@ class LocalDb {
   static const String warehousesBox = 'warehouses';
   static const String cashboxesBox = 'cashboxes';
   static const String shiftsBox = 'shifts';
+  static const String walletTransfersBox = 'wallet_transfers';
 
   static Future<void> init() async {
     await Hive.initFlutter();
@@ -29,6 +30,7 @@ class LocalDb {
     await Hive.openBox(warehousesBox);
     await Hive.openBox(cashboxesBox);
     await Hive.openBox(shiftsBox);
+    await Hive.openBox(walletTransfersBox);
   }
 
   static Box get _settings => Hive.box(settingsBox);
@@ -186,6 +188,19 @@ class LocalDb {
     } else {
       await _settings.put('current_shift_uuid', uuid);
     }
+  }
+
+  static Future<void> savePendingWalletTransfer(Map<String, dynamic> transfer) async {
+    await Hive.box(walletTransfersBox).put(transfer['uuid'], transfer);
+  }
+
+  static List<Map<String, dynamic>> getPendingWalletTransfers() =>
+      Hive.box(walletTransfersBox).values
+          .map((row) => Map<String, dynamic>.from(row as Map))
+          .toList();
+
+  static Future<void> removePendingWalletTransfer(String uuid) async {
+    await Hive.box(walletTransfersBox).delete(uuid);
   }
 
   // ---------- Session ----------

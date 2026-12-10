@@ -147,7 +147,7 @@ class AppController extends ChangeNotifier {
     notifyListeners();
 
     try {
-      final result = await _syncService.syncNow();
+      final result = await _syncService.syncNow(accountId: user?.id);
       lastSyncAt = LocalDb.lastSyncAt;
       pendingCount = LocalDb.pendingCount;
       accountBlocked = false;
@@ -218,7 +218,8 @@ class AppController extends ChangeNotifier {
 
   /// أرصدة الصناديق الأربعة مع عرض الحركات المحلية غير المرفوعة مرة واحدة.
   Future<List<Map<String, dynamic>>> walletBalances() async {
-    final response = await _api.walletSummary();
+    Map<String, dynamic> response = {};
+    try { response = await _api.walletSummary(); } catch (_) { /* Keep locally queued wallet activity visible offline. */ }
     final totals = <String, double>{
       'GENERAL_SYP': 0, 'GENERAL_USD': 0, 'SHAM_SYP': 0, 'SHAM_USD': 0,
     };
@@ -246,6 +247,17 @@ class AppController extends ChangeNotifier {
           if (totals.containsKey(code)) totals[code] = totals[code]! - movement.amount;
         }
       }
+      for (final transfer in LocalDb.getPendingWalletTransfers().where((t) => t['account_id'] == user?.id)) {
+        for (final raw in (transfer['entries'] as List? ?? const [])) {
+          if (raw is! Map) continue;
+          final entry = Map<String, dynamic>.from(raw);
+          final code = '${entry['cashbox_code'] ?? ''}';
+          if (totals.containsKey(code)) {
+            final amount = entry['amount'];
+            totals[code] = totals[code]! + (amount is num ? amount.toDouble() : double.tryParse('$amount') ?? 0);
+          }
+        }
+      }
     }
     return totals.entries.map((e) => {
       'cashbox_code': e.key,
@@ -261,13 +273,15 @@ class AppController extends ChangeNotifier {
   List<Cashbox> get cashboxes => LocalDb.getCashboxes();
   Shift? get currentShift => LocalDb.getCurrentShift();
 
-  Future<void> startShift({
+  Future<String?> startShift({
     required String workerName,
     required String stationName,
     required List<ShiftMeterReading> readings,
   }) async {
     final existing = currentShift;
-    if (existing != null && existing.startApprovalStatus != 'rejected') return;
+    if (existing != null && existing.status == 'open' && existing.startApprovalStatus != 'rejected') {
+      return 'لديك وردية مفتوحة أو بانتظار الموافقة. أكملها وأغلقها قبل تقديم طلب وردية جديد.';
+    }
     if (existing?.startApprovalStatus == 'rejected') {
       await LocalDb.setCurrentShiftUuid(null);
     }
@@ -285,18 +299,20 @@ class AppController extends ChangeNotifier {
     await LocalDb.setCurrentShiftUuid(shift.uuid);
     notifyListeners();
     await syncNow(silent: true);
+    return null;
   }
 
   Future<void> closeShift({
-    required double endMeter,
-    required double salesSyp,
-    required double salesUsd,
     required List<ShiftMeterReading> closingReadings,
   }) async {
     final current = LocalDb.getCurrentShift();
     if (current == null || current.status != 'open' || current.startApprovalStatus != 'approved') return;
     final meterQty = closingReadings.fold<double>(0, (s, r) => s + r.quantity);
     final variance = closingReadings.fold<double>(0, (s, r) => s + r.variance);
+    final sales = LocalDb.getMovements().where((m) => m.isInvoice && m.type == 'sale' && m.shiftUuid == current.uuid);
+    final salesSyp = sales.where((m) => m.currency == 'SYP').fold<double>(0, (sum, m) => sum + m.totalAmount);
+    final salesUsd = sales.where((m) => m.currency == 'USD').fold<double>(0, (sum, m) => sum + m.totalAmount);
+    final endMeter = closingReadings.fold<double>(0, (sum, r) => sum + r.endReading);
     // rebuild with readings + sales
     final updated = Shift(
       uuid: current.uuid,

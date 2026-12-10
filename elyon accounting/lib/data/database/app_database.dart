@@ -7,7 +7,7 @@ part 'app_database.g.dart';
 class AppDatabase extends _$AppDatabase {
   AppDatabase() : super(driftDatabase(name: 'elyon_accounting'));
   @override
-  int get schemaVersion => 20;
+  int get schemaVersion => 21;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -31,7 +31,7 @@ class AppDatabase extends _$AppDatabase {
           await customStatement('CREATE TABLE IF NOT EXISTS sync_approved_movements(id INTEGER PRIMARY KEY AUTOINCREMENT,server_type TEXT NOT NULL,server_id INTEGER NOT NULL,local_kind TEXT,local_id INTEGER,confirmed INTEGER NOT NULL DEFAULT 0,notes TEXT,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,UNIQUE(server_type,server_id))');
           await customStatement('CREATE TABLE IF NOT EXISTS warehouse_product_prices(warehouse_id INTEGER NOT NULL REFERENCES warehouses(id),product_id INTEGER NOT NULL REFERENCES products(id),sale_syp REAL NOT NULL DEFAULT 0,sale_usd REAL NOT NULL DEFAULT 0,cost_syp REAL NOT NULL DEFAULT 0,cost_usd REAL NOT NULL DEFAULT 0,PRIMARY KEY(warehouse_id,product_id))');
           await customStatement('CREATE TABLE IF NOT EXISTS cashboxes(id INTEGER PRIMARY KEY AUTOINCREMENT,code TEXT NOT NULL UNIQUE,name TEXT NOT NULL,currency TEXT NOT NULL,owner_type TEXT NOT NULL DEFAULT \'system\',is_system INTEGER NOT NULL DEFAULT 0)');
-          await customStatement('CREATE TABLE IF NOT EXISTS shift_archives(id INTEGER PRIMARY KEY AUTOINCREMENT,server_id INTEGER,uuid TEXT,worker_name TEXT,station_name TEXT,started_at TEXT,closed_at TEXT,start_meter REAL NOT NULL DEFAULT 0,end_meter REAL NOT NULL DEFAULT 0,meter_quantity REAL NOT NULL DEFAULT 0,variance REAL NOT NULL DEFAULT 0,variance_percent REAL NOT NULL DEFAULT 0,sales_syp REAL NOT NULL DEFAULT 0,sales_usd REAL NOT NULL DEFAULT 0,settlement_status TEXT NOT NULL DEFAULT \'pending\',approval_status TEXT NOT NULL DEFAULT \'pending\',notes TEXT,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)');
+          await customStatement('CREATE TABLE IF NOT EXISTS shift_archives(id INTEGER PRIMARY KEY AUTOINCREMENT,server_id INTEGER,uuid TEXT,worker_name TEXT,station_name TEXT,started_at TEXT,closed_at TEXT,start_meter REAL NOT NULL DEFAULT 0,end_meter REAL NOT NULL DEFAULT 0,meter_quantity REAL NOT NULL DEFAULT 0,variance REAL NOT NULL DEFAULT 0,variance_percent REAL NOT NULL DEFAULT 0,sales_syp REAL NOT NULL DEFAULT 0,sales_usd REAL NOT NULL DEFAULT 0,settlement_status TEXT NOT NULL DEFAULT \'pending\',approval_status TEXT NOT NULL DEFAULT \'pending\',notes TEXT,summary_json TEXT,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)');
           await customStatement('CREATE TABLE IF NOT EXISTS shift_archive_readings(id INTEGER PRIMARY KEY AUTOINCREMENT,shift_archive_id INTEGER NOT NULL REFERENCES shift_archives(id) ON DELETE CASCADE,pump_name TEXT NOT NULL,start_reading REAL NOT NULL DEFAULT 0,end_reading REAL NOT NULL DEFAULT 0,quantity REAL NOT NULL DEFAULT 0,expected_quantity REAL NOT NULL DEFAULT 0,variance REAL NOT NULL DEFAULT 0,notes TEXT)');
           await customStatement('CREATE TABLE IF NOT EXISTS worker_wallet_ledger(id INTEGER PRIMARY KEY AUTOINCREMENT,uuid TEXT,worker_name TEXT,cashbox_code TEXT NOT NULL,currency TEXT NOT NULL,amount REAL NOT NULL,kind TEXT NOT NULL,memo TEXT,occurred_at TEXT,approval_status TEXT NOT NULL DEFAULT \'pending\',created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)');
           for (final code in ['GENERAL_SYP','GENERAL_USD','SHAM_SYP','SHAM_USD']) {
@@ -169,7 +169,7 @@ class AppDatabase extends _$AppDatabase {
           if (from < 16) {
             await customStatement('CREATE TABLE IF NOT EXISTS warehouse_product_prices(warehouse_id INTEGER NOT NULL REFERENCES warehouses(id),product_id INTEGER NOT NULL REFERENCES products(id),sale_syp REAL NOT NULL DEFAULT 0,sale_usd REAL NOT NULL DEFAULT 0,cost_syp REAL NOT NULL DEFAULT 0,cost_usd REAL NOT NULL DEFAULT 0,PRIMARY KEY(warehouse_id,product_id))');
             await customStatement('CREATE TABLE IF NOT EXISTS cashboxes(id INTEGER PRIMARY KEY AUTOINCREMENT,code TEXT NOT NULL UNIQUE,name TEXT NOT NULL,currency TEXT NOT NULL,owner_type TEXT NOT NULL DEFAULT \'system\',is_system INTEGER NOT NULL DEFAULT 0)');
-            await customStatement('CREATE TABLE IF NOT EXISTS shift_archives(id INTEGER PRIMARY KEY AUTOINCREMENT,server_id INTEGER,uuid TEXT,worker_name TEXT,station_name TEXT,started_at TEXT,closed_at TEXT,start_meter REAL NOT NULL DEFAULT 0,end_meter REAL NOT NULL DEFAULT 0,meter_quantity REAL NOT NULL DEFAULT 0,variance REAL NOT NULL DEFAULT 0,variance_percent REAL NOT NULL DEFAULT 0,sales_syp REAL NOT NULL DEFAULT 0,sales_usd REAL NOT NULL DEFAULT 0,settlement_status TEXT NOT NULL DEFAULT \'pending\',approval_status TEXT NOT NULL DEFAULT \'pending\',notes TEXT,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)');
+            await customStatement('CREATE TABLE IF NOT EXISTS shift_archives(id INTEGER PRIMARY KEY AUTOINCREMENT,server_id INTEGER,uuid TEXT,worker_name TEXT,station_name TEXT,started_at TEXT,closed_at TEXT,start_meter REAL NOT NULL DEFAULT 0,end_meter REAL NOT NULL DEFAULT 0,meter_quantity REAL NOT NULL DEFAULT 0,variance REAL NOT NULL DEFAULT 0,variance_percent REAL NOT NULL DEFAULT 0,sales_syp REAL NOT NULL DEFAULT 0,sales_usd REAL NOT NULL DEFAULT 0,settlement_status TEXT NOT NULL DEFAULT \'pending\',approval_status TEXT NOT NULL DEFAULT \'pending\',notes TEXT,summary_json TEXT,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)');
             await customStatement('CREATE TABLE IF NOT EXISTS shift_archive_readings(id INTEGER PRIMARY KEY AUTOINCREMENT,shift_archive_id INTEGER NOT NULL REFERENCES shift_archives(id) ON DELETE CASCADE,pump_name TEXT NOT NULL,start_reading REAL NOT NULL DEFAULT 0,end_reading REAL NOT NULL DEFAULT 0,quantity REAL NOT NULL DEFAULT 0,expected_quantity REAL NOT NULL DEFAULT 0,variance REAL NOT NULL DEFAULT 0,notes TEXT)');
             await customStatement('CREATE TABLE IF NOT EXISTS worker_wallet_ledger(id INTEGER PRIMARY KEY AUTOINCREMENT,uuid TEXT,worker_name TEXT,cashbox_code TEXT NOT NULL,currency TEXT NOT NULL,amount REAL NOT NULL,kind TEXT NOT NULL,memo TEXT,occurred_at TEXT,approval_status TEXT NOT NULL DEFAULT \'pending\',created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)');
             for (final code in ['GENERAL_SYP','GENERAL_USD','SHAM_SYP','SHAM_USD']) {
@@ -222,6 +222,9 @@ class AppDatabase extends _$AppDatabase {
             final literId = (await customSelect("SELECT id FROM units WHERE name='لتر' LIMIT 1").get()).first.data['id'];
             await customStatement('UPDATE products SET unit_id=?', [literId]);
             await customStatement("DELETE FROM units WHERE name<>'لتر'");
+          }
+          if (from < 21) {
+            await addColumnIfMissing('shift_archives', 'summary_json', 'ALTER TABLE shift_archives ADD COLUMN summary_json TEXT');
           }
         },
       );

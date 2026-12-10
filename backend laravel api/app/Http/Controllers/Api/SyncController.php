@@ -12,6 +12,7 @@ use App\Models\PendingVoucher;
 use App\Models\Shift;
 use App\Models\Warehouse;
 use App\Models\WarehouseItemPrice;
+use App\Models\User;
 use App\Models\WorkerWalletEntry;
 use Illuminate\Http\Request;
 use Illuminate\Database\QueryException;
@@ -294,7 +295,7 @@ class SyncController extends Controller
             'wallet_entries.*.uuid' => ['required', 'string', 'max:64'],
             'wallet_entries.*.shift_id' => ['nullable', 'integer'],
             'wallet_entries.*.shift_uuid' => ['nullable', 'string', 'max:64'],
-            'wallet_entries.*.cashbox_code' => ['required', 'string', 'max:50'],
+            'wallet_entries.*.cashbox_code' => ['required', Rule::in(['GENERAL_SYP','GENERAL_USD','SHAM_SYP','SHAM_USD'])],
             'wallet_entries.*.currency' => ['nullable', Rule::in(['SYP', 'USD'])],
             'wallet_entries.*.amount' => ['required', 'numeric'],
             'wallet_entries.*.kind' => ['nullable', 'string', 'max:50'],
@@ -369,6 +370,10 @@ class SyncController extends Controller
 
         $user = $request->user();
         DB::transaction(function () use ($data, $accountId, $user, &$counts) {
+            if ($user->isWorker()) {
+                // Serialize shift lifecycle updates per account, including first-start races.
+                User::whereKey($accountId)->lockForUpdate()->first();
+            }
             $activeShiftId = function (array &$entry) use ($accountId, $user) {
                 if (! $user->isWorker() && ! $user->isStation()) {
                     unset($entry['shift_uuid']);
@@ -505,6 +510,7 @@ class SyncController extends Controller
 
                 $readings = $shiftData['readings'] ?? [];
                 unset($shiftData['readings']);
+                $incomingStatus = $shiftData['status'] ?? (! empty($shiftData['closed_at']) ? Shift::STATUS_CLOSED : Shift::STATUS_OPEN);
 
                 // الحساب مرجعي على السيرفر؛ الفرق تحذير فقط ولا يمنع الحفظ.
                 $meterQuantity = 0.0;
@@ -513,9 +519,10 @@ class SyncController extends Controller
                 foreach ($readings as $reading) {
                     $start = (float) ($reading['start_reading'] ?? 0);
                     $end = (float) ($reading['end_reading'] ?? 0);
-                    $quantity = $end - $start;
-                    $expected = (float) ($reading['expected_quantity'] ?? 0);
-                    $diff = $quantity - $expected;
+                    // A start request records only the starting meter; it has no end/delta yet.
+                    $quantity = $incomingStatus === Shift::STATUS_OPEN ? 0.0 : $end - $start;
+                    $expected = $incomingStatus === Shift::STATUS_OPEN ? 0.0 : (float) ($reading['expected_quantity'] ?? 0);
+                    $diff = $incomingStatus === Shift::STATUS_OPEN ? 0.0 : $quantity - $expected;
                     $meterQuantity += $quantity;
                     $variance += $diff;
                     $prepared[] = [
@@ -530,7 +537,6 @@ class SyncController extends Controller
                 }
 
                 $shiftData['account_id'] = $accountId;
-                $incomingStatus = $shiftData['status'] ?? (! empty($shiftData['closed_at']) ? Shift::STATUS_CLOSED : Shift::STATUS_OPEN);
                 $shiftData['status'] = $incomingStatus;
                 $shiftData['start_meter'] = $shiftData['start_meter'] ?? 0;
                 $shiftData['end_meter'] = $shiftData['end_meter'] ?? 0;
@@ -568,6 +574,15 @@ class SyncController extends Controller
                     $shift->update($shiftData);
                     $shift->readings()->delete();
                 } else {
+                    if ($user->isWorker() && $incomingStatus === Shift::STATUS_OPEN) {
+                        $otherOpen = Shift::where('account_id', $accountId)
+                            ->where('status', Shift::STATUS_OPEN)
+                            ->where('start_approval_status', '!=', Shift::APPROVAL_REJECTED)
+                            ->first();
+                        if ($otherOpen) {
+                            throw ValidationException::withMessages(['shifts' => 'لديك وردية مفتوحة أو بانتظار الموافقة. أغلقها قبل بدء وردية جديدة.']);
+                        }
+                    }
                     try {
                         $shift = Shift::create($shiftData);
                     } catch (QueryException $exception) {
@@ -619,6 +634,21 @@ class SyncController extends Controller
                 $activeShiftId($entry);
                 $entry['currency'] = $entry['currency'] ?? 'SYP';
                 $entry['kind'] = $entry['kind'] ?? 'adjustment';
+                $walletCurrency = str_ends_with($entry['cashbox_code'], '_USD') ? 'USD' : 'SYP';
+                if ($entry['currency'] !== $walletCurrency) {
+                    throw ValidationException::withMessages(['wallet_entries' => 'عملة الصندوق لا تطابق عملته.']);
+                }
+                if ($entry['kind'] === 'wallet_transfer_out') {
+                    if ((float) $entry['amount'] >= 0) {
+                        throw ValidationException::withMessages(['wallet_entries' => 'يجب أن يكون مبلغ خصم التحويل سالباً.']);
+                    }
+                    $currentBalance = (float) WorkerWalletEntry::where('account_id', $accountId)
+                        ->where('cashbox_code', $entry['cashbox_code'])->where('currency', $entry['currency'])
+                        ->lockForUpdate()->get(['amount'])->sum(fn ($row) => (float) $row->amount);
+                    if ($currentBalance + (float) $entry['amount'] < -0.000001) {
+                        throw ValidationException::withMessages(['wallet_entries' => 'رصيد الصندوق المصدر لا يكفي لإتمام التحويل.']);
+                    }
+                }
                 $entry['occurred_at'] = $entry['occurred_at'] ?? now();
 
                 WorkerWalletEntry::create($entry);

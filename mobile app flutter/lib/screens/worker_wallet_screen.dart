@@ -4,7 +4,8 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:uuid/uuid.dart';
 
-import '../models/cashbox.dart';
+import '../services/local_db.dart';
+import '../services/api_service.dart';
 import '../state/app_controller.dart';
 
 class WorkerWalletScreen extends StatefulWidget {
@@ -18,9 +19,12 @@ class _WorkerWalletScreenState extends State<WorkerWalletScreen> with WidgetsBin
   List<Map<String, dynamic>> _balances = [];
   bool _loading = false;
   Timer? _refreshTimer;
+
   static const _wallets = <String, String>{
-    'GENERAL_SYP': 'عام سوري', 'GENERAL_USD': 'عام دولار',
-    'SHAM_SYP': 'شام كاش سوري', 'SHAM_USD': 'شام كاش دولار',
+    'GENERAL_SYP': 'عام سوري',
+    'GENERAL_USD': 'عام دولار',
+    'SHAM_SYP': 'شام كاش سوري',
+    'SHAM_USD': 'شام كاش دولار',
   };
 
   @override
@@ -48,116 +52,135 @@ class _WorkerWalletScreenState extends State<WorkerWalletScreen> with WidgetsBin
     try {
       final balances = await context.read<AppController>().walletBalances();
       if (!mounted) return;
-      setState(() {
-        _balances = balances;
-        _loading = false;
-      });
+      setState(() { _balances = balances; _loading = false; });
     } catch (_) {
       if (mounted) setState(() => _loading = false);
     }
   }
 
-  Future<void> _transfer({required bool handover}) async {
+  double _balanceFor(String code) {
+    final row = _balances.where((b) => b['cashbox_code'] == code).firstOrNull;
+    final value = row?['balance'];
+    return value is num ? value.toDouble() : double.tryParse('$value') ?? 0;
+  }
+
+  Future<void> _exchange() async {
     final controller = context.read<AppController>();
     final shift = controller.currentShift;
     if (controller.user?.isWorker == true &&
         (shift == null || shift.status != 'open' || shift.startApprovalStatus != 'approved')) {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-        content: Text('يجب تقديم طلب بدء الوردية وانتظار موافقة المحاسب قبل تسجيل المناقلات.'),
+        content: Text('يجب انتظار موافقة المحاسب على بدء الوردية قبل التحويل بين الصناديق.'),
       ));
       return;
     }
-    final cashboxes = controller.cashboxes;
-    if (cashboxes.length < 2) return;
-    Cashbox? from = cashboxes.first;
-    Cashbox? to = cashboxes.last;
+
+    String from = 'GENERAL_SYP';
+    String to = 'GENERAL_USD';
     final amountCtrl = TextEditingController();
-    final currency = 'SYP';
-    final ok = await showDialog<bool>(
+    final rateCtrl = TextEditingController();
+    final result = await showDialog<Map<String, dynamic>>(
       context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setSt) => AlertDialog(
-          title: Text(handover ? 'تسليم صندوق' : 'مناقلة صندوق'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              DropdownButton<Cashbox>(
-                value: from,
-                items: cashboxes.map((c) => DropdownMenuItem(value: c, child: Text(c.name))).toList(),
-                onChanged: (v) => setSt(() => from = v),
-              ),
-              DropdownButton<Cashbox>(
-                value: to,
-                items: cashboxes.map((c) => DropdownMenuItem(value: c, child: Text(c.name))).toList(),
-                onChanged: (v) => setSt(() => to = v),
-              ),
-              TextField(controller: amountCtrl, decoration: const InputDecoration(labelText: 'المبلغ'), keyboardType: TextInputType.number),
-            ],
-          ),
+      builder: (dialogContext) => StatefulBuilder(builder: (dialogContext, refresh) {
+        final fromCurrency = from.endsWith('_USD') ? 'USD' : 'SYP';
+        final toCurrency = to.endsWith('_USD') ? 'USD' : 'SYP';
+        final amount = double.tryParse(amountCtrl.text) ?? 0;
+        final rate = double.tryParse(rateCtrl.text) ?? 0;
+        final needsRate = fromCurrency != toCurrency;
+        final converted = !needsRate ? amount : fromCurrency == 'SYP'
+            ? (rate > 0 ? amount / rate : 0)
+            : amount * rate;
+        final enough = amount > 0 && amount <= _balanceFor(from) + 0.000001;
+        final canSave = from != to && enough && (!needsRate || rate > 0) && converted > 0;
+        return AlertDialog(
+          title: const Text('تحويل بين الصناديق / تصريف'),
+          content: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [
+            DropdownButtonFormField<String>(
+              value: from,
+              decoration: const InputDecoration(labelText: 'من الصندوق'),
+              items: _wallets.entries.map((e) => DropdownMenuItem(value: e.key, child: Text('${e.value} (${e.key.endsWith('_USD') ? 'USD' : 'SYP'})'))).toList(),
+              onChanged: (value) => refresh(() { if (value != null) from = value; }),
+            ),
+            DropdownButtonFormField<String>(
+              value: to,
+              decoration: const InputDecoration(labelText: 'إلى الصندوق'),
+              items: _wallets.entries.map((e) => DropdownMenuItem(value: e.key, child: Text('${e.value} (${e.key.endsWith('_USD') ? 'USD' : 'SYP'})'))).toList(),
+              onChanged: (value) => refresh(() { if (value != null) to = value; }),
+            ),
+            TextField(controller: amountCtrl, keyboardType: const TextInputType.numberWithOptions(decimal: true), decoration: InputDecoration(labelText: 'المبلغ المصدر ($fromCurrency)', helperText: 'الرصيد المتاح: ${_balanceFor(from).toStringAsFixed(2)} $fromCurrency'), onChanged: (_) => refresh(() {})),
+            if (needsRate) TextField(controller: rateCtrl, keyboardType: const TextInputType.numberWithOptions(decimal: true), decoration: InputDecoration(labelText: 'سعر اليوم (ل.س لكل دولار)', helperText: fromCurrency == 'SYP' ? 'المحوّل: ${converted.toStringAsFixed(2)} USD' : 'المحوّل: ${converted.toStringAsFixed(2)} SYP'), onChanged: (_) => refresh(() {})),
+            if (from == to) const Text('اختر صندوقاً مختلفاً للتحويل.', style: TextStyle(color: Colors.red)),
+            if (amount > _balanceFor(from)) const Text('الرصيد في الصندوق المصدر لا يكفي.', style: TextStyle(color: Colors.red)),
+            if (needsRate && rate <= 0) const Text('أدخل سعر صرف أكبر من صفر.', style: TextStyle(color: Colors.red)),
+          ])),
           actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('إلغاء')),
-            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('إرسال')),
+            TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('إلغاء')),
+            FilledButton(onPressed: canSave ? () => Navigator.pop(dialogContext, {'from': from, 'to': to, 'amount': amount, 'converted': converted, 'from_currency': fromCurrency, 'to_currency': toCurrency}) : null, child: const Text('تحويل')),
           ],
-        ),
-      ),
+        );
+      }),
     );
-    if (ok != true) return;
-    final amount = double.tryParse(amountCtrl.text) ?? 0;
-    if (amount <= 0 || from == null || to == null || from!.code == to!.code) return;
+    amountCtrl.dispose();
+    rateCtrl.dispose();
+    if (result == null) return;
+
+    final transferId = const Uuid().v4();
+    final fromCode = '${result['from']}';
+    final toCode = '${result['to']}';
+    final occurredAt = DateTime.now().toIso8601String();
+    final entries = <Map<String, dynamic>>[
+      {
+        'uuid': const Uuid().v4(), 'cashbox_code': fromCode,
+        'currency': result['from_currency'], 'amount': -(result['amount'] as double),
+        'kind': 'wallet_transfer_out', 'reference': transferId,
+          'memo': 'تحويل ${result['amount']} ${result['from_currency']} إلى ${result['converted']} ${result['to_currency']} — ${_wallets[toCode]}', 'occurred_at': occurredAt,
+        if (shift != null) 'shift_uuid': shift.uuid,
+      },
+      {
+        'uuid': const Uuid().v4(), 'cashbox_code': toCode,
+        'currency': result['to_currency'], 'amount': result['converted'],
+        'kind': 'wallet_transfer_in', 'reference': transferId,
+          'memo': 'تحويل ${result['amount']} ${result['from_currency']} إلى ${result['converted']} ${result['to_currency']} — ${_wallets[fromCode]}', 'occurred_at': occurredAt,
+        if (shift != null) 'shift_uuid': shift.uuid,
+      },
+    ];
+    await LocalDb.savePendingWalletTransfer({'uuid': transferId, 'account_id': controller.user?.id, 'entries': entries, 'created_at': occurredAt});
     try {
-      await controller.api.pushTransfers([
-        {
-          'uuid': const Uuid().v4(),
-          'transfer_type': handover ? 'handover' : 'transfer',
-          'from_cashbox_code': from!.code,
-          'to_cashbox_code': to!.code,
-          'amount': amount,
-          if (shift != null) 'shift_uuid': shift.uuid,
-          'currency': currency,
-          'notes': handover ? 'تسليم' : 'مناقلة',
-        }
-      ]);
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('تم إرسال المناقلة (بانتظار الاعتماد)')));
+      await controller.api.pushWalletEntries(entries);
+      await LocalDb.removePendingWalletTransfer(transferId);
       await _load();
-    } catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('فشل: $e'), backgroundColor: Colors.red));
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('تم التحويل وتحديث رصيد الصندوقين.'), backgroundColor: Colors.green));
+    } catch (error) {
+      if (error is ApiException && (error.statusCode ?? 0) >= 400 && (error.statusCode ?? 0) < 500) {
+        await LocalDb.removePendingWalletTransfer(transferId);
+      }
+      await _load();
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('تعذر التحويل: $error'), backgroundColor: Colors.red));
     }
   }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('محفظة العامل')),
+      appBar: AppBar(title: const Text('محفظة الحساب')),
       body: _loading
           ? const Center(child: CircularProgressIndicator())
           : RefreshIndicator(onRefresh: _load, child: ListView(
               padding: const EdgeInsets.all(16),
               children: [
-                const Text('الأرصدة (من السيرفر)', style: TextStyle(fontWeight: FontWeight.bold)),
+                const Text('أرصدة صناديق الحساب', style: TextStyle(fontWeight: FontWeight.bold)),
                 const SizedBox(height: 8),
                 for (final entry in _wallets.entries)
-                  Builder(builder: (_) {
-                    final row = _balances.where((b) => b['cashbox_code'] == entry.key).firstOrNull;
-                    final currency = entry.key.endsWith('_USD') ? 'USD' : 'SYP';
-                    return Card(child: ListTile(
-                      leading: const Icon(Icons.account_balance_wallet_outlined),
-                      title: Text(entry.value),
-                      subtitle: Text(currency),
-                      trailing: Text('${row?['balance'] ?? '0.00'} $currency', style: const TextStyle(fontWeight: FontWeight.bold)),
-                    ));
-                  }),
-                const Divider(),
-                Row(
-                  children: [
-                    Expanded(child: ElevatedButton.icon(onPressed: () => _transfer(handover: false), icon: const Icon(Icons.swap_horiz), label: const Text('مناقلة'))),
-                    const SizedBox(width: 8),
-                    Expanded(child: ElevatedButton.icon(onPressed: () => _transfer(handover: true), icon: const Icon(Icons.handshake), label: const Text('تسليم'))),
-                  ],
-                ),
+                  Card(child: ListTile(
+                    leading: const Icon(Icons.account_balance_wallet_outlined),
+                    title: Text(entry.value),
+                    subtitle: Text(entry.key.endsWith('_USD') ? 'USD' : 'SYP'),
+                    trailing: Text('${_balanceFor(entry.key).toStringAsFixed(2)} ${entry.key.endsWith('_USD') ? 'USD' : 'SYP'}', style: const TextStyle(fontWeight: FontWeight.bold)),
+                  )),
+                const SizedBox(height: 10),
+                FilledButton.icon(onPressed: _exchange, icon: const Icon(Icons.currency_exchange), label: const Text('تحويل بين الصناديق / تصريف')),
                 const SizedBox(height: 8),
-                const Text('التصفير (zeroing) يتم при إغلاق الوردية / تسوية على الديسكتوب.', style: TextStyle(fontSize: 12, color: Colors.grey)),
+                const Text('تُنقل الأرصدة إلى صناديق الديسكتوب عند اعتماد الوردية المغلقة.', style: TextStyle(fontSize: 12, color: Colors.grey)),
               ],
             )),
     );

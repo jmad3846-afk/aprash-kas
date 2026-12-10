@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:drift/drift.dart' show Variable;
 
 import '../data/database/app_database.dart';
@@ -327,11 +329,18 @@ class SyncService {
     final salesSyp = (shift['sales_syp'] as num?)?.toDouble() ?? 0;
     final salesUsd = (shift['sales_usd'] as num?)?.toDouble() ?? 0;
     final notes = '${shift['notes'] ?? ''}';
+    final summaryJson = jsonEncode({
+      'invoice_count': shift['invoice_count'] ?? 0,
+      'sales_totals': shift['sales_totals'] ?? const {},
+      'sales_by_cashbox': shift['sales_by_cashbox'] ?? const {},
+      'wallet_balances': shift['wallet_balances'] ?? const {},
+      'wallet_settlement': walletSettlement,
+    });
 
     int localId;
     await db.transaction(() async {
       await db.exec(
-        'INSERT INTO shift_archives(server_id,uuid,worker_name,station_name,started_at,closed_at,start_meter,end_meter,meter_quantity,variance,variance_percent,sales_syp,sales_usd,settlement_status,approval_status,notes) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+        'INSERT INTO shift_archives(server_id,uuid,worker_name,station_name,started_at,closed_at,start_meter,end_meter,meter_quantity,variance,variance_percent,sales_syp,sales_usd,settlement_status,approval_status,notes,summary_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
         [
           Variable(serverId),
           Variable('${shift['uuid'] ?? ''}'),
@@ -349,6 +358,7 @@ class SyncService {
           const Variable('pending'),
           const Variable('pending'),
           Variable(notes),
+          Variable(summaryJson),
         ],
       );
       localId = (await db.rows('SELECT last_insert_rowid() AS id')).first['id'] as int;
@@ -397,7 +407,7 @@ class SyncService {
       'UPDATE shift_archives SET approval_status=? , settlement_status=? WHERE server_id=?',
       [const Variable('approved'), const Variable('settled'), Variable(serverId)],
     );
-    return 'تم اعتماد الوردية وأرشفتها locally.';
+    return 'تم نقل أرصدة المحفظة إلى صناديق الديسكتوب واعتماد الوردية وأرشفتها.';
   }
 
   /// يعتمد مناقلة/تسليم صندوق: إدخال في دفتر المحفظة ثم تأكيد السيرفر.

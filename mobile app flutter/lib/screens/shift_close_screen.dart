@@ -13,127 +13,102 @@ class ShiftCloseScreen extends StatefulWidget {
 
 class _ShiftCloseScreenState extends State<ShiftCloseScreen> {
   final List<_ClosePump> _pumps = [];
-  final _salesSypCtrl = TextEditingController(text: '0');
-  final _salesUsdCtrl = TextEditingController(text: '0');
-  final _endMeterCtrl = TextEditingController(text: '0');
   bool _saving = false;
+  String? _error;
 
   @override
   void initState() {
     super.initState();
     final shift = context.read<AppController>().currentShift;
     if (shift != null) {
-      for (final r in shift.readings) {
-        _pumps.add(_ClosePump(name: r.pumpName, start: r.startReading));
+      for (final reading in shift.readings) {
+        _pumps.add(_ClosePump(name: reading.pumpName, start: reading.startReading));
       }
     }
-    if (_pumps.isEmpty) _pumps.add(_ClosePump(name: 'مضخة 1', start: 0));
   }
 
   @override
   void dispose() {
-    _salesSypCtrl.dispose();
-    _salesUsdCtrl.dispose();
-    _endMeterCtrl.dispose();
-    for (final p in _pumps) {
-      p.dispose();
+    for (final pump in _pumps) {
+      pump.dispose();
     }
     super.dispose();
   }
 
-  double get _totalVariance =>
-      _pumps.fold(0.0, (s, p) => s + p.variance);
-
   Future<void> _save() async {
-    setState(() => _saving = true);
-    final readings = _pumps.map((p) {
-      final start = p.start;
-      final end = double.tryParse(p.endCtrl.text) ?? 0;
-      final expected = double.tryParse(p.expectedCtrl.text) ?? 0;
-      final qty = end - start;
+    final controller = context.read<AppController>();
+    final shift = controller.currentShift;
+    if (shift == null || shift.status != 'open' || shift.startApprovalStatus != 'approved') {
+      setState(() => _error = 'لا توجد وردية نشطة معتمدة لإغلاقها.');
+      return;
+    }
+    for (final pump in _pumps) {
+      final end = double.tryParse(pump.endCtrl.text);
+      if (end == null || end < pump.start) {
+        setState(() => _error = 'أدخل قراءة نهاية صحيحة لا تقل عن قراءة البداية لكل مضخة.');
+        return;
+      }
+    }
+    setState(() { _saving = true; _error = null; });
+    final readings = _pumps.map((pump) {
+      final end = double.parse(pump.endCtrl.text);
+      final quantity = end - pump.start;
       return ShiftMeterReading(
-        pumpName: p.nameCtrl.text.trim().isEmpty ? p.name : p.nameCtrl.text.trim(),
-        startReading: start,
+        pumpName: pump.name,
+        startReading: pump.start,
         endReading: end,
-        quantity: qty,
-        expectedQuantity: expected,
-        variance: qty - expected,
+        quantity: quantity,
+        expectedQuantity: quantity,
+        variance: 0,
       );
     }).toList();
-    final controller = context.read<AppController>();
-    await controller.closeShift(
-      endMeter: double.tryParse(_endMeterCtrl.text) ?? 0,
-      salesSyp: double.tryParse(_salesSypCtrl.text) ?? 0,
-      salesUsd: double.tryParse(_salesUsdCtrl.text) ?? 0,
-      closingReadings: readings,
-    );
+    await controller.closeShift(closingReadings: readings);
     if (!mounted) return;
     setState(() => _saving = false);
-    // تحذير فرق (لا يمنع الحفظ)
-    if (_totalVariance.abs() > 0.0001) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('تم إغلاق الوردية. فرق العداد: ${_totalVariance.toStringAsFixed(3)} (تحذير)'),
-          backgroundColor: Colors.orange.shade800,
-        ),
-      );
-    } else {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('تم إغلاق الوردية بنجاح'), backgroundColor: Colors.green),
-      );
-    }
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('تم إغلاق الوردية وإرسالها للمحاسب'), backgroundColor: Colors.green),
+    );
     Navigator.of(context).pop(true);
   }
 
   @override
   Widget build(BuildContext context) {
-    final hasVariance = _totalVariance.abs() > 0.0001;
+    final shift = context.watch<AppController>().currentShift;
+    if (shift == null || shift.status != 'open' || shift.startApprovalStatus != 'approved') {
+      return Scaffold(
+        appBar: AppBar(title: const Text('إغلاق وردية')),
+        body: const Center(child: Text('لا توجد وردية نشطة ومعتمدة لإغلاقها.')),
+      );
+    }
     return Scaffold(
-      appBar: AppBar(title: const Text('إغلاق وردية')),
+      appBar: AppBar(title: const Text('إغلاق الوردية')),
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
-          TextField(controller: _endMeterCtrl, decoration: const InputDecoration(labelText: 'قراءة العداد الإجمالية (نهاية)'), keyboardType: TextInputType.number),
-          const SizedBox(height: 8),
-          Row(
-            children: [
-              Expanded(child: TextField(controller: _salesSypCtrl, decoration: const InputDecoration(labelText: 'مبيعات SYP'), keyboardType: TextInputType.number)),
-              const SizedBox(width: 8),
-              Expanded(child: TextField(controller: _salesUsdCtrl, decoration: const InputDecoration(labelText: 'مبيعات USD'), keyboardType: TextInputType.number)),
-            ],
-          ),
+          const Text('أدخل قراءة النهاية لكل مضخة بدأت بها الوردية فقط.'),
           const SizedBox(height: 12),
-          const Text('قراءات المضخات', style: TextStyle(fontWeight: FontWeight.bold)),
-          for (final p in _pumps)
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 4),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(p.name, style: const TextStyle(fontWeight: FontWeight.bold)),
-                  Row(
-                    children: [
-                      Expanded(child: TextField(controller: p.endCtrl, decoration: const InputDecoration(labelText: 'نهاية', isDense: true), keyboardType: TextInputType.number, onChanged: (_) => setState(() {}))),
-                      const SizedBox(width: 8),
-                      Expanded(child: TextField(controller: p.expectedCtrl, decoration: const InputDecoration(labelText: 'متوقع (من المبيعات)', isDense: true), keyboardType: TextInputType.number, onChanged: (_) => setState(() {}))),
-                    ],
+          for (final pump in _pumps)
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(14),
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text(pump.name, style: const TextStyle(fontWeight: FontWeight.bold)),
+                  Text('قراءة البداية: ${pump.start.toStringAsFixed(3)}'),
+                  TextField(
+                    controller: pump.endCtrl,
+                    decoration: const InputDecoration(labelText: 'قراءة النهاية'),
+                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                    onChanged: (_) => setState(() {}),
                   ),
-                  Text('كمية: ${(double.tryParse(p.endCtrl.text) ?? 0) - p.start} | فرق: ${((double.tryParse(p.endCtrl.text) ?? 0) - p.start) - (double.tryParse(p.expectedCtrl.text) ?? 0)}', style: const TextStyle(fontSize: 12)),
-                ],
+                ]),
               ),
             ),
-          if (hasVariance)
-            Container(
-              margin: const EdgeInsets.symmetric(vertical: 8),
-              padding: const EdgeInsets.all(10),
-              decoration: BoxDecoration(color: Colors.orange.shade50, borderRadius: BorderRadius.circular(8), border: Border.all(color: Colors.orange.shade300)),
-              child: Text('تحذير: فرق عداد ${_totalVariance.toStringAsFixed(3)} — لن يمنع الحفظ.', style: TextStyle(color: Colors.orange.shade900)),
-            ),
-          const SizedBox(height: 16),
-          ElevatedButton.icon(
+          if (_error != null) Padding(padding: const EdgeInsets.symmetric(vertical: 8), child: Text(_error!, style: const TextStyle(color: Colors.red))),
+          const SizedBox(height: 12),
+          FilledButton.icon(
             onPressed: _saving ? null : _save,
             icon: _saving ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white)) : const Icon(Icons.stop),
-            label: Text(_saving ? 'جارٍ...' : 'إغلاق الوردية'),
+            label: Text(_saving ? 'جارٍ الإغلاق...' : 'إغلاق الوردية'),
           ),
         ],
       ),
@@ -144,21 +119,9 @@ class _ShiftCloseScreenState extends State<ShiftCloseScreen> {
 class _ClosePump {
   final String name;
   final double start;
-  final nameCtrl = TextEditingController();
-  final endCtrl = TextEditingController(text: '0');
-  final expectedCtrl = TextEditingController(text: '0');
-  _ClosePump({required this.name, required this.start}) {
-    nameCtrl.text = name;
-  }
-  double get variance {
-    final end = double.tryParse(endCtrl.text) ?? 0;
-    final expected = double.tryParse(expectedCtrl.text) ?? 0;
-    return (end - start) - expected;
-  }
+  final endCtrl = TextEditingController();
 
-  void dispose() {
-    nameCtrl.dispose();
-    endCtrl.dispose();
-    expectedCtrl.dispose();
-  }
+  _ClosePump({required this.name, required this.start});
+
+  void dispose() => endCtrl.dispose();
 }

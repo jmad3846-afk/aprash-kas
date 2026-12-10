@@ -38,7 +38,7 @@ class SyncService {
   /// 1) سحب parties/items من السيرفر وحفظها محلياً.
   /// 2) دفع الحركات pending إلى السيرفر.
   /// 3) جلب حالات الاعتماد (approved/rejected) وتحديث الحركات المحلية.
-  Future<SyncResult> syncNow() async {
+  Future<SyncResult> syncNow({int? accountId}) async {
     // 1) سحب البيانات المرجعية
     final ref = await api.pullReference();
     final parties = <Party>[];
@@ -113,7 +113,18 @@ class SyncService {
       pushed = pending.length;
     }
 
-    // 2b) دفع الورديات المعلقة
+    // Apply queued wallet entries before shift closure is pushed so their approved open-shift link remains valid.
+    final pendingWalletTransfers = LocalDb.getPendingWalletTransfers()
+        .where((transfer) => transfer['account_id'] == accountId)
+        .toList();
+    for (final transfer in pendingWalletTransfers) {
+      await api.pushWalletEntries((transfer['entries'] as List)
+          .map((entry) => Map<String, dynamic>.from(entry as Map)).toList());
+      await LocalDb.removePendingWalletTransfer('${transfer['uuid']}');
+      pushed++;
+    }
+
+    // 2b) Push shift start/close after all shift-linked operational entries.
     final pendingShifts = LocalDb.getShifts()
         .where((s) => s.syncStatus == Movement.statusPending)
         .toList();

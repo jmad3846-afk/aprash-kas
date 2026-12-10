@@ -189,10 +189,10 @@ class _OnlineSyncScreenState extends ConsumerState<OnlineSyncScreen> {
     final key = 'shift-$id';
     final isStartRequest = shift['status'] == 'open' || shift['closed_at'] == null;
     final confirmed = await _confirm(
-      title: isStartRequest ? 'موافقة على بدء الوردية' : 'الاعتماد النهائي للوردية',
+      title: isStartRequest ? 'موافقة على بدء الوردية' : 'نقل رصيد الوردية إلى صناديق الديسكتوب',
       content: isStartRequest
           ? 'سيُسمح للعامل ببدء العمل وتسجيل الفواتير والمصروفات بعد المزامنة.'
-          : 'سيتم أرشفة الوردية المغلقة وتسويتها نهائياً. الفرق تحذير فقط ولا يمنع الاعتماد.',
+          : 'سيتم اعتماد الوردية المغلقة ونقل رصيد صناديق محفظتها إلى صناديق الديسكتوب مرة واحدة.',
     );
     if (confirmed != true) return;
     setState(() => _busy.add(key));
@@ -693,6 +693,13 @@ class _ShiftCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final readings = (shift['readings'] as List? ?? []).cast<Map<String, dynamic>>();
     final startRequest = shift['status'] == 'open' || shift['closed_at'] == null;
+    final startedAt = DateTime.tryParse('${shift['started_at'] ?? ''}');
+    final closedAt = DateTime.tryParse('${shift['closed_at'] ?? ''}');
+    final durationHours = startedAt == null || closedAt == null ? null : closedAt.difference(startedAt).inMinutes / 60;
+    final wallet = Map<String, dynamic>.from(shift['wallet_balances'] as Map? ?? const {});
+    final sales = Map<String, dynamic>.from(shift['sales_totals'] as Map? ?? const {});
+    final byCashbox = Map<String, dynamic>.from(shift['sales_by_cashbox'] as Map? ?? const {});
+    const walletNames = {'GENERAL_SYP':'عام سوري', 'GENERAL_USD':'عام دولار', 'SHAM_SYP':'شام كاش سوري', 'SHAM_USD':'شام كاش دولار'};
     return Card(
       margin: const EdgeInsets.symmetric(vertical: 6),
       child: Padding(
@@ -704,6 +711,20 @@ class _ShiftCard extends StatelessWidget {
             Text('البدء: ${shift['started_at'] ?? ''} | الإغلاق: ${shift['closed_at'] ?? ''}'),
             Text('كمية العداد: ${shift['meter_quantity']} | الفرق: ${shift['variance']} (${shift['variance_percent']}%)'),
             Text('مبيعات: ${shift['sales_syp']} SYP • ${shift['sales_usd']} USD'),
+            if (!startRequest) ...[
+              const Divider(),
+              Text('عدد ساعات الوردية: ${durationHours?.toStringAsFixed(2) ?? '—'}'),
+              Text('عدد الفواتير المباعة في هذه الوردية: ${shift['invoice_count'] ?? 0}'),
+              Text('إجمالي الفواتير: ${sales['SYP'] ?? 0} ل.س • ${sales['USD'] ?? 0} دولار'),
+              const SizedBox(height: 4),
+              const Text('أرصدة المحفظة حسب الصندوق', style: TextStyle(fontWeight: FontWeight.bold)),
+              for (final entry in walletNames.entries)
+                Text('${entry.value}: ${wallet[entry.key] ?? 0} ${entry.key.endsWith('_USD') ? 'USD' : 'SYP'}'),
+              const SizedBox(height: 4),
+              const Text('مبيعات الفواتير المقبوضة حسب الصندوق', style: TextStyle(fontWeight: FontWeight.bold)),
+              for (final entry in walletNames.entries)
+                Text('${entry.value}: ${byCashbox[entry.key] ?? 0} ${entry.key.endsWith('_USD') ? 'USD' : 'SYP'}'),
+            ],
             if (readings.isNotEmpty) ...[
               const SizedBox(height: 6),
               for (final r in readings)
@@ -712,7 +733,7 @@ class _ShiftCard extends StatelessWidget {
             const SizedBox(height: 8),
             Row(
               children: [
-                FilledButton.icon(onPressed: busy ? null : onApprove, icon: const Icon(Icons.check, size: 16), label: Text(busy ? '...' : startRequest ? 'موافقة على بدء الوردية' : 'اعتماد نهائي')),
+                FilledButton.icon(onPressed: busy ? null : onApprove, icon: Icon(startRequest ? Icons.check : Icons.move_to_inbox, size: 16), label: Text(busy ? '...' : startRequest ? 'موافقة على بدء الوردية' : 'نقل إلى صناديق الديسكتوب')),
                 const SizedBox(width: 8),
                 OutlinedButton.icon(onPressed: busy ? null : onReject, icon: const Icon(Icons.close, size: 16), label: const Text('رفض')),
               ],
