@@ -14,6 +14,7 @@ use App\Models\Warehouse;
 use App\Models\WarehouseItemPrice;
 use App\Models\User;
 use App\Models\WorkerWalletEntry;
+use App\Services\SuperManagerActivityService;
 use Illuminate\Http\Request;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
@@ -228,6 +229,8 @@ class SyncController extends Controller
             'invoices.*.shift_id' => ['nullable', 'integer'],
             'invoices.*.shift_uuid' => ['nullable', 'string', 'max:64'],
             'invoices.*.invoice_date' => ['nullable', 'date'],
+            'invoices.*.source_created_at' => ['nullable', 'date'],
+            'invoices.*.created_at' => ['nullable', 'date'],
             'invoices.*.total_amount' => ['nullable', 'numeric', 'min:0'],
             'invoices.*.payments' => ['nullable', 'array'],
             'invoices.*.payments.*.cashbox_code' => ['required', 'string', Rule::in(['GENERAL_SYP','GENERAL_USD','SHAM_SYP','SHAM_USD'])],
@@ -257,6 +260,8 @@ class SyncController extends Controller
             'vouchers.*.shift_uuid' => ['nullable', 'string', 'max:64'],
             'vouchers.*.amount' => ['required', 'numeric', 'min:0'],
             'vouchers.*.voucher_date' => ['nullable', 'date'],
+            'vouchers.*.source_created_at' => ['nullable', 'date'],
+            'vouchers.*.created_at' => ['nullable', 'date'],
             'vouchers.*.notes' => ['nullable', 'string', 'max:2000'],
 
             'shifts' => ['nullable', 'array'],
@@ -290,6 +295,8 @@ class SyncController extends Controller
             'transfers.*.amount' => ['required', 'numeric', 'min:0'],
             'transfers.*.currency' => ['nullable', Rule::in(['SYP', 'USD'])],
             'transfers.*.notes' => ['nullable', 'string', 'max:2000'],
+            'transfers.*.source_created_at' => ['nullable', 'date'],
+            'transfers.*.created_at' => ['nullable', 'date'],
 
             'wallet_entries' => ['nullable', 'array'],
             'wallet_entries.*.uuid' => ['required', 'string', 'max:64'],
@@ -302,6 +309,7 @@ class SyncController extends Controller
             'wallet_entries.*.reference' => ['nullable', 'string', 'max:255'],
             'wallet_entries.*.memo' => ['nullable', 'string', 'max:2000'],
             'wallet_entries.*.occurred_at' => ['nullable', 'date'],
+            'wallet_entries.*.source_created_at' => ['nullable', 'date'],
         ]);
 
         // الآجل يتطلب طرفاً؛ النقدي لا يتطلب طرفاً.
@@ -316,6 +324,11 @@ class SyncController extends Controller
 
         $accountId = $request->user()->id;
         $user = $request->user();
+        $activityService = app(SuperManagerActivityService::class);
+        $sourceAccountName = $activityService->sourceName($user);
+        if ($user->isSuperManager()) {
+            return response()->json(['message' => 'حساب المدير الأعلى للعرض والمراقبة فقط.', 'error' => 'read_only_account'], 403);
+        }
 
         // تحقق: المستخدم غير المدير يمكنه إرسال بنود بيع/شراء فقط للمستودعات المُسندة له.
         if (! $user->isAdmin()) {
@@ -369,7 +382,7 @@ class SyncController extends Controller
         ];
 
         $user = $request->user();
-        DB::transaction(function () use ($data, $accountId, $user, &$counts) {
+        DB::transaction(function () use ($data, $accountId, $user, &$counts, $activityService, $sourceAccountName) {
             if ($user->isWorker() || $user->isStation()) {
                 // Serialize shift lifecycle updates per account, including first-start races.
                 User::whereKey($accountId)->lockForUpdate()->first();
@@ -399,6 +412,8 @@ class SyncController extends Controller
 
                 $items = $invoiceData['items'] ?? [];
                 $payments = $invoiceData['payments'] ?? [];
+                $sourceCreatedAt = $invoiceData['source_created_at'] ?? $invoiceData['created_at'] ?? $invoiceData['invoice_date'] ?? now();
+                unset($invoiceData['source_created_at']);
                 unset($invoiceData['items'], $invoiceData['payments']);
                 $activeShiftId($invoiceData);
 
@@ -458,8 +473,19 @@ class SyncController extends Controller
                     ]);
                 }
 
+                $cashboxSign = match ($invoice->type) {
+                    PendingInvoice::TYPE_SALE, PendingInvoice::TYPE_PURCHASE_RETURN => 1.0,
+                    PendingInvoice::TYPE_PURCHASE, PendingInvoice::TYPE_SALE_RETURN => -1.0,
+                    default => 0.0,
+                };
                 foreach ($payments as $index => $payment) {
                     $invoice->payments()->create($payment);
+                    $mirrorUuid = Uuid::uuid5(Uuid::NAMESPACE_URL, $invoice->uuid . ':super-manager-payment:' . $index)->toString();
+                    $activityService->record(
+                        $mirrorUuid, $sourceAccountName, $accountId, 'mobile', $invoice->type,
+                        $payment['cashbox_code'], $payment['currency'], (float) $payment['amount'] * $cashboxSign,
+                        $invoice->invoice_date ?? now(), $sourceCreatedAt,
+                    );
                     if (($user->isWorker() || $user->isStation()) && $invoice->type === PendingInvoice::TYPE_SALE) {
                         $ledgerUuid = Uuid::uuid5(Uuid::NAMESPACE_URL, $invoice->uuid . ':pay:' . $index . ':' . $accountId . ':' . ($invoice->shift_id ?? 'none'))->toString();
                         WorkerWalletEntry::firstOrCreate(['uuid' => $ledgerUuid], [
@@ -469,6 +495,13 @@ class SyncController extends Controller
                             'memo' => 'تحصيل فاتورة بيع', 'occurred_at' => $invoice->invoice_date ?? now(),
                         ]);
                     }
+                }
+                if ($payments === []) {
+                    $cashbox = $invoice->cashbox ?: 'GENERAL_' . $invoice->currency;
+                    if (! in_array($cashbox, ['GENERAL_SYP','GENERAL_USD','SHAM_SYP','SHAM_USD'], true)) $cashbox = 'GENERAL_' . $invoice->currency;
+                    $mirrorUuid = Uuid::uuid5(Uuid::NAMESPACE_URL, $invoice->uuid . ':super-manager-unpaid')->toString();
+                    $activityService->record($mirrorUuid, $sourceAccountName, $accountId, 'mobile', $invoice->type, $cashbox,
+                        str_ends_with($cashbox, '_USD') ? 'USD' : 'SYP', 0.0, $invoice->invoice_date ?? now(), $sourceCreatedAt);
                 }
 
                 $counts['invoices_created']++;
@@ -481,6 +514,8 @@ class SyncController extends Controller
                 }
 
                 $voucherData['account_id'] = $accountId;
+                $sourceCreatedAt = $voucherData['source_created_at'] ?? $voucherData['created_at'] ?? $voucherData['voucher_date'] ?? now();
+                unset($voucherData['source_created_at']);
                 $activeShiftId($voucherData);
                 $voucherData['currency'] = $voucherData['currency'] ?? 'SYP';
                 if (($user->isWorker() || $user->isStation()) && $voucherData['type'] === 'expense') {
@@ -492,6 +527,13 @@ class SyncController extends Controller
                 $voucherData['approval_status'] = PendingVoucher::STATUS_PENDING;
 
                 $voucher = PendingVoucher::create($voucherData);
+                $voucherCashbox = $voucher->cashbox ?: 'GENERAL_' . $voucher->currency;
+                $voucherSign = in_array($voucher->type, ['income', 'receipt'], true) ? 1.0 : -1.0;
+                $activityService->record(
+                    Uuid::uuid5(Uuid::NAMESPACE_URL, $voucher->uuid . ':super-manager-voucher')->toString(),
+                    $sourceAccountName, $accountId, 'mobile', $voucher->type, $voucherCashbox, $voucher->currency,
+                    abs((float) $voucher->amount) * $voucherSign, $voucher->voucher_date ?? now(), $sourceCreatedAt,
+                );
                 if (($user->isWorker() || $user->isStation()) && $voucher->type === 'expense' && $voucher->cashbox) {
                     $ledgerUuid = Uuid::uuid5(Uuid::NAMESPACE_URL, $voucher->uuid . ':expense:' . $accountId . ':' . ($voucher->shift_id ?? 'none'))->toString();
                     WorkerWalletEntry::firstOrCreate(['uuid' => $ledgerUuid], [
@@ -614,12 +656,26 @@ class SyncController extends Controller
                 }
 
                 $transferData['account_id'] = $accountId;
+                $sourceCreatedAt = $transferData['source_created_at'] ?? $transferData['created_at'] ?? now();
+                unset($transferData['source_created_at']);
                 $activeShiftId($transferData);
                 $transferData['transfer_type'] = $transferData['transfer_type'] ?? CashboxTransfer::TYPE_TRANSFER;
                 $transferData['currency'] = $transferData['currency'] ?? 'SYP';
                 $transferData['status'] = CashboxTransfer::STATUS_PENDING;
 
-                CashboxTransfer::create($transferData);
+                $transfer = CashboxTransfer::create($transferData);
+                $activityService->record(
+                    Uuid::uuid5(Uuid::NAMESPACE_URL, $transfer->uuid . ':super-manager-out')->toString(),
+                    $sourceAccountName, $accountId, 'mobile', $transfer->transfer_type . ' صادر',
+                    $transfer->from_cashbox_code, $transfer->currency, -(float) $transfer->amount,
+                    $transfer->created_at, $sourceCreatedAt,
+                );
+                $activityService->record(
+                    Uuid::uuid5(Uuid::NAMESPACE_URL, $transfer->uuid . ':super-manager-in')->toString(),
+                    $sourceAccountName, $accountId, 'mobile', $transfer->transfer_type . ' وارد',
+                    $transfer->to_cashbox_code, $transfer->currency, (float) $transfer->amount,
+                    $transfer->created_at, $sourceCreatedAt,
+                );
                 $counts['transfers_created']++;
             }
 
@@ -649,8 +705,17 @@ class SyncController extends Controller
                     }
                 }
                 $entry['occurred_at'] = $entry['occurred_at'] ?? now();
+                $sourceCreatedAt = $entry['source_created_at'] ?? $entry['occurred_at'];
+                unset($entry['source_created_at']);
 
-                WorkerWalletEntry::create($entry);
+                $walletEntry = WorkerWalletEntry::create($entry);
+                if (! in_array($walletEntry->kind, ['sale', 'expense'], true)) {
+                    $activityService->record(
+                        $walletEntry->uuid, $sourceAccountName, $accountId, 'mobile', $walletEntry->kind,
+                        $walletEntry->cashbox_code, $walletEntry->currency, (float) $walletEntry->amount,
+                        $walletEntry->occurred_at, $sourceCreatedAt,
+                    );
+                }
                 $counts['wallet_entries_created']++;
             }
         });

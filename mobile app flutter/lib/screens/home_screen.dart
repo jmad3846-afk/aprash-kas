@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import '../core/theme.dart';
 import '../state/app_controller.dart';
 import 'admin_dashboard_screen.dart';
+import 'super_manager_dashboard_screen.dart';
 import 'invoice_form_screen.dart';
 import 'login_screen.dart';
 import 'shift_close_screen.dart';
@@ -23,7 +24,10 @@ class _HomeScreenState extends State<HomeScreen> {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      context.read<AppController>().syncNow(silent: true);
+      final controller = context.read<AppController>();
+      if (controller.user?.isSuperManager != true) {
+        controller.syncNow(silent: true);
+      }
     });
   }
 
@@ -95,6 +99,9 @@ class _HomeScreenState extends State<HomeScreen> {
   Widget build(BuildContext context) {
     final controller = context.watch<AppController>();
     final user = controller.user;
+    if (user?.isSuperManager == true) {
+      return const SuperManagerDashboardScreen();
+    }
     // الأزرار حسب الدور: العامل يرى (فاتورة بيع + بدء وردية + إنهاء وردية + المحفظة) فقط،
     // المحطة ترى كل العمليات التشغيلية، والمدير يرى الكل بما فيها لوحة المتابعة.
     final full = !(user?.isWorker ?? false);

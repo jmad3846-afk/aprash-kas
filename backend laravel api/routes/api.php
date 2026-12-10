@@ -70,4 +70,15 @@ Route::middleware(['auth:sanctum', 'account.active', 'admin'])->prefix('admin')-
     Route::post('/accounts', [AccountManagementController::class, 'store']);
     Route::patch('/accounts/{account}', [AccountManagementController::class, 'update']);
     Route::delete('/accounts/{account}', [AccountManagementController::class, 'destroy']);
+    Route::post('/super-manager/desktop-activities', [\App\Http\Controllers\Api\SuperManagerActivityController::class, 'ingestDesktop']);
+});
+
+Route::middleware(['auth:sanctum', 'account.active', 'super-manager'])->prefix('super-manager')->group(function () {
+    Route::get('/activity', [\App\Http\Controllers\Api\SuperManagerActivityController::class, 'index']);
+    Route::post('/clear', [\App\Http\Controllers\Api\SuperManagerActivityController::class, 'clear']);
+});
+
+Route::middleware(['auth:sanctum', 'account.active', 'admin'])->prefix('admin/super-manager')->group(function () {
+    Route::get('/activity', [\App\Http\Controllers\Api\SuperManagerActivityController::class, 'index']);
+    Route::post('/clear', [\App\Http\Controllers\Api\SuperManagerActivityController::class, 'clear']);
 });

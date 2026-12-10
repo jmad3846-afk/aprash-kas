@@ -97,7 +97,7 @@ class AppController extends ChangeNotifier {
       error = null;
 
       // مزامنة أولية بعد تسجيل الدخول (بيانات مرجعية)
-      await syncNow(silent: true);
+      if (!u.isSuperManager) await syncNow(silent: true);
       return true;
     } on ApiException catch (e) {
       error = e.message;
@@ -188,6 +188,9 @@ class AppController extends ChangeNotifier {
   /// حفظ حركة جديدة محلياً (pending) ثم محاولة مزامنتها فوراً.
   /// يُرجع null عند النجاح، أو رسالة خطأ.
   Future<String?> saveMovement(Movement movement) async {
+    if (user?.isSuperManager == true) {
+      return 'حساب المدير الأعلى مخصص للمراقبة ولا يمكنه تسجيل حركات مالية.';
+    }
     if (accountBlocked) {
       return 'هذا الحساب معطّل. لا يمكن رفع حركات جديدة.';
     }

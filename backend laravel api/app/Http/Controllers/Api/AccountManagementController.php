@@ -12,7 +12,7 @@ use Illuminate\Support\Facades\Hash;
  */
 class AccountManagementController extends Controller
 {
-    private const ROLES = ['admin', 'station', 'worker'];
+    private const ROLES = ['admin', 'station', 'worker', 'super_manager'];
 
     /**
      * GET /api/admin/accounts
@@ -51,7 +51,7 @@ class AccountManagementController extends Controller
             'username' => ['required', 'string', 'max:100', 'alpha_dash', 'unique:users,username'],
             'email' => ['nullable', 'email', 'max:255', 'unique:users,email'],
             'password' => ['required', 'string', 'min:4'],
-            'role' => ['required', 'string', 'in:admin,station,worker'],
+            'role' => ['required', 'string', 'in:admin,station,worker,super_manager'],
             'station_name' => ['nullable', 'string', 'max:255'],
             'is_active' => ['sometimes', 'boolean'],
             'assigned_warehouse_ids' => ['nullable', 'array'],
@@ -84,7 +84,7 @@ class AccountManagementController extends Controller
             'username' => ['sometimes', 'string', 'max:100', 'alpha_dash', 'unique:users,username,' . $account->id],
             'email' => ['nullable', 'email', 'max:255', 'unique:users,email,' . $account->id],
             'password' => ['nullable', 'string', 'min:4'],
-            'role' => ['sometimes', 'string', 'in:admin,station,worker'],
+            'role' => ['sometimes', 'string', 'in:admin,station,worker,super_manager'],
             'station_name' => ['nullable', 'string', 'max:255'],
             'is_active' => ['sometimes', 'boolean'],
             'assigned_warehouse_ids' => ['nullable', 'array'],

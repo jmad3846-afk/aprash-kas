@@ -19,6 +19,7 @@ return Application::configure(basePath: dirname(__DIR__))
         $middleware->alias([
             'account.active' => \App\Http\Middleware\EnsureAccountIsActive::class,
             'admin' => \App\Http\Middleware\EnsureAdminRole::class,
+            'super-manager' => \App\Http\Middleware\EnsureSuperManagerOrAdmin::class,
         ]);
     })
     ->withExceptions(function (Exceptions $exceptions): void {

@@ -16,6 +16,7 @@ import 'shift_archive_screen.dart';
 import 'statistics_screen.dart';
 import 'warehouses_screen.dart';
 import 'unified_balances_screen.dart';
+import 'super_manager_activity_screen.dart';
 
 enum Module {
   overview,
@@ -38,6 +39,7 @@ enum Module {
   accounts,
   warehouses,
   shiftArchive,
+  superManagerActivity,
 }
 
 const moduleNames = <Module, String>{
@@ -61,6 +63,7 @@ const moduleNames = <Module, String>{
   Module.accounts: 'إدارة الحسابات',
   Module.warehouses: 'المستودعات',
   Module.shiftArchive: 'أرشيف الورديات',
+  Module.superManagerActivity: 'المدير الأعلى — صندوق الكازية',
 };
 const moduleIcons = <Module, IconData>{
   Module.overview: Icons.space_dashboard_rounded,
@@ -83,6 +86,7 @@ const moduleIcons = <Module, IconData>{
   Module.accounts: Icons.manage_accounts_outlined,
   Module.warehouses: Icons.warehouse_outlined,
   Module.shiftArchive: Icons.history,
+  Module.superManagerActivity: Icons.account_balance_rounded,
 };
 const _walletIds = ['GENERAL_SYP', 'GENERAL_USD', 'SHAM_SYP', 'SHAM_USD'];
 const _walletItems = [
@@ -141,7 +145,10 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     try {
       final db = ref.read(databaseProvider);
       final sync = SyncService(db: db, api: SyncApiService());
-      if (await sync.isConfigured()) await sync.syncUnifiedBalances();
+      if (await sync.isConfigured()) {
+        await sync.syncUnifiedBalances();
+        await sync.syncSuperManagerActivity();
+      }
     } catch (_) {
       // The visible balance screen reports connectivity and stale snapshot status.
     } finally {
@@ -350,7 +357,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
               child: ListView(
                 children: [
                   for (final m in Module.values)
-                    if (m != Module.accounts || _role == 'admin')
+                    if ((m != Module.accounts && m != Module.superManagerActivity) || _role == 'admin')
                     Padding(
                       padding: const EdgeInsets.symmetric(
                         horizontal: 10,
@@ -479,7 +486,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                 runSpacing: 12,
                                     children: [
                   for (final m
-                      in Module.values.where((e) => e != Module.overview && (e != Module.accounts || _role == 'admin')))
+                      in Module.values.where((e) => e != Module.overview && ((e != Module.accounts && e != Module.superManagerActivity) || _role == 'admin')))
                     SizedBox(
                       width: 190,
                       child: Card(
@@ -599,7 +606,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                 if (active == Module.expenses || active == Module.revenues)
                   OutlinedButton.icon(onPressed: () => _addGeneralCategory(db, revenue: active == Module.revenues), icon: const Icon(Icons.category_outlined), label: const Text('إضافة نوع')),
                 const SizedBox(width: 8),
-                if (active != Module.cash && active != Module.reports && active != Module.statistics && active != Module.unifiedBalances && active != Module.mtn && active != Module.onlineSync && active != Module.warehouses && active != Module.shiftArchive && active != Module.accounts)
+                if (active != Module.cash && active != Module.reports && active != Module.statistics && active != Module.unifiedBalances && active != Module.mtn && active != Module.onlineSync && active != Module.warehouses && active != Module.shiftArchive && active != Module.accounts && active != Module.superManagerActivity)
                   FilledButton.icon(
                     onPressed: () => _addDialog(db),
                     icon: const Icon(Icons.add),
@@ -608,7 +615,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
               ],
             ),
           ),
-          if (![Module.settings, Module.cash, Module.reports, Module.statistics, Module.unifiedBalances, Module.mtn, Module.onlineSync, Module.warehouses, Module.shiftArchive, Module.accounts].contains(active) && !(active == Module.persons && selectedPerson != null) && !(active == Module.employees && selectedEmployee != null))
+          if (![Module.settings, Module.cash, Module.reports, Module.statistics, Module.unifiedBalances, Module.mtn, Module.onlineSync, Module.warehouses, Module.shiftArchive, Module.accounts, Module.superManagerActivity].contains(active) && !(active == Module.persons && selectedPerson != null) && !(active == Module.employees && selectedEmployee != null))
             Padding(padding: const EdgeInsetsDirectional.fromSTEB(20, 0, 20, 8), child: TextField(decoration: const InputDecoration(prefixIcon: Icon(Icons.search), hintText: 'بحث في السجلات', border: OutlineInputBorder(), isDense: true), onChanged: (v) => setState(() => listSearch = v))),
           Expanded(
             child: active == Module.settings
@@ -631,6 +638,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                             ? const ShiftArchiveScreen()
                         : active == Module.accounts
                             ? const AccountManagementScreen()
+                        : active == Module.superManagerActivity
+                            ? const SuperManagerActivityScreen()
                         : active == Module.persons && selectedPerson != null
                             ? _personDetails(db)
                             : active == Module.employees &&

@@ -177,6 +177,19 @@ class SyncApiService {
   Future<Map<String, dynamic>> fetchManagedAccounts() =>
       _request('GET', '/admin/accounts');
 
+  Future<Map<String, dynamic>> fetchSuperManagerActivity({String? sourceAccount}) {
+    final filter = sourceAccount == null || sourceAccount.isEmpty
+        ? ''
+        : '?source_account=${Uri.encodeQueryComponent(sourceAccount)}';
+    return _request('GET', '/admin/super-manager/activity$filter');
+  }
+
+  Future<Map<String, dynamic>> pushDesktopActivity(List<Map<String, Object?>> entries) =>
+      _request('POST', '/admin/super-manager/desktop-activities', body: {'entries': entries});
+
+  Future<Map<String, dynamic>> clearSuperManagerActivity() =>
+      _request('POST', '/admin/super-manager/clear', body: {'confirmation': 'تفريغ'});
+
   /// إنشاء حساب جديد.
   Future<Map<String, dynamic>> createManagedAccount({
     required String name,

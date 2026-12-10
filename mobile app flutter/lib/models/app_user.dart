@@ -3,7 +3,7 @@ class AppUser {
   final int id;
   final String name;
   final String username;
-  final String role; // admin | station | worker
+  final String role; // admin | station | worker | super_manager
   final String? stationName;
   final bool isActive;
   final List<String> assignedWarehouseIds;
@@ -24,11 +24,14 @@ class AppUser {
 
   bool get isWorker => role == 'worker';
 
+  bool get isSuperManager => role == 'super_manager';
+
   /// الاسم العربي للدور (للعرض).
   String get roleLabel => switch (role) {
         'admin' => 'مدير',
         'station' => 'محطة / كازية',
         'worker' => 'عامل',
+        'super_manager' => 'المدير الأعلى',
         _ => role,
       };
 

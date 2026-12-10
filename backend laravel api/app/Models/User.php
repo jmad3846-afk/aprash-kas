@@ -17,8 +17,9 @@ class User extends Authenticatable
     public const ROLE_ADMIN = 'admin';
     public const ROLE_STATION = 'station';
     public const ROLE_WORKER = 'worker';
+    public const ROLE_SUPER_MANAGER = 'super_manager';
 
-    public const ROLES = ['admin', 'station', 'worker'];
+    public const ROLES = ['admin', 'station', 'worker', 'super_manager'];
 
     protected $fillable = [
         'name',
@@ -59,6 +60,11 @@ class User extends Authenticatable
     public function isWorker(): bool
     {
         return $this->role === self::ROLE_WORKER;
+    }
+
+    public function isSuperManager(): bool
+    {
+        return $this->role === self::ROLE_SUPER_MANAGER;
     }
 
     public function isManager(): bool

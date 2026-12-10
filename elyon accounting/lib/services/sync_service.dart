@@ -91,6 +91,18 @@ class SyncService {
     return v.isEmpty ? null : v;
   }
 
+  Future<int> syncSuperManagerActivity() async {
+    if (!await isConfigured()) return 0;
+    final entries = await db.superManagerOutbox();
+    if (entries.isEmpty) return 0;
+    final response = await api.pushDesktopActivity(entries);
+    final processed = (response['processed_uuids'] as List? ?? const [])
+        .map((uuid) => uuid.toString())
+        .toList();
+    await db.removeSuperManagerOutbox(processed);
+    return processed.length;
+  }
+
   /// يضمن أن الصندوق يطابق عملة الحركة (GENERAL_SYP/USD أو SHAM_SYP/USD).
   String _walletFor(String currencyCode, String preferred) {
     if (preferred.endsWith('_$currencyCode')) return preferred;
@@ -170,7 +182,13 @@ class SyncService {
             (s, i) =>
                 s + ((i['quantity'] as num) * (i['price'] as num)).toDouble());
     final paymentType = '${invoice['payment_type'] ?? 'cash'}';
-    final accountRole = '${(invoice['account'] as Map?)?['role'] ?? ''}';
+    final accountInfo = invoice['account'] is Map
+        ? Map<String, dynamic>.from(invoice['account'] as Map)
+        : <String, dynamic>{};
+    final accountRole = '${accountInfo['role'] ?? ''}';
+    final sourceAccount = accountInfo['station_name'] == null || accountInfo['station_name'] == accountInfo['name']
+        ? '${accountInfo['name'] ?? 'حساب موبايل'}'
+        : '${accountInfo['name'] ?? 'حساب موبايل'} — ${accountInfo['station_name']}';
     final deferWalletCash = accountRole == 'worker' || accountRole == 'station';
 
     final serverPayments = (invoice['payments'] as List? ?? []).cast<Map>();
@@ -207,6 +225,7 @@ class SyncService {
         postPaymentsToCashbox: !deferWalletCash,
         items: items,
         discount: 0,
+        sourceAccount: sourceAccount,
       );
       localId = await _latestId('invoices');
       await db.recordSyncApproval(
@@ -233,6 +252,12 @@ class SyncService {
     }
 
     final type = '${voucher['type']}';
+    final accountInfo = voucher['account'] is Map
+        ? Map<String, dynamic>.from(voucher['account'] as Map)
+        : <String, dynamic>{};
+    final sourceAccount = accountInfo['station_name'] == null || accountInfo['station_name'] == accountInfo['name']
+        ? '${accountInfo['name'] ?? 'حساب موبايل'}'
+        : '${accountInfo['name'] ?? 'حساب موبايل'} — ${accountInfo['station_name']}';
     final amount = (voucher['amount'] as num).toDouble();
     final currencyCode = '${voucher['currency'] ?? await currency()}';
     final wallet =
@@ -253,6 +278,7 @@ class SyncService {
             currency: currencyCode,
             memo: notes,
             cashbox: wallet,
+            sourceAccount: sourceAccount,
           );
           localKind = 'expense';
           localId = await _latestId('expenses');
@@ -266,6 +292,7 @@ class SyncService {
             notes,
             category: category,
             cashbox: wallet,
+            sourceAccount: sourceAccount,
           );
           localKind = 'revenue';
           localId = await _latestId('revenues');
@@ -281,6 +308,7 @@ class SyncService {
             memo: notes,
             cashbox: wallet,
             accountCurrency: type == 'receipt' ? currencyCode : null,
+            sourceAccount: sourceAccount,
           );
           localKind = 'voucher';
           localId = await _latestId('vouchers');
@@ -333,6 +361,12 @@ class SyncService {
     final closedAt = '${shift['closed_at'] ?? ''}';
     final worker = '${shift['worker_name'] ?? ''}';
     final station = '${shift['station_name'] ?? ''}';
+    final accountInfo = shift['account'] is Map
+        ? Map<String, dynamic>.from(shift['account'] as Map)
+        : <String, dynamic>{};
+    final sourceAccount = accountInfo['station_name'] == null || accountInfo['station_name'] == accountInfo['name']
+        ? '${accountInfo['name'] ?? worker}'
+        : '${accountInfo['name'] ?? worker} — ${accountInfo['station_name']}';
     final startMeter = (shift['start_meter'] as num?)?.toDouble() ?? 0;
     final endMeter = (shift['end_meter'] as num?)?.toDouble() ?? 0;
     final meterQty = (shift['meter_quantity'] as num?)?.toDouble() ?? 0;
@@ -402,7 +436,7 @@ class SyncService {
         final amount = (row['amount'] as num?)?.toDouble() ?? 0;
         if (amount.abs() <= 0.000001) continue;
         await db.exec(
-          'INSERT INTO cash_movements(kind,amount,currency,cashbox,memo) VALUES(?,?,?,?,?)',
+          'INSERT INTO cash_movements(kind,amount,currency,cashbox,memo,source_account) VALUES(?,?,?,?,?,?)',
           [
             const Variable('تسوية محفظة وردية'),
             Variable(amount),
@@ -410,6 +444,7 @@ class SyncService {
             Variable('${row['cashbox_code']}'),
             Variable(
                 'تحويل من محفظة ${shift['worker_name'] ?? ''} عند اعتماد الوردية ${shift['uuid'] ?? ''}')
+            ,Variable(sourceAccount)
           ],
         );
       }

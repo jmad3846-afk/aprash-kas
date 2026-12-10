@@ -9,6 +9,7 @@ use App\Models\PendingVoucher;
 use App\Models\Shift;
 use App\Models\User;
 use App\Models\WorkerWalletEntry;
+use App\Services\SuperManagerActivityService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
@@ -207,7 +208,8 @@ class DesktopController extends Controller
 
         if ($data['type'] === 'shift') {
             $walletSettlement = [];
-            $shift = DB::transaction(function () use ($data, $approverId, &$walletSettlement) {
+            $activityService = app(SuperManagerActivityService::class);
+            $shift = DB::transaction(function () use ($data, $approverId, &$walletSettlement, $activityService) {
                 $shift = Shift::whereKey($data['id'])->lockForUpdate()->firstOrFail();
                 if ($shift->status !== Shift::STATUS_CLOSED || $shift->start_approval_status !== Shift::APPROVAL_APPROVED) {
                     abort(422, 'لا يمكن اعتماد الوردية نهائياً قبل إغلاقها والموافقة على بدئها.');
@@ -232,7 +234,24 @@ class DesktopController extends Controller
                                     'memo' => 'تحويل رصيد المحفظة إلى صندوق الديسكتوب', 'occurred_at' => now(),
                                 ]);
                             }
-                            $walletSettlement[] = ['cashbox_code' => $code, 'currency' => $currency, 'amount' => -(float) $settled->amount];
+                            $settlementAmount = -(float) $settled->amount;
+                            if (abs($settlementAmount) > 0.000001) {
+                                $accountName = $shift->account?->name ?: $shift->worker_name;
+                                $stationName = $shift->account?->station_name;
+                                $sourceName = filled($stationName) && $stationName !== $accountName
+                                    ? $accountName . ' — ' . $stationName
+                                    : $accountName;
+                                $activityService->record(
+                                    $settlementUuid, $sourceName, (int) $shift->account_id, 'mobile',
+                                    'تسوية محفظة الوردية — صادر', $code, $currency, (float) $settled->amount, now(), now(),
+                                );
+                                $activityService->record(
+                                    Uuid::uuid5(Uuid::NAMESPACE_URL, $shift->uuid . ':desktop-settle:' . $code . ':' . $shift->account_id)->toString(),
+                                    'Desktop', null, 'desktop', 'استلام تسوية الوردية', $code, $currency,
+                                    $settlementAmount, now(), now(),
+                                );
+                            }
+                            $walletSettlement[] = ['cashbox_code' => $code, 'currency' => $currency, 'amount' => $settlementAmount];
                         }
                     }
                     $shift->update([

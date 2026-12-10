@@ -209,6 +209,7 @@ class Movement {
         'warehouse_external_id': warehouseId,
         'shift_uuid': shiftUuid,
         'invoice_date': date,
+        'source_created_at': createdAt,
         'total_amount': totalAmount,
         'notes': notes,
         'items': items.map((e) => e.toJson()).toList(),
@@ -223,6 +224,7 @@ class Movement {
         'amount': amount,
         'shift_uuid': shiftUuid,
         'voucher_date': date,
+        'source_created_at': createdAt,
         'notes': notes,
       };
 }

@@ -131,6 +131,12 @@ class ApiService {
   Future<Map<String, dynamic>> walletSummary() =>
       _request(() => _dio.get('/sync/wallet'));
 
+  Future<Map<String, dynamic>> superManagerActivity() =>
+      _request(() => _dio.get('/super-manager/activity'));
+
+  Future<Map<String, dynamic>> clearSuperManagerActivity() =>
+      _request(() => _dio.post('/super-manager/clear', data: {'confirmation': 'تفريغ'}));
+
   Future<Map<String, dynamic>> pushShifts(List<Map<String, dynamic>> shifts) =>
       _request(() => _dio.post('/sync/push', data: {'shifts': shifts}));
 

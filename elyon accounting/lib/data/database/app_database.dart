@@ -7,7 +7,7 @@ part 'app_database.g.dart';
 class AppDatabase extends _$AppDatabase {
   AppDatabase() : super(driftDatabase(name: 'elyon_accounting'));
   @override
-  int get schemaVersion => 21;
+  int get schemaVersion => 22;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -15,6 +15,7 @@ class AppDatabase extends _$AppDatabase {
           for (final sql in _schema) {
             await customStatement(sql);
           }
+          await _createSuperManagerOutbox();
           for (final sql in _mtnSchema) { await customStatement(sql); }
           await customStatement('CREATE TABLE warehouses(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL UNIQUE,quantity REAL NOT NULL DEFAULT 0,sale_syp REAL NOT NULL DEFAULT 0,sale_usd REAL NOT NULL DEFAULT 0,cost_syp REAL NOT NULL DEFAULT 0,cost_usd REAL NOT NULL DEFAULT 0,approved INTEGER NOT NULL DEFAULT 0,product_id INTEGER UNIQUE REFERENCES products(id))');
           await customStatement('CREATE TABLE warehouse_product_stock(warehouse_id INTEGER NOT NULL REFERENCES warehouses(id),product_id INTEGER NOT NULL REFERENCES products(id),quantity REAL NOT NULL DEFAULT 0,PRIMARY KEY(warehouse_id,product_id))');
@@ -226,8 +227,62 @@ class AppDatabase extends _$AppDatabase {
           if (from < 21) {
             await addColumnIfMissing('shift_archives', 'summary_json', 'ALTER TABLE shift_archives ADD COLUMN summary_json TEXT');
           }
+          if (from < 22) {
+            await addColumnIfMissing('cash_movements', 'source_account', "ALTER TABLE cash_movements ADD COLUMN source_account TEXT NOT NULL DEFAULT 'Desktop'");
+            await _createSuperManagerOutbox();
+            await customStatement('''
+              INSERT OR IGNORE INTO super_manager_outbox(uuid,source_account_name,movement_type,cashbox_code,currency,amount,occurred_at,source_created_at)
+              SELECT 'desktop-cash-' || id, source_account, kind,
+                (CASE WHEN cashbox LIKE 'SHAM%' THEN 'SHAM_' ELSE 'GENERAL_' END) || (CASE WHEN cashbox LIKE '%USD%' OR currency='USD' THEN 'USD' ELSE 'SYP' END),
+                CASE WHEN currency='USD' THEN 'USD' ELSE 'SYP' END, amount, created_at, created_at
+              FROM cash_movements
+            ''');
+          }
         },
       );
+
+  Future<void> _createSuperManagerOutbox() async {
+    await customStatement('''
+      CREATE TABLE IF NOT EXISTS super_manager_outbox(
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        uuid TEXT NOT NULL UNIQUE,
+        source_account_name TEXT NOT NULL,
+        movement_type TEXT NOT NULL,
+        cashbox_code TEXT NOT NULL,
+        currency TEXT NOT NULL,
+        amount REAL NOT NULL,
+        occurred_at TEXT,
+        source_created_at TEXT
+      )
+    ''');
+    await customStatement('''
+      CREATE TRIGGER IF NOT EXISTS trg_super_manager_cash_insert
+      AFTER INSERT ON cash_movements
+      WHEN NEW.source_account='Desktop'
+      BEGIN
+        INSERT OR IGNORE INTO super_manager_outbox(uuid,source_account_name,movement_type,cashbox_code,currency,amount,occurred_at,source_created_at)
+        VALUES(
+          'desktop-cash-' || NEW.id,
+          NEW.source_account,
+          NEW.kind,
+          (CASE WHEN NEW.cashbox LIKE 'SHAM%' THEN 'SHAM_' ELSE 'GENERAL_' END) || (CASE WHEN NEW.cashbox LIKE '%USD%' OR NEW.currency='USD' THEN 'USD' ELSE 'SYP' END),
+          CASE WHEN NEW.currency='USD' THEN 'USD' ELSE 'SYP' END,
+          NEW.amount,
+          NEW.created_at,
+          NEW.created_at
+        );
+      END
+    ''');
+  }
+
+  Future<List<Map<String, Object?>>> superManagerOutbox({int limit = 500}) =>
+      rows('SELECT uuid,source_account_name,movement_type,cashbox_code,currency,amount,occurred_at,source_created_at FROM super_manager_outbox ORDER BY id LIMIT ?', [Variable(limit)]);
+
+  Future<void> removeSuperManagerOutbox(List<String> uuids) async {
+    if (uuids.isEmpty) return;
+    final marks = List.filled(uuids.length, '?').join(',');
+    await exec('DELETE FROM super_manager_outbox WHERE uuid IN ($marks)', uuids.map((uuid) => Variable(uuid)).toList());
+  }
 
   static const _schema = <String>[
     'CREATE TABLE persons(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,phone TEXT,address TEXT,type TEXT NOT NULL DEFAULT \'كلاهما\',notes TEXT,balance_syp REAL NOT NULL DEFAULT 0,balance_usd REAL NOT NULL DEFAULT 0,balance_sham REAL NOT NULL DEFAULT 0,old_debt REAL NOT NULL DEFAULT 0,old_debt_direction TEXT NOT NULL DEFAULT \'عليه\',old_debt_syp REAL NOT NULL DEFAULT 0,old_debt_usd REAL NOT NULL DEFAULT 0,old_debt_sham REAL NOT NULL DEFAULT 0,opening_locked INTEGER NOT NULL DEFAULT 0,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)',
@@ -243,7 +298,7 @@ class AppDatabase extends _$AppDatabase {
     'CREATE TABLE expenses(id INTEGER PRIMARY KEY AUTOINCREMENT,category_id INTEGER NOT NULL REFERENCES expense_categories(id),amount REAL NOT NULL,currency TEXT NOT NULL,memo TEXT,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)',
     'CREATE TABLE revenue_categories(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL UNIQUE)',
     'CREATE TABLE revenues(id INTEGER PRIMARY KEY AUTOINCREMENT,amount REAL NOT NULL,currency TEXT NOT NULL,memo TEXT,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,category_id INTEGER REFERENCES revenue_categories(id))',
-    'CREATE TABLE cash_movements(id INTEGER PRIMARY KEY AUTOINCREMENT,kind TEXT NOT NULL,amount REAL NOT NULL,currency TEXT NOT NULL,cashbox TEXT NOT NULL DEFAULT \'GENERAL_SYP\',memo TEXT,invoice_id INTEGER REFERENCES invoices(id) ON DELETE SET NULL,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)',
+    'CREATE TABLE cash_movements(id INTEGER PRIMARY KEY AUTOINCREMENT,kind TEXT NOT NULL,amount REAL NOT NULL,currency TEXT NOT NULL,cashbox TEXT NOT NULL DEFAULT \'GENERAL_SYP\',memo TEXT,invoice_id INTEGER REFERENCES invoices(id) ON DELETE SET NULL,source_account TEXT NOT NULL DEFAULT \'Desktop\',created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)',
     'CREATE INDEX idx_invoice_date ON invoices(created_at)',
     'CREATE INDEX idx_cash_date ON cash_movements(created_at)',
     'CREATE INDEX idx_cash_wallet ON cash_movements(cashbox,currency)',
@@ -485,6 +540,7 @@ class AppDatabase extends _$AppDatabase {
     bool postPaymentsToCashbox = true,
     required List<Map<String, Object?>> items,
     double discount = 0,
+    String sourceAccount = 'Desktop',
   }) async =>
       transaction(() async {
         if (!['SYP', 'USD'].contains(currency)) throw Exception('عملة الفاتورة غير صحيحة');
@@ -608,7 +664,7 @@ class AppDatabase extends _$AppDatabase {
           final paidCurrency = wallet.endsWith('_USD') ? 'USD' : 'SYP';
           await exec('INSERT INTO invoice_payments(invoice_id,wallet,amount,invoice_amount,exchange_rate) VALUES(?,?,?,?,?)', [Variable(id), Variable(wallet), Variable(p['amount']), Variable(p['invoice_amount']), Variable(p['exchange_rate'])]);
           if (postPaymentsToCashbox) await exec(
-            'INSERT INTO cash_movements(kind,amount,currency,cashbox,memo,invoice_id) VALUES(?,?,?,?,?,?)',
+            'INSERT INTO cash_movements(kind,amount,currency,cashbox,memo,invoice_id,source_account) VALUES(?,?,?,?,?,?,?)',
             [
               Variable('دفعة فاتورة'),
               Variable((p['amount'] as num) * cashSign),
@@ -616,6 +672,25 @@ class AppDatabase extends _$AppDatabase {
               Variable(wallet),
               Variable(_paymentMemo(id, p, currency)),
               Variable(id),
+              Variable(sourceAccount),
+            ],
+          );
+        }
+        // Credit invoices with no cash payment still belong in the supervisory
+        // activity feed, but must not change any cashbox balance.
+        if (preparedPayments.isEmpty && postPaymentsToCashbox) {
+          final now = DateTime.now().toIso8601String();
+          await exec(
+            'INSERT OR IGNORE INTO super_manager_outbox(uuid,source_account_name,movement_type,cashbox_code,currency,amount,occurred_at,source_created_at) VALUES(?,?,?,?,?,?,?,?)',
+            [
+              Variable('desktop-invoice-$id'),
+              Variable(sourceAccount),
+              Variable(kind),
+              Variable('GENERAL_$currency'),
+              Variable(currency),
+              const Variable(0),
+              Variable(now),
+              Variable(now),
             ],
           );
         }
@@ -786,6 +861,7 @@ class AppDatabase extends _$AppDatabase {
     String cashbox = 'GENERAL_SYP',
     String? accountCurrency,
     List<Map<String, Object?>>? receiptAllocations,
+    String sourceAccount = 'Desktop',
   }) async =>
       transaction(() async {
         _validateWallet(cashbox, currency);
@@ -804,7 +880,7 @@ class AppDatabase extends _$AppDatabase {
             final balanceColumn = settledCurrency == 'USD' ? 'balance_usd' : 'balance_syp';
             await exec('UPDATE persons SET $balanceColumn=$balanceColumn-? WHERE id=?', [Variable(convertedPart), Variable(person)]);
           }
-          if (cash) await exec('INSERT INTO cash_movements(kind,amount,currency,cashbox,memo) VALUES(?,?,?,?,?)', [Variable(kind), Variable(amount), Variable(currency), Variable(cashbox), Variable(memo)]);
+          if (cash) await exec('INSERT INTO cash_movements(kind,amount,currency,cashbox,memo,source_account) VALUES(?,?,?,?,?,?)', [Variable(kind), Variable(amount), Variable(currency), Variable(cashbox), Variable(memo), Variable(sourceAccount)]);
           return;
         }
         final settledCurrency = accountCurrency ??
@@ -837,13 +913,14 @@ class AppDatabase extends _$AppDatabase {
         ]);
         if (cash)
           await exec(
-            'INSERT INTO cash_movements(kind,amount,currency,cashbox,memo) VALUES(?,?,?,?,?)',
+            'INSERT INTO cash_movements(kind,amount,currency,cashbox,memo,source_account) VALUES(?,?,?,?,?,?)',
             [
               Variable(kind),
               Variable(amount * (kind == 'قبض' ? 1 : -1)),
               Variable(currency),
               Variable(cashbox),
               Variable(memo),
+              Variable(sourceAccount),
             ],
           );
       });
@@ -854,6 +931,7 @@ class AppDatabase extends _$AppDatabase {
     required String currency,
     required String memo,
     String cashbox = 'GENERAL_SYP',
+    String sourceAccount = 'Desktop',
   }) async =>
       transaction(() async {
         _validateWallet(cashbox, currency);
@@ -867,13 +945,14 @@ class AppDatabase extends _$AppDatabase {
           ],
         );
         await exec(
-          'INSERT INTO cash_movements(kind,amount,currency,cashbox,memo) VALUES(?,?,?,?,?)',
+          'INSERT INTO cash_movements(kind,amount,currency,cashbox,memo,source_account) VALUES(?,?,?,?,?,?)',
           [
             const Variable('مصروف'),
             Variable(-amount),
             Variable(currency),
             Variable(cashbox),
             Variable(memo),
+            Variable(sourceAccount),
           ],
         );
       });
@@ -883,6 +962,7 @@ class AppDatabase extends _$AppDatabase {
     String memo, {
     required int category,
     String cashbox = 'GENERAL_SYP',
+    String sourceAccount = 'Desktop',
   }) async =>
       transaction(() async {
         _validateWallet(cashbox, currency);
@@ -893,13 +973,14 @@ class AppDatabase extends _$AppDatabase {
           Variable(category),
         ]);
         await exec(
-          'INSERT INTO cash_movements(kind,amount,currency,cashbox,memo) VALUES(?,?,?,?,?)',
+          'INSERT INTO cash_movements(kind,amount,currency,cashbox,memo,source_account) VALUES(?,?,?,?,?,?)',
           [
             const Variable('إيراد متنوع'),
             Variable(amount),
             Variable(currency),
             Variable(cashbox),
             Variable(memo),
+            Variable(sourceAccount),
           ],
         );
       });
