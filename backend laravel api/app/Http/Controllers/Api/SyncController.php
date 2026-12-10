@@ -370,7 +370,7 @@ class SyncController extends Controller
 
         $user = $request->user();
         DB::transaction(function () use ($data, $accountId, $user, &$counts) {
-            if ($user->isWorker()) {
+            if ($user->isWorker() || $user->isStation()) {
                 // Serialize shift lifecycle updates per account, including first-start races.
                 User::whereKey($accountId)->lockForUpdate()->first();
             }
@@ -380,11 +380,10 @@ class SyncController extends Controller
                     return;
                 }
                 $uuid = $entry['shift_uuid'] ?? null;
-                if ($user->isStation() && ! $uuid) return;
                 $shift = $uuid
                     ? Shift::where('uuid', $uuid)->where('account_id', $accountId)->first()
                     : null;
-                if (! $shift || $shift->status !== Shift::STATUS_OPEN || ($user->isWorker() && $shift->start_approval_status !== Shift::APPROVAL_APPROVED)) {
+                if (! $shift || $shift->status !== Shift::STATUS_OPEN || $shift->start_approval_status !== Shift::APPROVAL_APPROVED) {
                     throw ValidationException::withMessages([
                         'shift' => 'يجب انتظار موافقة المحاسب على بدء الوردية قبل تسجيل أي حركة تشغيلية.',
                     ]);
@@ -574,7 +573,7 @@ class SyncController extends Controller
                     $shift->update($shiftData);
                     $shift->readings()->delete();
                 } else {
-                    if ($user->isWorker() && $incomingStatus === Shift::STATUS_OPEN) {
+                    if (($user->isWorker() || $user->isStation()) && $incomingStatus === Shift::STATUS_OPEN) {
                         $otherOpen = Shift::where('account_id', $accountId)
                             ->where('status', Shift::STATUS_OPEN)
                             ->where('start_approval_status', '!=', Shift::APPROVAL_REJECTED)

@@ -43,25 +43,35 @@ class _ShiftStartScreenState extends State<ShiftStartScreen> {
   Future<void> _save() async {
     final controller = context.read<AppController>();
     final current = controller.currentShift;
-    if (current != null && current.status == 'open' && current.startApprovalStatus != 'rejected') {
-      setState(() => _error = 'لديك وردية مفتوحة أو بانتظار الموافقة. أكملها وأغلقها قبل تقديم طلب وردية جديد.');
+    if (controller.shifts.any(
+      (shift) =>
+          shift.status == 'open' && shift.startApprovalStatus != 'rejected',
+    )) {
+      setState(
+        () => _error =
+            'لديك وردية مفتوحة أو بانتظار الموافقة. أكملها وأغلقها قبل تقديم طلب وردية جديد.',
+      );
       return;
     }
     if (!_formKey.currentState!.validate()) return;
     setState(() => _saving = true);
     final readings = _pumps
         .where((p) => p.nameCtrl.text.trim().isNotEmpty)
-        .map((p) => ShiftMeterReading(
-              pumpName: p.nameCtrl.text.trim(),
-              startReading: double.tryParse(p.startCtrl.text) ?? 0,
-              endReading: 0,
-              quantity: 0,
-              expectedQuantity: 0,
-              variance: 0,
-            ))
+        .map(
+          (p) => ShiftMeterReading(
+            pumpName: p.nameCtrl.text.trim(),
+            startReading: double.tryParse(p.startCtrl.text) ?? 0,
+            endReading: 0,
+            quantity: 0,
+            expectedQuantity: 0,
+            variance: 0,
+          ),
+        )
         .toList();
     final error = await controller.startShift(
-      workerName: _workerCtrl.text.trim().isEmpty ? 'عامل' : _workerCtrl.text.trim(),
+      workerName: _workerCtrl.text.trim().isEmpty
+          ? 'عامل'
+          : _workerCtrl.text.trim(),
       stationName: _stationCtrl.text.trim(),
       readings: readings,
     );
@@ -71,50 +81,97 @@ class _ShiftStartScreenState extends State<ShiftStartScreen> {
       setState(() => _error = error);
       return;
     }
-    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('تم إرسال طلب بداية الوردية للمحاسب')));
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('تم إرسال طلب بداية الوردية للمحاسب')),
+    );
     Navigator.of(context).pop(true);
   }
 
   @override
   Widget build(BuildContext context) {
-    final current = context.watch<AppController>().currentShift;
-    final hasOpenShift = current != null && current.status == 'open' && current.startApprovalStatus != 'rejected';
+    final controller = context.watch<AppController>();
+    final current = controller.currentShift;
+    final hasOpenShift = controller.shifts.any(
+      (shift) =>
+          shift.status == 'open' && shift.startApprovalStatus != 'rejected',
+    );
     return Scaffold(
       appBar: AppBar(title: const Text('طلب بداية وردية')),
-      body: Form(key: _formKey, child: ListView(
-        padding: const EdgeInsets.all(16),
-        children: [
-          if (hasOpenShift)
-            Card(color: Colors.orange.shade50, child: Padding(padding: const EdgeInsets.all(14), child: Text('لديك وردية مفتوحة أو بانتظار الموافقة. أنهِ الوردية الحالية وأغلقها قبل إنشاء طلب جديد.\nالحالة: ${current.startApprovalStatus == 'approved' ? 'نشطة' : 'بانتظار موافقة المحاسب'}', style: TextStyle(color: Colors.orange.shade900, fontWeight: FontWeight.bold)))),
-          TextFormField(controller: _workerCtrl, decoration: const InputDecoration(labelText: 'اسم العامل'), validator: (v) => (v == null || v.trim().isEmpty) ? 'أدخل اسم العامل' : null),
-          const SizedBox(height: 8),
-          TextFormField(controller: _stationCtrl, decoration: const InputDecoration(labelText: 'المحطة / الكازية'), validator: (v) => (v == null || v.trim().isEmpty) ? 'أدخل اسم المحطة' : null),
-          const SizedBox(height: 12),
-          const Text('بداية العداد فقط', style: TextStyle(fontWeight: FontWeight.bold)),
-          for (int i = 0; i < _pumps.length; i++)
-            _PumpLineTile(
-              line: _pumps[i],
-              onRemove: _pumps.length > 1
-                  ? () => setState(() {
+      body: Form(
+        key: _formKey,
+        child: ListView(
+          padding: const EdgeInsets.all(16),
+          children: [
+            if (hasOpenShift)
+              Card(
+                color: Colors.orange.shade50,
+                child: Padding(
+                  padding: const EdgeInsets.all(14),
+                  child: Text(
+                    'لديك وردية مفتوحة أو بانتظار الموافقة. أنهِ الوردية الحالية وأغلقها قبل إنشاء طلب جديد.\nالحالة: ${current?.startApprovalStatus == 'approved' ? 'نشطة' : 'بانتظار موافقة المحاسب'}',
+                    style: TextStyle(
+                      color: Colors.orange.shade900,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                ),
+              ),
+            TextFormField(
+              controller: _workerCtrl,
+              decoration: const InputDecoration(labelText: 'اسم العامل'),
+              validator: (v) =>
+                  (v == null || v.trim().isEmpty) ? 'أدخل اسم العامل' : null,
+            ),
+            const SizedBox(height: 8),
+            TextFormField(
+              controller: _stationCtrl,
+              decoration: const InputDecoration(labelText: 'المحطة / الكازية'),
+              validator: (v) =>
+                  (v == null || v.trim().isEmpty) ? 'أدخل اسم المحطة' : null,
+            ),
+            const SizedBox(height: 12),
+            const Text(
+              'بداية العداد فقط',
+              style: TextStyle(fontWeight: FontWeight.bold),
+            ),
+            for (int i = 0; i < _pumps.length; i++)
+              _PumpLineTile(
+                line: _pumps[i],
+                onRemove: _pumps.length > 1
+                    ? () => setState(() {
                         _pumps[i].dispose();
                         _pumps.removeAt(i);
                       })
-                  : null,
+                    : null,
+              ),
+            OutlinedButton.icon(
+              onPressed: () => setState(() => _pumps.add(_PumpLine())),
+              icon: const Icon(Icons.add),
+              label: const Text('إضافة مضخة'),
             ),
-          OutlinedButton.icon(
-            onPressed: () => setState(() => _pumps.add(_PumpLine())),
-            icon: const Icon(Icons.add),
-            label: const Text('إضافة مضخة'),
-          ),
-          const SizedBox(height: 16),
-          ElevatedButton.icon(
-            onPressed: _saving || hasOpenShift ? null : _save,
-            icon: _saving ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white)) : const Icon(Icons.play_arrow),
-            label: Text(_saving ? 'جارٍ...' : 'بدء الوردية'),
-          ),
-          if (_error != null) Padding(padding: const EdgeInsets.only(top: 8), child: Text(_error!, style: const TextStyle(color: Colors.red))),
-        ],
-      )),
+            const SizedBox(height: 16),
+            ElevatedButton.icon(
+              onPressed: _saving || hasOpenShift ? null : _save,
+              icon: _saving
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: Colors.white,
+                      ),
+                    )
+                  : const Icon(Icons.play_arrow),
+              label: Text(_saving ? 'جارٍ...' : 'بدء الوردية'),
+            ),
+            if (_error != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Text(_error!, style: const TextStyle(color: Colors.red)),
+              ),
+          ],
+        ),
+      ),
     );
   }
 }
@@ -139,10 +196,39 @@ class _PumpLineTile extends StatelessWidget {
       padding: const EdgeInsets.symmetric(vertical: 4),
       child: Row(
         children: [
-          Expanded(child: TextFormField(controller: line.nameCtrl, decoration: const InputDecoration(labelText: 'المضخة', isDense: true), validator: (v) => (v == null || v.trim().isEmpty) ? 'اسم المضخة مطلوب' : null)),
+          Expanded(
+            child: TextFormField(
+              controller: line.nameCtrl,
+              decoration: const InputDecoration(
+                labelText: 'المضخة',
+                isDense: true,
+              ),
+              validator: (v) =>
+                  (v == null || v.trim().isEmpty) ? 'اسم المضخة مطلوب' : null,
+            ),
+          ),
           const SizedBox(width: 8),
-          Expanded(child: TextFormField(controller: line.startCtrl, decoration: const InputDecoration(labelText: 'بداية العداد', isDense: true), keyboardType: const TextInputType.numberWithOptions(decimal: true), validator: (v) { final value = double.tryParse(v ?? ''); return value == null || value < 0 ? 'قراءة صحيحة مطلوبة' : null; })),
-          if (onRemove != null) IconButton(icon: const Icon(Icons.delete_outline, color: Colors.red), onPressed: onRemove),
+          Expanded(
+            child: TextFormField(
+              controller: line.startCtrl,
+              decoration: const InputDecoration(
+                labelText: 'بداية العداد',
+                isDense: true,
+              ),
+              keyboardType: const TextInputType.numberWithOptions(
+                decimal: true,
+              ),
+              validator: (v) {
+                final value = double.tryParse(v ?? '');
+                return value == null || value < 0 ? 'قراءة صحيحة مطلوبة' : null;
+              },
+            ),
+          ),
+          if (onRemove != null)
+            IconButton(
+              icon: const Icon(Icons.delete_outline, color: Colors.red),
+              onPressed: onRemove,
+            ),
         ],
       ),
     );

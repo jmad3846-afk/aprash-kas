@@ -62,6 +62,21 @@ class Shift extends Model
         return $this->hasMany(ShiftMeterReading::class);
     }
 
+    public function invoices(): HasMany
+    {
+        return $this->hasMany(PendingInvoice::class);
+    }
+
+    public function vouchers(): HasMany
+    {
+        return $this->hasMany(PendingVoucher::class);
+    }
+
+    public function transfers(): HasMany
+    {
+        return $this->hasMany(CashboxTransfer::class);
+    }
+
     public function account(): BelongsTo
     {
         return $this->belongsTo(User::class, 'account_id');

@@ -89,52 +89,110 @@ class SyncService {
       assignedIds = assignedRaw.map((e) => e.toString()).toList();
     }
 
-    // 2) دفع الحركات المعلقة
+    final pendingShifts =
+        LocalDb.getShifts()
+            .where((s) => s.syncStatus == Movement.statusPending)
+            .toList()
+          ..sort((a, b) => a.startedAt.compareTo(b.startedAt));
     final pending = LocalDb.getMovements()
         .where((m) => m.syncStatus == Movement.statusPending)
         .toList();
-
-    var pushed = 0;
-    if (pending.isNotEmpty) {
-      final invoices = pending
-          .where((m) => m.isInvoice)
-          .map((m) => m.toInvoicePayload())
-          .toList();
-      final vouchers = pending
-          .where((m) => !m.isInvoice)
-          .map((m) => m.toVoucherPayload())
-          .toList();
-
-      await api.pushMovements(invoices: invoices, vouchers: vouchers);
-
-      for (final m in pending) {
-        await LocalDb.saveMovement(m.copyWith(syncStatus: Movement.statusSynced));
-      }
-      pushed = pending.length;
-    }
-
-    // Apply queued wallet entries before shift closure is pushed so their approved open-shift link remains valid.
     final pendingWalletTransfers = LocalDb.getPendingWalletTransfers()
         .where((transfer) => transfer['account_id'] == accountId)
         .toList();
-    for (final transfer in pendingWalletTransfers) {
-      await api.pushWalletEntries((transfer['entries'] as List)
-          .map((entry) => Map<String, dynamic>.from(entry as Map)).toList());
-      await LocalDb.removePendingWalletTransfer('${transfer['uuid']}');
+    final syncedMovementUuids = <String>{};
+    final syncedWalletTransferUuids = <String>{};
+    var pushed = 0;
+
+    Future<void> pushMovementBatch(List<Movement> batch) async {
+      if (batch.isEmpty) return;
+      await api.pushMovements(
+        invoices: batch
+            .where((m) => m.isInvoice)
+            .map((m) => m.toInvoicePayload())
+            .toList(),
+        vouchers: batch
+            .where((m) => !m.isInvoice)
+            .map((m) => m.toVoucherPayload())
+            .toList(),
+      );
+      for (final movement in batch) {
+        await LocalDb.saveMovement(
+          movement.copyWith(syncStatus: Movement.statusSynced),
+        );
+        syncedMovementUuids.add(movement.uuid);
+      }
+      pushed += batch.length;
+    }
+
+    Future<void> pushWalletBatch(List<Map<String, dynamic>> batch) async {
+      for (final transfer in batch) {
+        final entries = (transfer['entries'] as List? ?? const [])
+            .map((entry) => Map<String, dynamic>.from(entry as Map))
+            .toList();
+        await api.pushWalletEntries(entries);
+        final uuid = '${transfer['uuid']}';
+        await LocalDb.removePendingWalletTransfer(uuid);
+        syncedWalletTransferUuids.add(uuid);
+        pushed++;
+      }
+    }
+
+    List<Map<String, dynamic>> walletTransfersForShift(String shiftUuid) =>
+        pendingWalletTransfers.where((transfer) {
+          final uuid = '${transfer['uuid']}';
+          if (syncedWalletTransferUuids.contains(uuid)) return false;
+          final entries = (transfer['entries'] as List? ?? const []);
+          return entries.any(
+            (entry) => entry is Map && entry['shift_uuid'] == shiftUuid,
+          );
+        }).toList();
+
+    // Close older containers one at a time. This releases the server's
+    // one-open-shift guard before a newer start request is synchronized.
+    for (final shift in pendingShifts.where((s) => s.status == 'closed')) {
+      final startPayload = shift.toJson()
+        ..['status'] = 'open'
+        ..['closed_at'] = null
+        ..['settlement_status'] = 'open';
+      await api.pushShifts([startPayload]);
+      await pushMovementBatch(
+        pending
+            .where(
+              (m) =>
+                  m.shiftUuid == shift.uuid &&
+                  !syncedMovementUuids.contains(m.uuid),
+            )
+            .toList(),
+      );
+      await pushWalletBatch(walletTransfersForShift(shift.uuid));
+      await api.pushShifts([shift.toJson()]);
+      await LocalDb.saveShift(
+        shift.copyWith(syncStatus: Movement.statusSynced),
+      );
       pushed++;
     }
 
-    // 2b) Push shift start/close after all shift-linked operational entries.
-    final pendingShifts = LocalDb.getShifts()
-        .where((s) => s.syncStatus == Movement.statusPending)
-        .toList();
-    if (pendingShifts.isNotEmpty) {
-      await api.pushShifts(pendingShifts.map((s) => s.toJson()).toList());
-      for (final s in pendingShifts) {
-        await LocalDb.saveShift(s.copyWith(syncStatus: Movement.statusSynced));
-      }
-      pushed += pendingShifts.length;
+    // Start the current open shift after prior closed shifts are stored, then
+    // sync its invoice/expense and wallet activity under the new shift UUID.
+    for (final shift in pendingShifts.where((s) => s.status == 'open')) {
+      await api.pushShifts([shift.toJson()]);
+      await LocalDb.saveShift(
+        shift.copyWith(syncStatus: Movement.statusSynced),
+      );
+      pushed++;
     }
+    await pushMovementBatch(
+      pending.where((m) => !syncedMovementUuids.contains(m.uuid)).toList(),
+    );
+    await pushWalletBatch(
+      pendingWalletTransfers
+          .where(
+            (transfer) =>
+                !syncedWalletTransferUuids.contains('${transfer['uuid']}'),
+          )
+          .toList(),
+    );
 
     // 3) جلب حالات الاعتماد
     final status = await api.syncStatus();
@@ -176,8 +234,10 @@ class SyncService {
       final uuid = m['uuid'] as String?;
       final startStatus = m['start_approval_status'] as String?;
       final finalStatus = m['approval_status'] as String?;
-      if (uuid != null && startStatus != null) shiftStatuses[uuid] = startStatus;
-      if (uuid != null && finalStatus != null) finalShiftStatuses[uuid] = finalStatus;
+      if (uuid != null && startStatus != null)
+        shiftStatuses[uuid] = startStatus;
+      if (uuid != null && finalStatus != null)
+        finalShiftStatuses[uuid] = finalStatus;
     }
 
     var approved = 0;
@@ -193,20 +253,30 @@ class SyncService {
     for (final sh in LocalDb.getShifts()) {
       final startStatus = shiftStatuses[sh.uuid];
       final finalStatus = finalShiftStatuses[sh.uuid];
-      final changed = (startStatus != null && startStatus != sh.startApprovalStatus) ||
+      final changed =
+          (startStatus != null && startStatus != sh.startApprovalStatus) ||
           (sh.status == 'closed' &&
-              (finalStatus == Movement.statusApproved || finalStatus == Movement.statusRejected) &&
+              (finalStatus == Movement.statusApproved ||
+                  finalStatus == Movement.statusRejected) &&
               finalStatus != sh.syncStatus);
       if (changed) {
-        await LocalDb.saveShift(sh.copyWith(
-          startApprovalStatus: startStatus,
-          syncStatus: sh.status == 'closed' &&
-                  (finalStatus == Movement.statusApproved || finalStatus == Movement.statusRejected)
-              ? finalStatus
-              : null,
-        ));
-        if (startStatus == Movement.statusApproved || finalStatus == Movement.statusApproved) approved++;
-        if (startStatus == Movement.statusRejected || finalStatus == Movement.statusRejected) rejected++;
+        await LocalDb.saveShift(
+          sh.copyWith(
+            startApprovalStatus: startStatus,
+            syncStatus:
+                sh.status == 'closed' &&
+                    (finalStatus == Movement.statusApproved ||
+                        finalStatus == Movement.statusRejected)
+                ? finalStatus
+                : null,
+          ),
+        );
+        if (startStatus == Movement.statusApproved ||
+            finalStatus == Movement.statusApproved)
+          approved++;
+        if (startStatus == Movement.statusRejected ||
+            finalStatus == Movement.statusRejected)
+          rejected++;
       }
     }
     return (approved, rejected);

@@ -43,6 +43,18 @@ class DesktopController extends Controller
                     $closed->where('status', Shift::STATUS_CLOSED)
                         ->where('start_approval_status', Shift::APPROVAL_APPROVED)
                         ->where('approval_status', Shift::APPROVAL_PENDING);
+                })->orWhere(function ($active) {
+                    $active->where('status', Shift::STATUS_OPEN)
+                        ->where('start_approval_status', Shift::APPROVAL_APPROVED)
+                        ->where(function ($activity) {
+                            $activity->whereHas('invoices', function ($query) {
+                                $query->where('approval_status', PendingInvoice::STATUS_PENDING);
+                            })->orWhereHas('vouchers', function ($query) {
+                                $query->where('approval_status', PendingVoucher::STATUS_PENDING);
+                            })->orWhereHas('transfers', function ($query) {
+                                $query->where('status', CashboxTransfer::STATUS_PENDING);
+                            });
+                        });
                 });
             })
             ->orderBy('created_at')
@@ -171,15 +183,22 @@ class DesktopController extends Controller
         }
 
         if ($data['type'] === 'shift_start') {
-            $shift = Shift::whereKey($data['id'])->lockForUpdate()->firstOrFail();
-            if ($shift->status !== Shift::STATUS_OPEN || $shift->start_approval_status !== Shift::APPROVAL_PENDING) {
-                return response()->json(['message' => 'طلب بدء الوردية لم يعد بانتظار الموافقة.'], 422);
-            }
-            $shift->update([
-                'start_approval_status' => $data['status'],
-                'start_approved_by' => $approverId,
-                'start_approved_at' => now(),
-            ]);
+            $shift = DB::transaction(function () use ($data, $approverId) {
+                $shift = Shift::whereKey($data['id'])->lockForUpdate()->firstOrFail();
+                if ($shift->status !== Shift::STATUS_OPEN) {
+                    abort(422, 'طلب بدء الوردية مغلق؛ أعد تحميل قائمة الورديات.');
+                }
+                if ($shift->start_approval_status !== Shift::APPROVAL_PENDING) {
+                    if ($shift->start_approval_status === $data['status']) return $shift;
+                    abort(422, 'تمت معالجة طلب بدء الوردية بحالة مختلفة. أعد تحميل القائمة.');
+                }
+                $shift->update([
+                    'start_approval_status' => $data['status'],
+                    'start_approved_by' => $approverId,
+                    'start_approved_at' => now(),
+                ]);
+                return $shift->fresh(['readings', 'account']);
+            });
             return response()->json([
                 'message' => $data['status'] === 'approved' ? 'تمت الموافقة على بدء الوردية.' : 'تم رفض طلب بدء الوردية.',
                 'shift' => $shift->fresh(['readings', 'account']),
@@ -193,8 +212,9 @@ class DesktopController extends Controller
                 if ($shift->status !== Shift::STATUS_CLOSED || $shift->start_approval_status !== Shift::APPROVAL_APPROVED) {
                     abort(422, 'لا يمكن اعتماد الوردية نهائياً قبل إغلاقها والموافقة على بدئها.');
                 }
-                if ($shift->approval_status !== Shift::APPROVAL_PENDING && $data['status'] !== 'approved') {
-                    abort(422, 'تمت مراجعة الوردية نهائياً مسبقاً.');
+                if ($shift->approval_status !== Shift::APPROVAL_PENDING
+                    && $shift->approval_status !== $data['status']) {
+                    abort(422, 'تمت مراجعة الوردية بحالة مختلفة؛ أعد تحميل القائمة قبل المحاولة.');
                 }
                 if ($shift->approval_status === Shift::APPROVAL_PENDING) {
                     if ($data['status'] === 'approved') {
@@ -269,52 +289,88 @@ class DesktopController extends Controller
     public function approveBatch(Request $request)
     {
         $data = $request->validate([
-            'type' => ['required', Rule::in(['invoice', 'voucher', 'shift', 'transfer'])],
+            'type' => ['required', Rule::in(['invoice', 'voucher', 'shift', 'shift_start', 'transfer'])],
             'ids' => ['required', 'array', 'min:1'],
             'ids.*' => ['integer'],
             'status' => ['required', Rule::in(['approved', 'rejected'])],
         ]);
 
         $approverId = $request->user()->id;
-        $updated = 0;
-
-        DB::transaction(function () use ($data, $approverId, &$updated) {
-            if ($data['type'] === 'invoice') {
-                $updated = PendingInvoice::whereIn('id', $data['ids'])
-                    ->where('approval_status', PendingInvoice::STATUS_PENDING)
-                    ->update([
-                        'approval_status' => $data['status'],
-                        'approved_by' => $approverId,
-                        'approved_at' => now(),
-                    ]);
-            } elseif ($data['type'] === 'voucher') {
-                $updated = PendingVoucher::whereIn('id', $data['ids'])
-                    ->where('approval_status', PendingVoucher::STATUS_PENDING)
-                    ->update([
-                        'approval_status' => $data['status'],
-                        'approved_by' => $approverId,
-                        'approved_at' => now(),
-                    ]);
-            } elseif ($data['type'] === 'shift') {
-                $updated = Shift::whereIn('id', $data['ids'])
-                    ->where('approval_status', Shift::APPROVAL_PENDING)
-                    ->where('status', Shift::STATUS_CLOSED)
-                    ->where('start_approval_status', Shift::APPROVAL_APPROVED)
-                    ->update([
-                        'approval_status' => $data['status'],
-                        'approved_by' => $approverId,
-                        'approved_at' => now(),
-                        'settlement_status' => $data['status'] === 'approved' ? 'settled' : 'pending',
-                    ]);
-            } else {
-                $updated = CashboxTransfer::whereIn('id', $data['ids'])
-                    ->where('status', CashboxTransfer::STATUS_PENDING)
-                    ->update([
-                        'status' => $data['status'],
-                        'approved_by' => $approverId,
-                        'approved_at' => now(),
-                    ]);
+        $ids = collect($data['ids'])->map(fn ($id) => (int) $id)->unique()->values();
+        $updated = DB::transaction(function () use ($data, $approverId, $ids) {
+            $type = $data['type'];
+            $status = $data['status'];
+            $rows = match ($type) {
+                'invoice' => PendingInvoice::whereIn('id', $ids)->lockForUpdate()->get(),
+                'voucher' => PendingVoucher::whereIn('id', $ids)->lockForUpdate()->get(),
+                'shift', 'shift_start' => Shift::whereIn('id', $ids)->lockForUpdate()->get(),
+                default => CashboxTransfer::whereIn('id', $ids)->lockForUpdate()->get(),
+            };
+            if ($rows->count() !== $ids->count()) {
+                abort(422, 'لم يتم العثور على كل الحركات المحددة. حدّث القائمة ثم أعد المحاولة.');
             }
+
+            foreach ($rows as $row) {
+                if ($type === 'invoice' || $type === 'voucher') {
+                    if ($row->approval_status !== 'pending' && $row->approval_status !== $status) {
+                        abort(422, 'تغيّرت حالة إحدى الفواتير أو السندات. لم تُعتمد أي حركة من هذه الدفعة.');
+                    }
+                    if ($row->approval_status === 'pending') {
+                        $row->update(['approval_status' => $status, 'approved_by' => $approverId, 'approved_at' => now()]);
+                    }
+                    continue;
+                }
+
+                if ($type === 'shift_start') {
+                    if ($row->status !== Shift::STATUS_OPEN
+                        || ($row->start_approval_status !== Shift::APPROVAL_PENDING
+                            && $row->start_approval_status !== $status)) {
+                        abort(422, 'إحدى الورديات لم تعد طلب بدء معلقاً. لم تُعتمد أي حركة من هذه الدفعة.');
+                    }
+                    if ($row->start_approval_status === Shift::APPROVAL_PENDING) {
+                        $row->update(['start_approval_status' => $status, 'start_approved_by' => $approverId, 'start_approved_at' => now()]);
+                    }
+                    continue;
+                }
+
+                if ($type === 'shift') {
+                    if ($row->status !== Shift::STATUS_CLOSED
+                        || $row->start_approval_status !== Shift::APPROVAL_APPROVED
+                        || ($row->approval_status !== Shift::APPROVAL_PENDING && $row->approval_status !== $status)) {
+                        abort(422, 'إحدى الورديات ليست جاهزة للاعتماد النهائي. لم تُعتمد أي حركة من هذه الدفعة.');
+                    }
+                    if ($row->approval_status === Shift::APPROVAL_PENDING) {
+                        if ($status === 'approved') {
+                            foreach (['GENERAL_SYP' => 'SYP', 'GENERAL_USD' => 'USD', 'SHAM_SYP' => 'SYP', 'SHAM_USD' => 'USD'] as $code => $currency) {
+                                $uuid = Uuid::uuid5(Uuid::NAMESPACE_URL, $row->uuid . ':settle:' . $code . ':' . $row->account_id)->toString();
+                                $balance = (float) WorkerWalletEntry::where('account_id', $row->account_id)
+                                    ->where('shift_id', $row->id)->where('cashbox_code', $code)->where('currency', $currency)
+                                    ->where('kind', '!=', 'shift_settlement')->sum('amount');
+                                WorkerWalletEntry::firstOrCreate(['uuid' => $uuid], [
+                                    'account_id' => $row->account_id, 'shift_id' => $row->id,
+                                    'cashbox_code' => $code, 'currency' => $currency, 'amount' => -$balance,
+                                    'kind' => 'shift_settlement', 'reference' => $row->uuid,
+                                    'memo' => 'تحويل رصيد المحفظة إلى صندوق الديسكتوب', 'occurred_at' => now(),
+                                ]);
+                            }
+                        }
+                        $row->update([
+                            'approval_status' => $status, 'approved_by' => $approverId, 'approved_at' => now(),
+                            'settlement_status' => $status === 'approved' ? 'settled' : $row->settlement_status,
+                        ]);
+                    }
+                    continue;
+                }
+
+                if ($row->status !== CashboxTransfer::STATUS_PENDING && $row->status !== $status) {
+                    abort(422, 'تغيّرت حالة إحدى المناقلات. لم تُعتمد أي حركة من هذه الدفعة.');
+                }
+                if ($row->status === CashboxTransfer::STATUS_PENDING) {
+                    $row->update(['status' => $status, 'approved_by' => $approverId, 'approved_at' => now()]);
+                }
+            }
+
+            return $rows->count();
         });
 
         return response()->json([

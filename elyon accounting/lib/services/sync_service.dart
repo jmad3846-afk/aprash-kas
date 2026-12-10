@@ -84,7 +84,8 @@ class SyncService {
   Future<void> saveCashbox(String value) => db.saveSetting(keyCashbox, value);
 
   Future<String?> _setting(String key) async {
-    final rows = await db.rows('SELECT value FROM app_settings WHERE key=?', [Variable(key)]);
+    final rows = await db
+        .rows('SELECT value FROM app_settings WHERE key=?', [Variable(key)]);
     if (rows.isEmpty) return null;
     final v = '${rows.first['value']}';
     return v.isEmpty ? null : v;
@@ -159,11 +160,15 @@ class SyncService {
     }
     final kind = _mapInvoiceKind('${invoice['type']}');
     final currencyCode = '${invoice['currency'] ?? await currency()}';
-    final wallet = _walletFor(currencyCode, '${invoice['cashbox'] ?? await cashbox()}');
+    final wallet =
+        _walletFor(currencyCode, '${invoice['cashbox'] ?? await cashbox()}');
     final personId = await _resolvePerson(invoice);
     final items = await _resolveInvoiceItems(invoice);
     final total = (invoice['total_amount'] as num?)?.toDouble() ??
-        items.fold<double>(0, (s, i) => s + ((i['quantity'] as num) * (i['price'] as num)).toDouble());
+        items.fold<double>(
+            0,
+            (s, i) =>
+                s + ((i['quantity'] as num) * (i['price'] as num)).toDouble());
     final paymentType = '${invoice['payment_type'] ?? 'cash'}';
     final accountRole = '${(invoice['account'] as Map?)?['role'] ?? ''}';
     final deferWalletCash = accountRole == 'worker' || accountRole == 'station';
@@ -180,15 +185,15 @@ class SyncService {
             };
           }).toList()
         : paymentType == 'cash'
-        ? [
-            {
-              'wallet': wallet,
-              'amount': total,
-              'invoice_amount': total,
-              'exchange_rate': null,
-            }
-          ]
-        : <Map<String, Object?>>[];
+            ? [
+                {
+                  'wallet': wallet,
+                  'amount': total,
+                  'invoice_amount': total,
+                  'exchange_rate': null,
+                }
+              ]
+            : <Map<String, Object?>>[];
 
     final notes = _movementNotes(invoice);
 
@@ -230,7 +235,8 @@ class SyncService {
     final type = '${voucher['type']}';
     final amount = (voucher['amount'] as num).toDouble();
     final currencyCode = '${voucher['currency'] ?? await currency()}';
-    final wallet = _walletFor(currencyCode, '${voucher['cashbox'] ?? await cashbox()}');
+    final wallet =
+        _walletFor(currencyCode, '${voucher['cashbox'] ?? await cashbox()}');
     final notes = _movementNotes(voucher);
 
     int? localId;
@@ -239,7 +245,8 @@ class SyncService {
     await db.transaction(() async {
       switch (type) {
         case 'expense':
-          final category = await db.ensureExpenseCategory(mobileExpenseCategory);
+          final category =
+              await db.ensureExpenseCategory(mobileExpenseCategory);
           await db.saveExpense(
             category: category,
             amount: amount,
@@ -251,7 +258,8 @@ class SyncService {
           localId = await _latestId('expenses');
           break;
         case 'income':
-          final category = await db.ensureRevenueCategory(mobileRevenueCategory);
+          final category =
+              await db.ensureRevenueCategory(mobileRevenueCategory);
           await db.saveRevenue(
             amount,
             currencyCode,
@@ -314,9 +322,13 @@ class SyncService {
       await _confirmWithServer(serverType, serverId);
       return 'الوردية مُدخلة مسبقاً — تم تأكيد السيرفر.';
     }
-    final approvalResponse = await api.approve(type: serverType, id: serverId, status: 'approved');
-    final walletSettlement = (approvalResponse['wallet_settlement'] as List? ?? [])
-        .whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
+    final approvalResponse =
+        await api.approve(type: serverType, id: serverId, status: 'approved');
+    final walletSettlement =
+        (approvalResponse['wallet_settlement'] as List? ?? [])
+            .whereType<Map>()
+            .map((e) => Map<String, dynamic>.from(e))
+            .toList();
     final startedAt = '${shift['started_at'] ?? ''}';
     final closedAt = '${shift['closed_at'] ?? ''}';
     final worker = '${shift['worker_name'] ?? ''}';
@@ -361,7 +373,8 @@ class SyncService {
           Variable(summaryJson),
         ],
       );
-      localId = (await db.rows('SELECT last_insert_rowid() AS id')).first['id'] as int;
+      localId = (await db.rows('SELECT last_insert_rowid() AS id')).first['id']
+          as int;
       final readings = (shift['readings'] as List?) ?? [];
       for (final r in readings) {
         if (r is! Map) continue;
@@ -390,7 +403,14 @@ class SyncService {
         if (amount.abs() <= 0.000001) continue;
         await db.exec(
           'INSERT INTO cash_movements(kind,amount,currency,cashbox,memo) VALUES(?,?,?,?,?)',
-          [const Variable('تسوية محفظة وردية'), Variable(amount), Variable('${row['currency']}'), Variable('${row['cashbox_code']}'), Variable('تحويل من محفظة ${shift['worker_name'] ?? ''} عند اعتماد الوردية ${shift['uuid'] ?? ''}')],
+          [
+            const Variable('تسوية محفظة وردية'),
+            Variable(amount),
+            Variable('${row['currency']}'),
+            Variable('${row['cashbox_code']}'),
+            Variable(
+                'تحويل من محفظة ${shift['worker_name'] ?? ''} عند اعتماد الوردية ${shift['uuid'] ?? ''}')
+          ],
         );
       }
       await db.recordSyncApproval(
@@ -405,7 +425,11 @@ class SyncService {
     await _confirmWithServer(serverType, serverId);
     await db.exec(
       'UPDATE shift_archives SET approval_status=? , settlement_status=? WHERE server_id=?',
-      [const Variable('approved'), const Variable('settled'), Variable(serverId)],
+      [
+        const Variable('approved'),
+        const Variable('settled'),
+        Variable(serverId)
+      ],
     );
     return 'تم نقل أرصدة المحفظة إلى صناديق الديسكتوب واعتماد الوردية وأرشفتها.';
   }
@@ -441,7 +465,8 @@ class SyncService {
           Variable(-amount),
           Variable(kind),
           Variable('من $from إلى $to • $notes'),
-          Variable('${transfer['created_at'] ?? DateTime.now().toIso8601String()}'),
+          Variable(
+              '${transfer['created_at'] ?? DateTime.now().toIso8601String()}'),
           const Variable('approved'),
         ],
       );
@@ -455,7 +480,8 @@ class SyncService {
           Variable(amount),
           Variable('transfer_in'),
           Variable('من $from إلى $to • $notes'),
-          Variable('${transfer['created_at'] ?? DateTime.now().toIso8601String()}'),
+          Variable(
+              '${transfer['created_at'] ?? DateTime.now().toIso8601String()}'),
           const Variable('approved'),
         ],
       );
@@ -510,7 +536,8 @@ class SyncService {
   Future<int> _resolvePerson(Map<String, dynamic> movement) async {
     final partyId = movement['party_id'];
     if (partyId != null) {
-      final rows = await db.rows('SELECT id FROM persons WHERE id=?', [partyId]);
+      final rows =
+          await db.rows('SELECT id FROM persons WHERE id=?', [partyId]);
       if (rows.isNotEmpty) return (rows.first['id'] as num).toInt();
       // fallback بالاسم من علاقة party
       final name = _partyName(movement);
@@ -546,7 +573,8 @@ class SyncService {
 
       Map<String, Object?>? product;
       if (itemId != null) {
-        final rows = await db.rows('SELECT * FROM products WHERE id=?', [itemId]);
+        final rows =
+            await db.rows('SELECT * FROM products WHERE id=?', [itemId]);
         if (rows.isNotEmpty) product = rows.first;
       }
       product ??= await db.findProductByName(itemName);
@@ -596,7 +624,8 @@ class SyncService {
   }
 
   Future<int> _latestId(String table) async {
-    final rows = await db.rows('SELECT id FROM $table ORDER BY id DESC LIMIT 1');
+    final rows =
+        await db.rows('SELECT id FROM $table ORDER BY id DESC LIMIT 1');
     if (rows.isEmpty) return 0;
     return (rows.first['id'] as num).toInt();
   }
@@ -619,9 +648,10 @@ class SyncService {
   Future<({List<Map<String, dynamic>> accounts, List<String> roles})>
       fetchManagedAccounts() async {
     final data = await api.fetchManagedAccounts();
-    final accounts = (data['accounts'] as List?)?.cast<Map<String, dynamic>>() ?? const [];
-    final roles =
-        (data['roles'] as List?)?.map((e) => '$e').toList() ?? const ['admin', 'station', 'worker'];
+    final accounts =
+        (data['accounts'] as List?)?.cast<Map<String, dynamic>>() ?? const [];
+    final roles = (data['roles'] as List?)?.map((e) => '$e').toList() ??
+        const ['admin', 'station', 'worker'];
     return (accounts: accounts, roles: roles);
   }
 
@@ -689,11 +719,13 @@ class SyncService {
     final url = await serverUrl();
     final authToken = await token();
     if (authToken == null || authToken.isEmpty) {
-      throw SyncApiException('سجّل دخول المدير إلى السيرفر من شاشة المزامنة أولاً.');
+      throw SyncApiException(
+          'سجّل دخول المدير إلى السيرفر من شاشة المزامنة أولاً.');
     }
     api.updateConfig(baseUrl: url, token: authToken);
 
-    final boxes = await db.rows('SELECT code,name FROM cashboxes ORDER BY code');
+    final boxes =
+        await db.rows('SELECT code,name FROM cashboxes ORDER BY code');
     final cashTotals = <String, Map<String, dynamic>>{};
     for (final box in boxes) {
       final code = '${box['code']}';
@@ -710,28 +742,34 @@ class SyncService {
     for (final row in cashRows) {
       final code = '${row['cashbox']}';
       final currencyCode = '${row['currency']}';
-      final entry = cashTotals.putIfAbsent(code, () => {
-            'code': code,
-            'name': code,
-            'balance_syp': 0.0,
-            'balance_usd': 0.0,
-          });
+      final entry = cashTotals.putIfAbsent(
+          code,
+          () => {
+                'code': code,
+                'name': code,
+                'balance_syp': 0.0,
+                'balance_usd': 0.0,
+              });
       final key = currencyCode == 'USD' ? 'balance_usd' : 'balance_syp';
-      entry[key] = (entry[key] as num).toDouble() + ((row['balance'] as num?)?.toDouble() ?? 0);
+      entry[key] = (entry[key] as num).toDouble() +
+          ((row['balance'] as num?)?.toDouble() ?? 0);
     }
     final walletRows = await db.rows(
       "SELECT cashbox_code,currency,SUM(amount) balance FROM worker_wallet_ledger WHERE approval_status='approved' GROUP BY cashbox_code,currency",
     );
     for (final row in walletRows) {
       final code = '${row['cashbox_code']}';
-      final entry = cashTotals.putIfAbsent(code, () => {
-            'code': code,
-            'name': code,
-            'balance_syp': 0.0,
-            'balance_usd': 0.0,
-          });
+      final entry = cashTotals.putIfAbsent(
+          code,
+          () => {
+                'code': code,
+                'name': code,
+                'balance_syp': 0.0,
+                'balance_usd': 0.0,
+              });
       final key = '${row['currency']}' == 'USD' ? 'balance_usd' : 'balance_syp';
-      entry[key] = (entry[key] as num).toDouble() + ((row['balance'] as num?)?.toDouble() ?? 0);
+      entry[key] = (entry[key] as num).toDouble() +
+          ((row['balance'] as num?)?.toDouble() ?? 0);
     }
 
     final warehouseRows = await db.rows(
@@ -749,16 +787,23 @@ class SyncService {
     for (final row in warehouseRows) {
       final id = (row['warehouse_id'] as num).toInt();
       final key = 'desktop_warehouse_$id';
-      final warehouse = warehouses.putIfAbsent(key, () => {
-            'external_id': key,
-            'name': '${row['warehouse_name']}',
-            'legacy_quantity': (row['opening_quantity'] as num?)?.toDouble() ?? 0,
-            'legacy_cost_syp': (row['legacy_cost_syp'] as num?)?.toDouble() ?? 0,
-            'legacy_cost_usd': (row['legacy_cost_usd'] as num?)?.toDouble() ?? 0,
-            'legacy_sale_syp': (row['legacy_sale_syp'] as num?)?.toDouble() ?? 0,
-            'legacy_sale_usd': (row['legacy_sale_usd'] as num?)?.toDouble() ?? 0,
-            'items': <Map<String, dynamic>>[],
-          });
+      final warehouse = warehouses.putIfAbsent(
+          key,
+          () => {
+                'external_id': key,
+                'name': '${row['warehouse_name']}',
+                'legacy_quantity':
+                    (row['opening_quantity'] as num?)?.toDouble() ?? 0,
+                'legacy_cost_syp':
+                    (row['legacy_cost_syp'] as num?)?.toDouble() ?? 0,
+                'legacy_cost_usd':
+                    (row['legacy_cost_usd'] as num?)?.toDouble() ?? 0,
+                'legacy_sale_syp':
+                    (row['legacy_sale_syp'] as num?)?.toDouble() ?? 0,
+                'legacy_sale_usd':
+                    (row['legacy_sale_usd'] as num?)?.toDouble() ?? 0,
+                'items': <Map<String, dynamic>>[],
+              });
       if (row['item_id'] == null) continue;
       (warehouse['items'] as List<Map<String, dynamic>>).add({
         'item_external_id': 'desktop_item_${row['item_id']}',
@@ -883,9 +928,11 @@ class SyncService {
       cashboxes: cashboxPayload,
     );
     return ReferenceSyncResult(
-      partiesSent: (data['parties_received'] as num?)?.toInt() ?? parties.length,
+      partiesSent:
+          (data['parties_received'] as num?)?.toInt() ?? parties.length,
       itemsSent: (data['items_received'] as num?)?.toInt() ?? items.length,
-      warehousesSent: (data['warehouses_received'] as num?)?.toInt() ?? warehouses.length,
+      warehousesSent:
+          (data['warehouses_received'] as num?)?.toInt() ?? warehouses.length,
       message: '${data['message'] ?? 'تم تحديث البيانات المرجعية بنجاح.'}',
     );
   }

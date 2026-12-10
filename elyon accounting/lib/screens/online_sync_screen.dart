@@ -7,7 +7,8 @@ import '../services/sync_service.dart';
 import 'account_management_screen.dart';
 
 /// Helper: safely parse a num from num or String (handles null/empty)
-num? _asNum(dynamic v) => v == null ? null : (v is num ? v : num.tryParse(v.toString().trim()));
+num? _asNum(dynamic v) =>
+    v == null ? null : (v is num ? v : num.tryParse(v.toString().trim()));
 int? _asInt(dynamic v) => _asNum(v)?.toInt();
 
 /// شاشة «الحسابات الواردة والاعتماد» — تجلب الحركات المعلقة من السيرفر
@@ -105,7 +106,8 @@ class _OnlineSyncScreenState extends ConsumerState<OnlineSyncScreen> {
     final pass = _passCtrl.text;
     if (url.isEmpty || user.isEmpty || pass.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('أدخل رابط السيرفر واسم المستخدم وكلمة المرور')),
+        const SnackBar(
+            content: Text('أدخل رابط السيرفر واسم المستخدم وكلمة المرور')),
       );
       return;
     }
@@ -129,7 +131,8 @@ class _OnlineSyncScreenState extends ConsumerState<OnlineSyncScreen> {
       if (!mounted) return;
       setState(() => _loggingIn = false);
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('فشل تسجيل الدخول: $e'), backgroundColor: Colors.red),
+        SnackBar(
+            content: Text('فشل تسجيل الدخول: $e'), backgroundColor: Colors.red),
       );
     }
   }
@@ -139,7 +142,8 @@ class _OnlineSyncScreenState extends ConsumerState<OnlineSyncScreen> {
     final key = 'invoice-$id';
     final confirmed = await _confirm(
       title: 'اعتماد الفاتورة',
-      content: 'سيتم إدخال الفاتورة في قاعدة البيانات المحلية (المخزون + رصيد الطرف + الصندوق) ثم تأكيدها على السيرفر.',
+      content:
+          'سيتم إدخال الفاتورة في قاعدة البيانات المحلية (المخزون + رصيد الطرف + الصندوق) ثم تأكيدها على السيرفر.',
     );
     if (confirmed != true) return;
     setState(() => _busy.add(key));
@@ -151,9 +155,15 @@ class _OnlineSyncScreenState extends ConsumerState<OnlineSyncScreen> {
     } on SyncApiException catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(e.message), backgroundColor: Colors.orange.shade800),
+        SnackBar(
+            content: Text(e.message), backgroundColor: Colors.orange.shade800),
       );
       await _loadPending();
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text('تعذر اعتماد الفاتورة: $e'),
+          backgroundColor: Colors.orange.shade800));
     } finally {
       if (mounted) setState(() => _busy.remove(key));
     }
@@ -164,7 +174,8 @@ class _OnlineSyncScreenState extends ConsumerState<OnlineSyncScreen> {
     final key = 'voucher-$id';
     final confirmed = await _confirm(
       title: 'اعتماد السند',
-      content: 'سيتم إدخال السند في قاعدة البيانات المحلية ثم تأكيده على السيرفر.',
+      content:
+          'سيتم إدخال السند في قاعدة البيانات المحلية ثم تأكيده على السيرفر.',
     );
     if (confirmed != true) return;
     setState(() => _busy.add(key));
@@ -176,9 +187,15 @@ class _OnlineSyncScreenState extends ConsumerState<OnlineSyncScreen> {
     } on SyncApiException catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(e.message), backgroundColor: Colors.orange.shade800),
+        SnackBar(
+            content: Text(e.message), backgroundColor: Colors.orange.shade800),
       );
       await _loadPending();
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text('تعذر اعتماد السند: $e'),
+          backgroundColor: Colors.orange.shade800));
     } finally {
       if (mounted) setState(() => _busy.remove(key));
     }
@@ -187,9 +204,12 @@ class _OnlineSyncScreenState extends ConsumerState<OnlineSyncScreen> {
   Future<void> _approveShift(Map<String, dynamic> shift) async {
     final id = _asInt(shift['id']) ?? 0;
     final key = 'shift-$id';
-    final isStartRequest = shift['status'] == 'open' || shift['closed_at'] == null;
+    final isStartRequest = shift['status'] == 'open' &&
+        shift['start_approval_status'] != 'approved';
     final confirmed = await _confirm(
-      title: isStartRequest ? 'موافقة على بدء الوردية' : 'نقل رصيد الوردية إلى صناديق الديسكتوب',
+      title: isStartRequest
+          ? 'موافقة على بدء الوردية'
+          : 'نقل رصيد الوردية إلى صناديق الديسكتوب',
       content: isStartRequest
           ? 'سيُسمح للعامل ببدء العمل وتسجيل الفواتير والمصروفات بعد المزامنة.'
           : 'سيتم اعتماد الوردية المغلقة ونقل رصيد صناديق محفظتها إلى صناديق الديسكتوب مرة واحدة.',
@@ -197,16 +217,24 @@ class _OnlineSyncScreenState extends ConsumerState<OnlineSyncScreen> {
     if (confirmed != true) return;
     setState(() => _busy.add(key));
     try {
-      final msg = isStartRequest ? await _sync.approveShiftStart(shift) : await _sync.approveShift(shift);
+      final msg = isStartRequest
+          ? await _sync.approveShiftStart(shift)
+          : await _sync.approveShift(shift);
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
       await _loadPending();
     } on SyncApiException catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(e.message), backgroundColor: Colors.orange.shade800),
+        SnackBar(
+            content: Text(e.message), backgroundColor: Colors.orange.shade800),
       );
       await _loadPending();
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text('تعذر معالجة الوردية: $e'),
+          backgroundColor: Colors.orange.shade800));
     } finally {
       if (mounted) setState(() => _busy.remove(key));
     }
@@ -229,9 +257,15 @@ class _OnlineSyncScreenState extends ConsumerState<OnlineSyncScreen> {
     } on SyncApiException catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(e.message), backgroundColor: Colors.orange.shade800),
+        SnackBar(
+            content: Text(e.message), backgroundColor: Colors.orange.shade800),
       );
       await _loadPending();
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text('تعذر اعتماد المناقلة: $e'),
+          backgroundColor: Colors.orange.shade800));
     } finally {
       if (mounted) setState(() => _busy.remove(key));
     }
@@ -246,7 +280,8 @@ class _OnlineSyncScreenState extends ConsumerState<OnlineSyncScreen> {
     try {
       await _sync.rejectMovement(type, id);
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('تم الرفض')));
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('تم الرفض')));
       await _loadPending();
     } on SyncApiException catch (e) {
       if (!mounted) return;
@@ -257,63 +292,111 @@ class _OnlineSyncScreenState extends ConsumerState<OnlineSyncScreen> {
   }
 
   Future<void> _approveAll(Map<String, dynamic> account) async {
-    final invoices = (account['invoices'] as List? ?? []).cast<Map<String, dynamic>>();
-    final vouchers = (account['vouchers'] as List? ?? []).cast<Map<String, dynamic>>();
-    final shifts = (account['shifts'] as List? ?? []).cast<Map<String, dynamic>>();
-    final transfers = (account['transfers'] as List? ?? []).cast<Map<String, dynamic>>();
-    final total = invoices.length + vouchers.length + shifts.length + transfers.length;
+    final invoices =
+        (account['invoices'] as List? ?? []).cast<Map<String, dynamic>>();
+    final vouchers =
+        (account['vouchers'] as List? ?? []).cast<Map<String, dynamic>>();
+    final shifts =
+        (account['shifts'] as List? ?? []).cast<Map<String, dynamic>>();
+    final transfers =
+        (account['transfers'] as List? ?? []).cast<Map<String, dynamic>>();
+    final actionableShifts = shifts
+        .where((shift) =>
+            (shift['status'] == 'open' &&
+                shift['start_approval_status'] != 'approved') ||
+            (shift['status'] == 'closed' &&
+                shift['approval_status'] == 'pending'))
+        .length;
+    final total =
+        invoices.length + vouchers.length + actionableShifts + transfers.length;
     if (total == 0) return;
     final confirmed = await _confirm(
       title: 'اعتماد الكل',
-      content: 'سيتم اعتماد $total حركة لهذا الحساب دفعة واحدة (إدخال محلي + تأكيد سيرفر).',
+      content:
+          'سيتم اعتماد $total حركة لهذا الحساب دفعة واحدة (إدخال محلي + تأكيد سيرفر).',
     );
     if (confirmed != true) return;
 
-    var ok = 0;
-    var failed = 0;
-    for (final inv in invoices) {
-      try {
-        await _sync.approveInvoice(inv);
-        ok++;
-      } catch (_) {
-        failed++;
-      }
-    }
-    for (final vou in vouchers) {
-      try {
-        await _sync.approveVoucher(vou);
-        ok++;
-      } catch (_) {
-        failed++;
-      }
-    }
-    for (final sh in shifts) {
-      try {
-        if (sh['status'] == 'open' || sh['closed_at'] == null) {
-          await _sync.approveShiftStart(sh);
-        } else {
-          await _sync.approveShift(sh);
+    final startRequests = shifts.where((shift) =>
+        shift['status'] == 'open' &&
+        shift['start_approval_status'] != 'approved');
+    final closedShifts = shifts.where((shift) =>
+        shift['status'] == 'closed' && shift['approval_status'] == 'pending');
+    final operations = <(String, String, Future<String> Function())>[
+      for (final shift in startRequests)
+        (
+          'shift-${shift['id']}',
+          'بدء الوردية ${shift['id']}',
+          () => _sync.approveShiftStart(shift)
+        ),
+      for (final invoice in invoices)
+        (
+          'invoice-${invoice['id']}',
+          'الفاتورة ${invoice['id']}',
+          () => _sync.approveInvoice(invoice)
+        ),
+      for (final voucher in vouchers)
+        (
+          'voucher-${voucher['id']}',
+          'السند ${voucher['id']}',
+          () => _sync.approveVoucher(voucher)
+        ),
+      for (final transfer in transfers)
+        (
+          'transfer-${transfer['id']}',
+          'المناقلة ${transfer['id']}',
+          () => _sync.approveTransfer(transfer)
+        ),
+      for (final shift in closedShifts)
+        (
+          'shift-${shift['id']}',
+          'الوردية ${shift['id']}',
+          () => _sync.approveShift(shift)
+        ),
+    ];
+    setState(() => _busy.addAll(operations.map((operation) => operation.$1)));
+    var succeeded = 0;
+    final failures = <String>[];
+    try {
+      for (final operation in operations) {
+        try {
+          await operation.$3();
+          succeeded++;
+        } catch (error) {
+          failures.add('${operation.$2}: $error');
         }
-        ok++;
-      } catch (_) {
-        failed++;
       }
-    }
-    for (final tr in transfers) {
-      try {
-        await _sync.approveTransfer(tr);
-        ok++;
-      } catch (_) {
-        failed++;
+    } finally {
+      if (mounted) {
+        setState(
+            () => _busy.removeAll(operations.map((operation) => operation.$1)));
       }
     }
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text('تم اعتماد $ok حركة${failed > 0 ? ' — فشل $failed' : ''}'),
-        backgroundColor: failed > 0 ? Colors.orange.shade800 : Colors.green,
-      ),
-    );
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      content: Text(failures.isEmpty
+          ? 'تم اعتماد $succeeded حركة بنجاح.'
+          : 'تم اعتماد $succeeded من ${operations.length} حركة، وتعذر اعتماد ${failures.length}.'),
+      backgroundColor: failures.isEmpty ? Colors.green : Colors.orange.shade800,
+    ));
+    if (failures.isNotEmpty) {
+      await showDialog<void>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('تعذر اعتماد بعض الحركات'),
+          content: SizedBox(
+            width: 520,
+            child: SingleChildScrollView(
+                child: SelectableText(failures.join('\n\n'))),
+          ),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(context),
+                child: const Text('إغلاق'))
+          ],
+        ),
+      );
+    }
     await _loadPending();
   }
 
@@ -324,8 +407,12 @@ class _OnlineSyncScreenState extends ConsumerState<OnlineSyncScreen> {
         title: Text(title),
         content: Text(content),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('إلغاء')),
-          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('متابعة')),
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('إلغاء')),
+          FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('متابعة')),
         ],
       ),
     );
@@ -396,12 +483,16 @@ class _OnlineSyncScreenState extends ConsumerState<OnlineSyncScreen> {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  const Icon(Icons.cloud_sync_outlined, size: 48, color: Colors.teal),
+                  const Icon(Icons.cloud_sync_outlined,
+                      size: 48, color: Colors.teal),
                   const SizedBox(height: 12),
                   Text(
                     'تسجيل دخول المدير',
                     textAlign: TextAlign.center,
-                    style: Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.bold),
+                    style: Theme.of(context)
+                        .textTheme
+                        .titleLarge
+                        ?.copyWith(fontWeight: FontWeight.bold),
                   ),
                   const SizedBox(height: 6),
                   Text(
@@ -411,7 +502,9 @@ class _OnlineSyncScreenState extends ConsumerState<OnlineSyncScreen> {
                   ),
                   if (_error != null) ...[
                     const SizedBox(height: 12),
-                    Text(_error!, style: const TextStyle(color: Colors.red), textAlign: TextAlign.center),
+                    Text(_error!,
+                        style: const TextStyle(color: Colors.red),
+                        textAlign: TextAlign.center),
                   ],
                   const SizedBox(height: 20),
                   TextField(
@@ -444,7 +537,11 @@ class _OnlineSyncScreenState extends ConsumerState<OnlineSyncScreen> {
                   FilledButton.icon(
                     onPressed: _loggingIn ? null : _login,
                     icon: _loggingIn
-                        ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                        ? const SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(
+                                strokeWidth: 2, color: Colors.white))
                         : const Icon(Icons.login),
                     label: Text(_loggingIn ? 'جارٍ الدخول...' : 'دخول'),
                   ),
@@ -470,7 +567,8 @@ class _OnlineSyncScreenState extends ConsumerState<OnlineSyncScreen> {
             const SizedBox(height: 12),
             Text(_error!, textAlign: TextAlign.center),
             const SizedBox(height: 16),
-            FilledButton(onPressed: _loadPending, child: const Text('إعادة المحاولة')),
+            FilledButton(
+                onPressed: _loadPending, child: const Text('إعادة المحاولة')),
           ],
         ),
       );
@@ -481,11 +579,17 @@ class _OnlineSyncScreenState extends ConsumerState<OnlineSyncScreen> {
         child: ListView(
           children: [
             const SizedBox(height: 120),
-            Icon(Icons.check_circle_outline, size: 56, color: Colors.green.shade400),
+            Icon(Icons.check_circle_outline,
+                size: 56, color: Colors.green.shade400),
             const SizedBox(height: 12),
-            const Center(child: Text('لا توجد حركات معلقة', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold))),
+            const Center(
+                child: Text('لا توجد حركات معلقة',
+                    style:
+                        TextStyle(fontSize: 18, fontWeight: FontWeight.bold))),
             const SizedBox(height: 6),
-            Center(child: Text('كل حركات الموبايل تمت مراجعتها', style: Theme.of(context).textTheme.bodySmall)),
+            Center(
+                child: Text('كل حركات الموبايل تمت مراجعتها',
+                    style: Theme.of(context).textTheme.bodySmall)),
           ],
         ),
       );
@@ -500,8 +604,12 @@ class _OnlineSyncScreenState extends ConsumerState<OnlineSyncScreen> {
               width: double.infinity,
               margin: const EdgeInsets.fromLTRB(16, 8, 16, 0),
               padding: const EdgeInsets.all(10),
-              decoration: BoxDecoration(color: Colors.orange.shade50, borderRadius: BorderRadius.circular(10)),
-              child: Text(_error!, style: TextStyle(color: Colors.orange.shade900, fontSize: 13)),
+              decoration: BoxDecoration(
+                  color: Colors.orange.shade50,
+                  borderRadius: BorderRadius.circular(10)),
+              child: Text(_error!,
+                  style:
+                      TextStyle(color: Colors.orange.shade900, fontSize: 13)),
             ),
           TabBar(
             isScrollable: true,
@@ -515,16 +623,17 @@ class _OnlineSyncScreenState extends ConsumerState<OnlineSyncScreen> {
           Expanded(
             child: TabBarView(
               children: [
-                for (final a in _accounts) _AccountPendingView(
-                  account: a,
-                  busy: _busy,
-                  onApproveInvoice: _approveInvoice,
-                  onApproveVoucher: _approveVoucher,
-                  onApproveShift: _approveShift,
-                  onApproveTransfer: _approveTransfer,
-                  onReject: _reject,
-                  onApproveAll: () => _approveAll(a),
-                ),
+                for (final a in _accounts)
+                  _AccountPendingView(
+                    account: a,
+                    busy: _busy,
+                    onApproveInvoice: _approveInvoice,
+                    onApproveVoucher: _approveVoucher,
+                    onApproveShift: _approveShift,
+                    onApproveTransfer: _approveTransfer,
+                    onReject: _reject,
+                    onApproveAll: () => _approveAll(a),
+                  ),
               ],
             ),
           ),
@@ -538,7 +647,9 @@ class _OnlineSyncScreenState extends ConsumerState<OnlineSyncScreen> {
       final result = await _sync.pushReferenceData();
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('${result.message} (${result.partiesSent} طرف، ${result.itemsSent} مادة، ${result.warehousesSent} مستودع)')),
+        SnackBar(
+            content: Text(
+                '${result.message} (${result.partiesSent} طرف، ${result.itemsSent} مادة، ${result.warehousesSent} مستودع)')),
       );
     } on SyncApiException catch (e) {
       if (!mounted) return;
@@ -566,12 +677,18 @@ class _AccountTabLabel extends StatelessWidget {
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        Text(station.isNotEmpty ? station : name, style: const TextStyle(fontSize: 13)),
+        Text(station.isNotEmpty ? station : name,
+            style: const TextStyle(fontSize: 13)),
         const SizedBox(width: 6),
         Container(
           padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
-          decoration: BoxDecoration(color: Colors.teal, borderRadius: BorderRadius.circular(10)),
-          child: Text('$total', style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold)),
+          decoration: BoxDecoration(
+              color: Colors.teal, borderRadius: BorderRadius.circular(10)),
+          child: Text('$total',
+              style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 11,
+                  fontWeight: FontWeight.bold)),
         ),
       ],
     );
@@ -603,10 +720,25 @@ class _AccountPendingView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final invoices = (account['invoices'] as List? ?? []).cast<Map<String, dynamic>>();
-    final vouchers = (account['vouchers'] as List? ?? []).cast<Map<String, dynamic>>();
-    final shifts = (account['shifts'] as List? ?? []).cast<Map<String, dynamic>>();
-    final transfers = (account['transfers'] as List? ?? []).cast<Map<String, dynamic>>();
+    final invoices =
+        (account['invoices'] as List? ?? []).cast<Map<String, dynamic>>();
+    final vouchers =
+        (account['vouchers'] as List? ?? []).cast<Map<String, dynamic>>();
+    final shifts =
+        (account['shifts'] as List? ?? []).cast<Map<String, dynamic>>();
+    final transfers =
+        (account['transfers'] as List? ?? []).cast<Map<String, dynamic>>();
+
+    final visibleShiftIds =
+        shifts.map((shift) => _asInt(shift['id'])).whereType<int>().toSet();
+    bool belongsToVisibleShift(Map<String, dynamic> row) =>
+        visibleShiftIds.contains(_asInt(row['shift_id']));
+    final looseInvoices =
+        invoices.where((row) => !belongsToVisibleShift(row)).toList();
+    final looseVouchers =
+        vouchers.where((row) => !belongsToVisibleShift(row)).toList();
+    final looseTransfers =
+        transfers.where((row) => !belongsToVisibleShift(row)).toList();
 
     return RefreshIndicator(
       onRefresh: () async {},
@@ -622,58 +754,113 @@ class _AccountPendingView extends StatelessWidget {
                 ),
               ),
               FilledButton.tonalIcon(
-                onPressed: invoices.isEmpty && vouchers.isEmpty && shifts.isEmpty && transfers.isEmpty ? null : onApproveAll,
+                onPressed: invoices.isEmpty &&
+                        vouchers.isEmpty &&
+                        shifts.isEmpty &&
+                        transfers.isEmpty
+                    ? null
+                    : onApproveAll,
                 icon: const Icon(Icons.done_all, size: 18),
                 label: const Text('اعتماد الكل'),
               ),
             ],
           ),
           const SizedBox(height: 8),
-          if (invoices.isEmpty && vouchers.isEmpty && shifts.isEmpty && transfers.isEmpty)
+          if (invoices.isEmpty &&
+              vouchers.isEmpty &&
+              shifts.isEmpty &&
+              transfers.isEmpty)
             const Padding(
               padding: EdgeInsets.all(40),
               child: Center(child: Text('لا توجد حركات لهذا الحساب')),
             )
           else ...[
-            if (invoices.isNotEmpty) ...[
-              _SectionHeader('الفواتير (${invoices.length})', Icons.receipt_long),
-              for (final inv in invoices) _InvoiceCard(
-                invoice: inv,
-                busy: busy.contains('invoice-${inv['id']}'),
-                onApprove: () => onApproveInvoice(inv),
-                onReject: () => onReject('invoice', _asInt(inv['id']) ?? 0, 'الفاتورة'),
-              ),
+            if (looseInvoices.isNotEmpty) ...[
+              _SectionHeader(
+                  'الفواتير (${looseInvoices.length})', Icons.receipt_long),
+              for (final inv in looseInvoices)
+                _InvoiceCard(
+                  invoice: inv,
+                  busy: busy.contains('invoice-${inv['id']}'),
+                  onApprove: () => onApproveInvoice(inv),
+                  onReject: () =>
+                      onReject('invoice', _asInt(inv['id']) ?? 0, 'الفاتورة'),
+                ),
             ],
-            if (vouchers.isNotEmpty) ...[
-              _SectionHeader('السندات (${vouchers.length})', Icons.request_quote),
-              for (final vou in vouchers) _VoucherCard(
-                voucher: vou,
-                busy: busy.contains('voucher-${vou['id']}'),
-                onApprove: () => onApproveVoucher(vou),
-                onReject: () => onReject('voucher', _asInt(vou['id']) ?? 0, 'السند'),
-              ),
+            if (looseVouchers.isNotEmpty) ...[
+              _SectionHeader(
+                  'السندات (${looseVouchers.length})', Icons.request_quote),
+              for (final vou in looseVouchers)
+                _VoucherCard(
+                  voucher: vou,
+                  busy: busy.contains('voucher-${vou['id']}'),
+                  onApprove: () => onApproveVoucher(vou),
+                  onReject: () =>
+                      onReject('voucher', _asInt(vou['id']) ?? 0, 'السند'),
+                ),
             ],
             if (shifts.isNotEmpty) ...[
               _SectionHeader('الورديات (${shifts.length})', Icons.history),
-              for (final sh in shifts) _ShiftCard(
-                shift: sh,
-                busy: busy.contains('shift-${sh['id']}'),
-                onApprove: () => onApproveShift(sh),
-                onReject: () => onReject(
-                  sh['status'] == 'open' || sh['closed_at'] == null ? 'shift_start' : 'shift',
-                  _asInt(sh['id']) ?? 0,
-                  sh['status'] == 'open' || sh['closed_at'] == null ? 'طلب بدء الوردية' : 'الوردية',
+              for (final sh in shifts)
+                _ShiftCard(
+                  shift: sh,
+                  activities: [
+                    for (final inv in invoices.where(
+                        (row) => _asInt(row['shift_id']) == _asInt(sh['id'])))
+                      _InvoiceCard(
+                        invoice: inv,
+                        busy: busy.contains('invoice-${inv['id']}'),
+                        onApprove: () => onApproveInvoice(inv),
+                        onReject: () => onReject(
+                            'invoice', _asInt(inv['id']) ?? 0, 'الفاتورة'),
+                      ),
+                    for (final vou in vouchers.where(
+                        (row) => _asInt(row['shift_id']) == _asInt(sh['id'])))
+                      _VoucherCard(
+                        voucher: vou,
+                        busy: busy.contains('voucher-${vou['id']}'),
+                        onApprove: () => onApproveVoucher(vou),
+                        onReject: () => onReject(
+                            'voucher', _asInt(vou['id']) ?? 0, 'السند'),
+                      ),
+                    for (final tr in transfers.where(
+                        (row) => _asInt(row['shift_id']) == _asInt(sh['id'])))
+                      _TransferCard(
+                        transfer: tr,
+                        busy: busy.contains('transfer-${tr['id']}'),
+                        onApprove: () => onApproveTransfer(tr),
+                        onReject: () => onReject(
+                            'transfer', _asInt(tr['id']) ?? 0, 'المناقلة'),
+                      ),
+                  ],
+                  accountInfo:
+                      account['account'] as Map<String, dynamic>? ?? const {},
+                  busy: busy.contains('shift-${sh['id']}'),
+                  onApprove: () => onApproveShift(sh),
+                  onReject: () => onReject(
+                    sh['status'] == 'open' &&
+                            sh['start_approval_status'] != 'approved'
+                        ? 'shift_start'
+                        : 'shift',
+                    _asInt(sh['id']) ?? 0,
+                    sh['status'] == 'open' &&
+                            sh['start_approval_status'] != 'approved'
+                        ? 'طلب بدء الوردية'
+                        : 'الوردية',
+                  ),
                 ),
-              ),
             ],
-            if (transfers.isNotEmpty) ...[
-              _SectionHeader('المناقلات (${transfers.length})', Icons.swap_horiz),
-              for (final tr in transfers) _TransferCard(
-                transfer: tr,
-                busy: busy.contains('transfer-${tr['id']}'),
-                onApprove: () => onApproveTransfer(tr),
-                onReject: () => onReject('transfer', _asInt(tr['id']) ?? 0, 'المناقلة'),
-              ),
+            if (looseTransfers.isNotEmpty) ...[
+              _SectionHeader(
+                  'المناقلات (${looseTransfers.length})', Icons.swap_horiz),
+              for (final tr in looseTransfers)
+                _TransferCard(
+                  transfer: tr,
+                  busy: busy.contains('transfer-${tr['id']}'),
+                  onApprove: () => onApproveTransfer(tr),
+                  onReject: () =>
+                      onReject('transfer', _asInt(tr['id']) ?? 0, 'المناقلة'),
+                ),
             ],
           ],
         ],
@@ -685,64 +872,501 @@ class _AccountPendingView extends StatelessWidget {
 // ===== بطاقة وردية =====
 class _ShiftCard extends StatelessWidget {
   final Map<String, dynamic> shift;
+  final Map<String, dynamic> accountInfo;
+  final List<Widget> activities;
   final bool busy;
   final VoidCallback onApprove;
   final VoidCallback onReject;
-  const _ShiftCard({required this.shift, required this.busy, required this.onApprove, required this.onReject});
+
+  const _ShiftCard({
+    required this.shift,
+    required this.accountInfo,
+    required this.activities,
+    required this.busy,
+    required this.onApprove,
+    required this.onReject,
+  });
+
+  static const _cashboxes = <String, (String, String)>{
+    'GENERAL_SYP': ('عام سوري', 'ل.س'),
+    'GENERAL_USD': ('عام دولار', 'USD'),
+    'SHAM_SYP': ('شام كاش سوري', 'ل.س'),
+    'SHAM_USD': ('شام كاش دولار', 'USD'),
+  };
+
+  String _dateTime(dynamic raw) {
+    final parsed = DateTime.tryParse('${raw ?? ''}')?.toLocal();
+    if (parsed == null) return '—';
+    String two(int value) => value.toString().padLeft(2, '0');
+    return '${parsed.year}-${two(parsed.month)}-${two(parsed.day)}  ${two(parsed.hour)}:${two(parsed.minute)}';
+  }
+
+  String _duration(DateTime? start, DateTime? end) {
+    if (start == null || end == null) return '—';
+    final totalMinutes = end.difference(start).inMinutes;
+    if (totalMinutes < 0) return '—';
+    final hours = totalMinutes ~/ 60;
+    final minutes = totalMinutes % 60;
+    return hours == 0
+        ? '$minutes د'
+        : '$hours س ${minutes.toString().padLeft(2, '0')} د';
+  }
+
+  String _number(dynamic value, {int decimals = 2}) {
+    final parsed = _asNum(value);
+    if (parsed == null) return (0).toStringAsFixed(decimals);
+    return parsed.toStringAsFixed(decimals);
+  }
+
+  Map<String, dynamic> _map(dynamic value) =>
+      value is Map ? Map<String, dynamic>.from(value) : <String, dynamic>{};
+
   @override
   Widget build(BuildContext context) {
-    final readings = (shift['readings'] as List? ?? []).cast<Map<String, dynamic>>();
-    final startRequest = shift['status'] == 'open' || shift['closed_at'] == null;
+    final readings = (shift['readings'] as List? ?? const [])
+        .whereType<Map>()
+        .map((row) => Map<String, dynamic>.from(row))
+        .toList();
+    final startRequest = shift['status'] == 'open' &&
+        shift['start_approval_status'] != 'approved';
+    final closedShift =
+        shift['status'] == 'closed' && shift['closed_at'] != null;
     final startedAt = DateTime.tryParse('${shift['started_at'] ?? ''}');
     final closedAt = DateTime.tryParse('${shift['closed_at'] ?? ''}');
-    final durationHours = startedAt == null || closedAt == null ? null : closedAt.difference(startedAt).inMinutes / 60;
-    final wallet = Map<String, dynamic>.from(shift['wallet_balances'] as Map? ?? const {});
-    final sales = Map<String, dynamic>.from(shift['sales_totals'] as Map? ?? const {});
-    final byCashbox = Map<String, dynamic>.from(shift['sales_by_cashbox'] as Map? ?? const {});
-    const walletNames = {'GENERAL_SYP':'عام سوري', 'GENERAL_USD':'عام دولار', 'SHAM_SYP':'شام كاش سوري', 'SHAM_USD':'شام كاش دولار'};
+    final wallet = _map(shift['wallet_balances']);
+    final sales = _map(shift['sales_totals']);
+    final received = _map(shift['sales_by_cashbox']);
+    final theme = Theme.of(context);
+    final accountName =
+        (accountInfo['name'] ?? accountInfo['station_name'] ?? 'حساب')
+            .toString();
+    final accountHandle = (accountInfo['username'] ?? '').toString();
+
     return Card(
-      margin: const EdgeInsets.symmetric(vertical: 6),
+      margin: const EdgeInsets.symmetric(vertical: 7),
+      clipBehavior: Clip.antiAlias,
       child: Padding(
-        padding: const EdgeInsets.all(12),
+        padding: const EdgeInsets.all(16),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text('العامل: ${shift['worker_name'] ?? ''} • ${shift['station_name'] ?? ''}', style: const TextStyle(fontWeight: FontWeight.bold)),
-            Text('البدء: ${shift['started_at'] ?? ''} | الإغلاق: ${shift['closed_at'] ?? ''}'),
-            Text('كمية العداد: ${shift['meter_quantity']} | الفرق: ${shift['variance']} (${shift['variance_percent']}%)'),
-            Text('مبيعات: ${shift['sales_syp']} SYP • ${shift['sales_usd']} USD'),
-            if (!startRequest) ...[
-              const Divider(),
-              Text('عدد ساعات الوردية: ${durationHours?.toStringAsFixed(2) ?? '—'}'),
-              Text('عدد الفواتير المباعة في هذه الوردية: ${shift['invoice_count'] ?? 0}'),
-              Text('إجمالي الفواتير: ${sales['SYP'] ?? 0} ل.س • ${sales['USD'] ?? 0} دولار'),
-              const SizedBox(height: 4),
-              const Text('أرصدة المحفظة حسب الصندوق', style: TextStyle(fontWeight: FontWeight.bold)),
-              for (final entry in walletNames.entries)
-                Text('${entry.value}: ${wallet[entry.key] ?? 0} ${entry.key.endsWith('_USD') ? 'USD' : 'SYP'}'),
-              const SizedBox(height: 4),
-              const Text('مبيعات الفواتير المقبوضة حسب الصندوق', style: TextStyle(fontWeight: FontWeight.bold)),
-              for (final entry in walletNames.entries)
-                Text('${entry.value}: ${byCashbox[entry.key] ?? 0} ${entry.key.endsWith('_USD') ? 'USD' : 'SYP'}'),
-            ],
-            if (readings.isNotEmpty) ...[
-              const SizedBox(height: 6),
-              for (final r in readings)
-                Text('  ${r['pump_name']}: ${r['start_reading']} → ${r['end_reading']} = ${r['quantity']} (فرق ${r['variance']})', style: const TextStyle(fontSize: 12)),
-            ],
-            const SizedBox(height: 8),
             Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                FilledButton.icon(onPressed: busy ? null : onApprove, icon: Icon(startRequest ? Icons.check : Icons.move_to_inbox, size: 16), label: Text(busy ? '...' : startRequest ? 'موافقة على بدء الوردية' : 'نقل إلى صناديق الديسكتوب')),
-                const SizedBox(width: 8),
-                OutlinedButton.icon(onPressed: busy ? null : onReject, icon: const Icon(Icons.close, size: 16), label: const Text('رفض')),
+                CircleAvatar(
+                  backgroundColor: startRequest
+                      ? theme.colorScheme.primaryContainer
+                      : theme.colorScheme.tertiaryContainer,
+                  child: Icon(
+                      startRequest
+                          ? Icons.play_arrow_rounded
+                          : Icons.fact_check_outlined,
+                      color: startRequest
+                          ? theme.colorScheme.primary
+                          : theme.colorScheme.tertiary),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 6,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          Text('${shift['worker_name'] ?? accountName}',
+                              style: theme.textTheme.titleMedium
+                                  ?.copyWith(fontWeight: FontWeight.w700)),
+                          _InfoPill(
+                              label: accountName, icon: Icons.badge_outlined),
+                          if (accountHandle.isNotEmpty)
+                            _InfoPill(
+                                label: '@$accountHandle',
+                                icon: Icons.alternate_email),
+                          _InfoPill(
+                            label: startRequest
+                                ? 'طلب بدء وردية'
+                                : closedShift
+                                    ? 'وردية منتهية'
+                                    : 'وردية نشطة',
+                            icon: startRequest
+                                ? Icons.hourglass_top_rounded
+                                : closedShift
+                                    ? Icons.task_alt_rounded
+                                    : Icons.play_circle_outline_rounded,
+                            color: startRequest
+                                ? theme.colorScheme.primaryContainer
+                                : theme.colorScheme.tertiaryContainer,
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 7),
+                      Wrap(
+                        spacing: 16,
+                        runSpacing: 5,
+                        children: [
+                          _Timestamp(
+                              label: 'البداية',
+                              value: _dateTime(shift['started_at'])),
+                          if (closedShift)
+                            _Timestamp(
+                                label: 'الإغلاق',
+                                value: _dateTime(shift['closed_at'])),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
               ],
             ),
+            const SizedBox(height: 16),
+            if (!closedShift) ...[
+              const _SubsectionTitle(
+                  title: 'بداية العدادات', icon: Icons.speed_outlined),
+              const SizedBox(height: 8),
+              if (readings.isEmpty)
+                const Text('لا توجد قراءات بداية مسجلة',
+                    style: TextStyle(color: Colors.black54))
+              else
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    for (final reading in readings)
+                      _ReadingChip(
+                        label: (reading['pump_name'] ?? 'مضخة').toString(),
+                        value: _number(reading['start_reading'], decimals: 3),
+                      ),
+                  ],
+                ),
+            ] else ...[
+              LayoutBuilder(
+                builder: (context, constraints) {
+                  final columns = constraints.maxWidth < 560 ? 2 : 4;
+                  final width =
+                      (constraints.maxWidth - (columns - 1) * 8) / columns;
+                  final metrics = <(String, String, IconData)>[
+                    (
+                      'مدة الوردية',
+                      _duration(startedAt, closedAt),
+                      Icons.schedule_rounded
+                    ),
+                    (
+                      'عدد الفواتير',
+                      '${_asInt(shift['invoice_count']) ?? 0}',
+                      Icons.receipt_long_outlined
+                    ),
+                    (
+                      'إجمالي مبيعات ل.س',
+                      '${_number(sales['SYP'])} ل.س',
+                      Icons.payments_outlined
+                    ),
+                    (
+                      'إجمالي مبيعات دولار',
+                      '${_number(sales['USD'])} USD',
+                      Icons.attach_money_rounded
+                    ),
+                  ];
+                  return Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      for (final metric in metrics)
+                        SizedBox(
+                            width: width,
+                            child: _MetricTile(
+                                label: metric.$1,
+                                value: metric.$2,
+                                icon: metric.$3))
+                    ],
+                  );
+                },
+              ),
+              const SizedBox(height: 16),
+              const _SubsectionTitle(
+                  title: 'قراءات المضخات', icon: Icons.speed_outlined),
+              const SizedBox(height: 8),
+              if (readings.isEmpty)
+                const Text('لا توجد قراءات مسجلة',
+                    style: TextStyle(color: Colors.black54))
+              else
+                for (final reading in readings)
+                  _PumpReadingRow(
+                    name: (reading['pump_name'] ?? 'مضخة').toString(),
+                    start: _number(reading['start_reading'], decimals: 3),
+                    end: _number(reading['end_reading'], decimals: 3),
+                    quantity: _number(reading['quantity'], decimals: 3),
+                    variance: _number(reading['variance'], decimals: 3),
+                  ),
+              const SizedBox(height: 16),
+              const _SubsectionTitle(
+                  title: 'أرصدة المحفظة ومبيعات الفواتير المقبوضة حسب الصندوق',
+                  icon: Icons.account_balance_wallet_outlined),
+              const SizedBox(height: 8),
+              LayoutBuilder(
+                builder: (context, constraints) {
+                  final columns = constraints.maxWidth < 480 ? 1 : 2;
+                  final width =
+                      (constraints.maxWidth - (columns - 1) * 8) / columns;
+                  return Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      for (final entry in _cashboxes.entries)
+                        SizedBox(
+                          width: width,
+                          child: _CashboxSummaryTile(
+                            name: entry.value.$1,
+                            currency: entry.value.$2,
+                            balance: _number(wallet[entry.key]),
+                            received: _number(received[entry.key]),
+                          ),
+                        ),
+                    ],
+                  );
+                },
+              ),
+            ],
+            if (activities.isNotEmpty) ...[
+              const SizedBox(height: 16),
+              const _SubsectionTitle(
+                  title: 'حركات الوردية', icon: Icons.receipt_long_outlined),
+              const SizedBox(height: 6),
+              ...activities,
+            ],
+            if (startRequest || closedShift) ...[
+              const SizedBox(height: 16),
+              const Divider(height: 1),
+              const SizedBox(height: 12),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  FilledButton.icon(
+                    onPressed: busy ? null : onApprove,
+                    icon: Icon(
+                        startRequest
+                            ? Icons.check_rounded
+                            : Icons.move_to_inbox_outlined,
+                        size: 18),
+                    label: Text(busy
+                        ? 'جارٍ التنفيذ...'
+                        : startRequest
+                            ? 'موافقة على بدء الوردية'
+                            : 'نقل إلى صناديق الديسكتوب'),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: busy ? null : onReject,
+                    icon: const Icon(Icons.close_rounded, size: 18),
+                    label: const Text('رفض'),
+                  ),
+                ],
+              ),
+            ],
           ],
         ),
       ),
     );
   }
+}
+
+class _InfoPill extends StatelessWidget {
+  final String label;
+  final IconData icon;
+  final Color? color;
+  const _InfoPill({required this.label, required this.icon, this.color});
+  @override
+  Widget build(BuildContext context) => Container(
+        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+        decoration: BoxDecoration(
+            color:
+                color ?? Theme.of(context).colorScheme.surfaceContainerHighest,
+            borderRadius: BorderRadius.circular(20)),
+        child: Row(mainAxisSize: MainAxisSize.min, children: [
+          Icon(icon, size: 14),
+          const SizedBox(width: 5),
+          Text(label,
+              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600))
+        ]),
+      );
+}
+
+class _Timestamp extends StatelessWidget {
+  final String label;
+  final String value;
+  const _Timestamp({required this.label, required this.value});
+  @override
+  Widget build(BuildContext context) =>
+      Row(mainAxisSize: MainAxisSize.min, children: [
+        Icon(Icons.event_outlined,
+            size: 15, color: Theme.of(context).colorScheme.primary),
+        const SizedBox(width: 4),
+        Text('$label: ', style: Theme.of(context).textTheme.bodySmall),
+        Text(value,
+            style: Theme.of(context)
+                .textTheme
+                .bodySmall
+                ?.copyWith(fontWeight: FontWeight.w600)),
+      ]);
+}
+
+class _SubsectionTitle extends StatelessWidget {
+  final String title;
+  final IconData icon;
+  const _SubsectionTitle({required this.title, required this.icon});
+  @override
+  Widget build(BuildContext context) => Row(children: [
+        Icon(icon, size: 18, color: Theme.of(context).colorScheme.primary),
+        const SizedBox(width: 7),
+        Text(title,
+            style: Theme.of(context)
+                .textTheme
+                .titleSmall
+                ?.copyWith(fontWeight: FontWeight.w700)),
+      ]);
+}
+
+class _ReadingChip extends StatelessWidget {
+  final String label;
+  final String value;
+  const _ReadingChip({required this.label, required this.value});
+  @override
+  Widget build(BuildContext context) => Container(
+        padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 10),
+        decoration: BoxDecoration(
+            border:
+                Border.all(color: Theme.of(context).colorScheme.outlineVariant),
+            borderRadius: BorderRadius.circular(10),
+            color: Theme.of(context).colorScheme.surfaceContainerLow),
+        child: Row(mainAxisSize: MainAxisSize.min, children: [
+          Text('$label: ', style: const TextStyle(fontWeight: FontWeight.w600)),
+          Text(value)
+        ]),
+      );
+}
+
+class _MetricTile extends StatelessWidget {
+  final String label;
+  final String value;
+  final IconData icon;
+  const _MetricTile(
+      {required this.label, required this.value, required this.icon});
+  @override
+  Widget build(BuildContext context) => Container(
+        constraints: const BoxConstraints(minHeight: 82),
+        padding: const EdgeInsets.all(11),
+        decoration: BoxDecoration(
+            color: Theme.of(context).colorScheme.surfaceContainerLow,
+            borderRadius: BorderRadius.circular(11),
+            border: Border.all(
+                color: Theme.of(context).colorScheme.outlineVariant)),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Row(children: [
+            Icon(icon, size: 16, color: Theme.of(context).colorScheme.primary),
+            const SizedBox(width: 5),
+            Expanded(
+                child: Text(label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.labelSmall))
+          ]),
+          const SizedBox(height: 9),
+          Text(value,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: Theme.of(context)
+                  .textTheme
+                  .titleSmall
+                  ?.copyWith(fontWeight: FontWeight.w700)),
+        ]),
+      );
+}
+
+class _PumpReadingRow extends StatelessWidget {
+  final String name;
+  final String start;
+  final String end;
+  final String quantity;
+  final String variance;
+  const _PumpReadingRow(
+      {required this.name,
+      required this.start,
+      required this.end,
+      required this.quantity,
+      required this.variance});
+  @override
+  Widget build(BuildContext context) => Container(
+        margin: const EdgeInsets.only(bottom: 7),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        decoration: BoxDecoration(
+            border:
+                Border.all(color: Theme.of(context).colorScheme.outlineVariant),
+            borderRadius: BorderRadius.circular(10)),
+        child: Wrap(
+          spacing: 18,
+          runSpacing: 7,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            Text(name, style: const TextStyle(fontWeight: FontWeight.w700)),
+            Text('$start  ←  $end'),
+            _CompactValue(label: 'الكمية', value: quantity),
+            _CompactValue(label: 'الفرق', value: variance),
+          ],
+        ),
+      );
+}
+
+class _CompactValue extends StatelessWidget {
+  final String label;
+  final String value;
+  const _CompactValue({required this.label, required this.value});
+  @override
+  Widget build(BuildContext context) => Text('$label: $value',
+      style: Theme.of(context)
+          .textTheme
+          .bodySmall
+          ?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant));
+}
+
+class _CashboxSummaryTile extends StatelessWidget {
+  final String name;
+  final String currency;
+  final String balance;
+  final String received;
+  const _CashboxSummaryTile(
+      {required this.name,
+      required this.currency,
+      required this.balance,
+      required this.received});
+  @override
+  Widget build(BuildContext context) => Container(
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+            border:
+                Border.all(color: Theme.of(context).colorScheme.outlineVariant),
+            borderRadius: BorderRadius.circular(11),
+            color: Theme.of(context).colorScheme.surfaceContainerLow),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text(name, style: const TextStyle(fontWeight: FontWeight.w700)),
+          const SizedBox(height: 9),
+          Row(children: [
+            Expanded(
+                child: Text('رصيد المحفظة',
+                    style: Theme.of(context).textTheme.bodySmall)),
+            Text('$balance $currency',
+                style: const TextStyle(fontWeight: FontWeight.w700))
+          ]),
+          const SizedBox(height: 5),
+          Row(children: [
+            Expanded(
+                child: Text('المبيعات المقبوضة',
+                    style: Theme.of(context).textTheme.bodySmall)),
+            Text('$received $currency',
+                style: const TextStyle(fontWeight: FontWeight.w600))
+          ]),
+        ]),
+      );
 }
 
 // ===== بطاقة مناقلة =====
@@ -751,7 +1375,11 @@ class _TransferCard extends StatelessWidget {
   final bool busy;
   final VoidCallback onApprove;
   final VoidCallback onReject;
-  const _TransferCard({required this.transfer, required this.busy, required this.onApprove, required this.onReject});
+  const _TransferCard(
+      {required this.transfer,
+      required this.busy,
+      required this.onApprove,
+      required this.onReject});
   @override
   Widget build(BuildContext context) {
     return Card(
@@ -761,15 +1389,24 @@ class _TransferCard extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text('${transfer['transfer_type']} • ${transfer['amount']} ${transfer['currency']}', style: const TextStyle(fontWeight: FontWeight.bold)),
-            Text('من: ${transfer['from_cashbox_code']} → إلى: ${transfer['to_cashbox_code']}'),
+            Text(
+                '${transfer['transfer_type']} • ${transfer['amount']} ${transfer['currency']}',
+                style: const TextStyle(fontWeight: FontWeight.bold)),
+            Text(
+                'من: ${transfer['from_cashbox_code']} → إلى: ${transfer['to_cashbox_code']}'),
             if (transfer['notes'] != null) Text('${transfer['notes']}'),
             const SizedBox(height: 8),
             Row(
               children: [
-                FilledButton.icon(onPressed: busy ? null : onApprove, icon: const Icon(Icons.check, size: 16), label: Text(busy ? '...' : 'اعتماد')),
+                FilledButton.icon(
+                    onPressed: busy ? null : onApprove,
+                    icon: const Icon(Icons.check, size: 16),
+                    label: Text(busy ? '...' : 'اعتماد')),
                 const SizedBox(width: 8),
-                OutlinedButton.icon(onPressed: busy ? null : onReject, icon: const Icon(Icons.close, size: 16), label: const Text('رفض')),
+                OutlinedButton.icon(
+                    onPressed: busy ? null : onReject,
+                    icon: const Icon(Icons.close, size: 16),
+                    label: const Text('رفض')),
               ],
             ),
           ],
@@ -792,7 +1429,9 @@ class _SectionHeader extends StatelessWidget {
         children: [
           Icon(icon, size: 18, color: Theme.of(context).colorScheme.primary),
           const SizedBox(width: 6),
-          Text(text, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
+          Text(text,
+              style:
+                  const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
         ],
       ),
     );
@@ -838,7 +1477,8 @@ class _InvoiceCard extends StatelessWidget {
     final paymentType = '${invoice['payment_type'] ?? 'cash'}';
     final total = _asNum(invoice['total_amount'])?.toDouble() ?? 0;
     final date = '${invoice['invoice_date'] ?? invoice['created_at'] ?? ''}';
-    final items = (invoice['items'] as List? ?? []).cast<Map<String, dynamic>>();
+    final items =
+        (invoice['items'] as List? ?? []).cast<Map<String, dynamic>>();
     final notes = '${invoice['notes'] ?? ''}'.trim();
 
     return Card(
@@ -851,30 +1491,43 @@ class _InvoiceCard extends StatelessWidget {
             Row(
               children: [
                 Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                   decoration: BoxDecoration(
                     color: _typeColor(type).withValues(alpha: 0.15),
                     borderRadius: BorderRadius.circular(8),
                   ),
                   child: Text(
                     _typeLabel(type),
-                    style: TextStyle(color: _typeColor(type), fontWeight: FontWeight.bold, fontSize: 12),
+                    style: TextStyle(
+                        color: _typeColor(type),
+                        fontWeight: FontWeight.bold,
+                        fontSize: 12),
                   ),
                 ),
                 const SizedBox(width: 8),
                 Expanded(
-                  child: Text(partyName, style: const TextStyle(fontWeight: FontWeight.bold)),
+                  child: Text(partyName,
+                      style: const TextStyle(fontWeight: FontWeight.bold)),
                 ),
-                Text(total.toStringAsFixed(2), style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+                Text(total.toStringAsFixed(2),
+                    style: const TextStyle(
+                        fontWeight: FontWeight.bold, fontSize: 16)),
               ],
             ),
             const SizedBox(height: 6),
             Wrap(
               spacing: 12,
               children: [
-                _MetaChip(icon: Icons.payments_outlined, label: paymentType == 'cash' ? 'نقدي' : 'آجل'),
-                _MetaChip(icon: Icons.calendar_today, label: date.length > 10 ? date.substring(0, 10) : date),
-                _MetaChip(icon: Icons.inventory_2_outlined, label: '${items.length} بند'),
+                _MetaChip(
+                    icon: Icons.payments_outlined,
+                    label: paymentType == 'cash' ? 'نقدي' : 'آجل'),
+                _MetaChip(
+                    icon: Icons.calendar_today,
+                    label: date.length > 10 ? date.substring(0, 10) : date),
+                _MetaChip(
+                    icon: Icons.inventory_2_outlined,
+                    label: '${items.length} بند'),
               ],
             ),
             if (items.isNotEmpty) ...[
@@ -883,10 +1536,14 @@ class _InvoiceCard extends StatelessWidget {
                     padding: const EdgeInsets.symmetric(vertical: 2),
                     child: Row(
                       children: [
-                        Expanded(child: Text('• ${it['item_name'] ?? it['item_id'] ?? ''}', style: const TextStyle(fontSize: 13))),
+                        Expanded(
+                            child: Text(
+                                '• ${it['item_name'] ?? it['item_id'] ?? ''}',
+                                style: const TextStyle(fontSize: 13))),
                         Text(
                           '×${it['quantity']} @ ${(_asNum(it['unit_price'])?.toStringAsFixed(2) ?? '0')}',
-                          style: const TextStyle(fontSize: 12, color: Colors.black54),
+                          style: const TextStyle(
+                              fontSize: 12, color: Colors.black54),
                         ),
                       ],
                     ),
@@ -894,7 +1551,8 @@ class _InvoiceCard extends StatelessWidget {
             ],
             if (notes.isNotEmpty) ...[
               const SizedBox(height: 6),
-              Text('ملاحظات: $notes', style: const TextStyle(fontSize: 12, color: Colors.black54)),
+              Text('ملاحظات: $notes',
+                  style: const TextStyle(fontSize: 12, color: Colors.black54)),
             ],
             const SizedBox(height: 10),
             Row(
@@ -903,10 +1561,15 @@ class _InvoiceCard extends StatelessWidget {
                   child: FilledButton.icon(
                     onPressed: busy ? null : onApprove,
                     icon: busy
-                        ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(
+                                strokeWidth: 2, color: Colors.white))
                         : const Icon(Icons.check, size: 18),
                     label: Text(busy ? 'جارٍ الاعتماد...' : 'اعتماد'),
-                    style: FilledButton.styleFrom(backgroundColor: Colors.green),
+                    style:
+                        FilledButton.styleFrom(backgroundColor: Colors.green),
                   ),
                 ),
                 const SizedBox(width: 8),
@@ -974,31 +1637,42 @@ class _VoucherCard extends StatelessWidget {
             Row(
               children: [
                 Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                   decoration: BoxDecoration(
                     color: _typeColor(type).withValues(alpha: 0.15),
                     borderRadius: BorderRadius.circular(8),
                   ),
                   child: Text(
                     _typeLabel(type),
-                    style: TextStyle(color: _typeColor(type), fontWeight: FontWeight.bold, fontSize: 12),
+                    style: TextStyle(
+                        color: _typeColor(type),
+                        fontWeight: FontWeight.bold,
+                        fontSize: 12),
                   ),
                 ),
                 const SizedBox(width: 8),
-                Expanded(child: Text(partyName, style: const TextStyle(fontWeight: FontWeight.bold))),
-                Text(amount.toStringAsFixed(2), style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+                Expanded(
+                    child: Text(partyName,
+                        style: const TextStyle(fontWeight: FontWeight.bold))),
+                Text(amount.toStringAsFixed(2),
+                    style: const TextStyle(
+                        fontWeight: FontWeight.bold, fontSize: 16)),
               ],
             ),
             const SizedBox(height: 6),
             Wrap(
               spacing: 12,
               children: [
-                _MetaChip(icon: Icons.calendar_today, label: date.length > 10 ? date.substring(0, 10) : date),
+                _MetaChip(
+                    icon: Icons.calendar_today,
+                    label: date.length > 10 ? date.substring(0, 10) : date),
               ],
             ),
             if (notes.isNotEmpty) ...[
               const SizedBox(height: 6),
-              Text('ملاحظات: $notes', style: const TextStyle(fontSize: 12, color: Colors.black54)),
+              Text('ملاحظات: $notes',
+                  style: const TextStyle(fontSize: 12, color: Colors.black54)),
             ],
             const SizedBox(height: 10),
             Row(
@@ -1007,10 +1681,15 @@ class _VoucherCard extends StatelessWidget {
                   child: FilledButton.icon(
                     onPressed: busy ? null : onApprove,
                     icon: busy
-                        ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(
+                                strokeWidth: 2, color: Colors.white))
                         : const Icon(Icons.check, size: 18),
                     label: Text(busy ? 'جارٍ الاعتماد...' : 'اعتماد'),
-                    style: FilledButton.styleFrom(backgroundColor: Colors.green),
+                    style:
+                        FilledButton.styleFrom(backgroundColor: Colors.green),
                   ),
                 ),
                 const SizedBox(width: 8),
@@ -1040,7 +1719,8 @@ class _MetaChip extends StatelessWidget {
       children: [
         Icon(icon, size: 14, color: Colors.black45),
         const SizedBox(width: 4),
-        Text(label, style: const TextStyle(fontSize: 12, color: Colors.black54)),
+        Text(label,
+            style: const TextStyle(fontSize: 12, color: Colors.black54)),
       ],
     );
   }
@@ -1074,7 +1754,12 @@ class _SyncSettingsDialogState extends State<_SyncSettingsDialog> {
   bool _pushing = false;
   String? _message;
 
-  static const _wallets = ['GENERAL_SYP', 'GENERAL_USD', 'SHAM_SYP', 'SHAM_USD'];
+  static const _wallets = [
+    'GENERAL_SYP',
+    'GENERAL_USD',
+    'SHAM_SYP',
+    'SHAM_USD'
+  ];
 
   @override
   void initState() {
@@ -1147,7 +1832,8 @@ class _SyncSettingsDialogState extends State<_SyncSettingsDialog> {
       if (!mounted) return;
       setState(() {
         _pushing = false;
-        _message = '${result.message} (${result.partiesSent} طرف، ${result.itemsSent} مادة، ${result.warehousesSent} مستودع)';
+        _message =
+            '${result.message} (${result.partiesSent} طرف، ${result.itemsSent} مادة، ${result.warehousesSent} مستودع)';
       });
     } on SyncApiException catch (e) {
       if (!mounted) return;
@@ -1167,7 +1853,8 @@ class _SyncSettingsDialogState extends State<_SyncSettingsDialog> {
   @override
   Widget build(BuildContext context) {
     if (_loading) {
-      return const AlertDialog(content: Center(child: CircularProgressIndicator()));
+      return const AlertDialog(
+          content: Center(child: CircularProgressIndicator()));
     }
     return AlertDialog(
       title: const Text('إعدادات المزامنة'),
@@ -1206,13 +1893,16 @@ class _SyncSettingsDialogState extends State<_SyncSettingsDialog> {
               const SizedBox(height: 16),
               const Divider(),
               const SizedBox(height: 8),
-              const Text('إعدادات الاعتماد الافتراضية', style: TextStyle(fontWeight: FontWeight.bold)),
+              const Text('إعدادات الاعتماد الافتراضية',
+                  style: TextStyle(fontWeight: FontWeight.bold)),
               const SizedBox(height: 10),
               DropdownButtonFormField<String>(
                 initialValue: _currency,
-                decoration: const InputDecoration(labelText: 'العملة الافتراضية'),
+                decoration:
+                    const InputDecoration(labelText: 'العملة الافتراضية'),
                 items: const [
-                  DropdownMenuItem(value: 'SYP', child: Text('ليرة سورية (SYP)')),
+                  DropdownMenuItem(
+                      value: 'SYP', child: Text('ليرة سورية (SYP)')),
                   DropdownMenuItem(value: 'USD', child: Text('دولار (USD)')),
                 ],
                 onChanged: (v) {
@@ -1229,7 +1919,8 @@ class _SyncSettingsDialogState extends State<_SyncSettingsDialog> {
               const SizedBox(height: 12),
               DropdownButtonFormField<String>(
                 initialValue: _cashbox,
-                decoration: const InputDecoration(labelText: 'الصندوق الافتراضي'),
+                decoration:
+                    const InputDecoration(labelText: 'الصندوق الافتراضي'),
                 items: [
                   for (final w in _wallets)
                     DropdownMenuItem(value: w, child: Text(_walletLabel(w))),
@@ -1242,9 +1933,14 @@ class _SyncSettingsDialogState extends State<_SyncSettingsDialog> {
               OutlinedButton.icon(
                 onPressed: _pushing ? null : _pushReference,
                 icon: _pushing
-                    ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2))
                     : const Icon(Icons.sync_alt),
-                label: Text(_pushing ? 'جارٍ الدفع...' : 'مزامنة البيانات المرجعية (موردون + مواد)'),
+                label: Text(_pushing
+                    ? 'جارٍ الدفع...'
+                    : 'مزامنة البيانات المرجعية (موردون + مواد)'),
               ),
               const SizedBox(height: 8),
               OutlinedButton.icon(
@@ -1254,14 +1950,21 @@ class _SyncSettingsDialogState extends State<_SyncSettingsDialog> {
               ),
               if (_message != null) ...[
                 const SizedBox(height: 12),
-                Text(_message!, style: TextStyle(color: _message!.contains('فشل') || _message!.contains('خطأ') ? Colors.red : Colors.green)),
+                Text(_message!,
+                    style: TextStyle(
+                        color: _message!.contains('فشل') ||
+                                _message!.contains('خطأ')
+                            ? Colors.red
+                            : Colors.green)),
               ],
             ],
           ),
         ),
       ),
       actions: [
-        TextButton(onPressed: () => Navigator.pop(context), child: const Text('إغلاق')),
+        TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('إغلاق')),
         FilledButton(
           onPressed: _saving ? null : _save,
           child: Text(_saving ? 'جارٍ الحفظ...' : 'حفظ'),

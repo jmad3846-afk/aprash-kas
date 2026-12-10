@@ -152,7 +152,9 @@ class AppController extends ChangeNotifier {
       pendingCount = LocalDb.pendingCount;
       accountBlocked = false;
       if (result.assignedWarehouseIds != null && user != null) {
-        user = user!.copyWith(assignedWarehouseIds: result.assignedWarehouseIds);
+        user = user!.copyWith(
+          assignedWarehouseIds: result.assignedWarehouseIds,
+        );
         await LocalDb.setUserJson(jsonEncode(user!.toJson()));
       }
       return result;
@@ -191,15 +193,18 @@ class AppController extends ChangeNotifier {
     }
     if (user?.isWorker == true) {
       final shift = currentShift;
-      if (shift == null || shift.status != 'open' || shift.startApprovalStatus != 'approved') {
+      if (shift == null ||
+          shift.status != 'open' ||
+          shift.startApprovalStatus != 'approved') {
         return 'يجب تقديم طلب بدء الوردية وانتظار موافقة المحاسب على سطح المكتب قبل تسجيل المصروفات أو الفواتير.';
       }
       movement = movement.copyWith(shiftUuid: shift.uuid);
     } else if (user?.isStation == true) {
       final shift = currentShift;
-      if (shift != null && shift.status == 'open') {
-        movement = movement.copyWith(shiftUuid: shift.uuid);
+      if (shift == null || shift.status != 'open') {
+        return 'ابدأ وردية جديدة قبل تسجيل أي حركة تشغيلية حتى تُربط الحركات بالوردية الصحيحة.';
       }
+      movement = movement.copyWith(shiftUuid: shift.uuid);
     }
     await LocalDb.saveMovement(movement);
     pendingCount = LocalDb.pendingCount;
@@ -219,51 +224,82 @@ class AppController extends ChangeNotifier {
   /// أرصدة الصناديق الأربعة مع عرض الحركات المحلية غير المرفوعة مرة واحدة.
   Future<List<Map<String, dynamic>>> walletBalances() async {
     Map<String, dynamic> response = {};
-    try { response = await _api.walletSummary(); } catch (_) { /* Keep locally queued wallet activity visible offline. */ }
+    try {
+      response = await _api.walletSummary();
+    } catch (_) {
+      /* Keep locally queued wallet activity visible offline. */
+    }
     final totals = <String, double>{
-      'GENERAL_SYP': 0, 'GENERAL_USD': 0, 'SHAM_SYP': 0, 'SHAM_USD': 0,
+      'GENERAL_SYP': 0,
+      'GENERAL_USD': 0,
+      'SHAM_SYP': 0,
+      'SHAM_USD': 0,
     };
     for (final row in (response['balances'] as List? ?? [])) {
       if (row is! Map) continue;
       final code = '${row['cashbox_code'] ?? ''}';
       final rawBalance = row['balance'];
-      final balance = rawBalance is num ? rawBalance.toDouble() : double.tryParse('$rawBalance') ?? 0;
+      final balance = rawBalance is num
+          ? rawBalance.toDouble()
+          : double.tryParse('$rawBalance') ?? 0;
       if (totals.containsKey(code)) totals[code] = balance;
     }
     if (user?.isWorker == true || user?.isStation == true) {
-      for (final movement in LocalDb.getMovements().where((m) => m.syncStatus == Movement.statusPending)) {
+      for (final movement in LocalDb.getMovements().where(
+        (m) => m.syncStatus == Movement.statusPending,
+      )) {
         if (movement.isInvoice && movement.type == 'sale') {
           final entries = movement.payments.isNotEmpty
               ? movement.payments
               : movement.paymentType == 'cash'
-                  ? [{'cashbox_code': movement.cashbox ?? 'GENERAL_${movement.currency}', 'amount': movement.totalAmount, 'currency': movement.currency}]
-                  : const <Map<String, dynamic>>[];
+              ? [
+                  {
+                    'cashbox_code':
+                        movement.cashbox ?? 'GENERAL_${movement.currency}',
+                    'amount': movement.totalAmount,
+                    'currency': movement.currency,
+                  },
+                ]
+              : const <Map<String, dynamic>>[];
           for (final entry in entries) {
             final code = '${entry['cashbox_code'] ?? ''}';
-            if (totals.containsKey(code)) totals[code] = totals[code]! + ((entry['amount'] as num?)?.toDouble() ?? 0);
+            if (totals.containsKey(code))
+              totals[code] =
+                  totals[code]! + ((entry['amount'] as num?)?.toDouble() ?? 0);
           }
         } else if (!movement.isInvoice && movement.type == 'expense') {
           final code = movement.cashbox ?? '';
-          if (totals.containsKey(code)) totals[code] = totals[code]! - movement.amount;
+          if (totals.containsKey(code))
+            totals[code] = totals[code]! - movement.amount;
         }
       }
-      for (final transfer in LocalDb.getPendingWalletTransfers().where((t) => t['account_id'] == user?.id)) {
+      for (final transfer in LocalDb.getPendingWalletTransfers().where(
+        (t) => t['account_id'] == user?.id,
+      )) {
         for (final raw in (transfer['entries'] as List? ?? const [])) {
           if (raw is! Map) continue;
           final entry = Map<String, dynamic>.from(raw);
           final code = '${entry['cashbox_code'] ?? ''}';
           if (totals.containsKey(code)) {
             final amount = entry['amount'];
-            totals[code] = totals[code]! + (amount is num ? amount.toDouble() : double.tryParse('$amount') ?? 0);
+            totals[code] =
+                totals[code]! +
+                (amount is num
+                    ? amount.toDouble()
+                    : double.tryParse('$amount') ?? 0);
           }
         }
       }
     }
-    return totals.entries.map((e) => {
-      'cashbox_code': e.key,
-      'currency': e.key.endsWith('_USD') ? 'USD' : 'SYP',
-      'balance': e.value,
-    }).toList();
+    return totals.entries
+        .map(
+          (e) => {
+            'cashbox_code': e.key,
+            'currency': e.key.endsWith('_USD') ? 'USD' : 'SYP',
+            'balance': e.value,
+          },
+        )
+        .toList();
   }
 
   List<Movement> get movements => LocalDb.getMovements();
@@ -271,6 +307,7 @@ class AppController extends ChangeNotifier {
   List<Item> get items => LocalDb.getItems();
   List<Warehouse> get warehouses => LocalDb.getWarehouses();
   List<Cashbox> get cashboxes => LocalDb.getCashboxes();
+  List<Shift> get shifts => LocalDb.getShifts();
   Shift? get currentShift => LocalDb.getCurrentShift();
 
   Future<String?> startShift({
@@ -278,11 +315,14 @@ class AppController extends ChangeNotifier {
     required String stationName,
     required List<ShiftMeterReading> readings,
   }) async {
-    final existing = currentShift;
-    if (existing != null && existing.status == 'open' && existing.startApprovalStatus != 'rejected') {
+    final hasUnclosedShift = LocalDb.getShifts().any(
+      (shift) =>
+          shift.status == 'open' && shift.startApprovalStatus != 'rejected',
+    );
+    if (hasUnclosedShift) {
       return 'لديك وردية مفتوحة أو بانتظار الموافقة. أكملها وأغلقها قبل تقديم طلب وردية جديد.';
     }
-    if (existing?.startApprovalStatus == 'rejected') {
+    if (currentShift?.startApprovalStatus == 'rejected') {
       await LocalDb.setCurrentShiftUuid(null);
     }
     final now = DateTime.now();
@@ -306,13 +346,25 @@ class AppController extends ChangeNotifier {
     required List<ShiftMeterReading> closingReadings,
   }) async {
     final current = LocalDb.getCurrentShift();
-    if (current == null || current.status != 'open' || current.startApprovalStatus != 'approved') return;
+    if (current == null ||
+        current.status != 'open' ||
+        current.startApprovalStatus != 'approved')
+      return;
     final meterQty = closingReadings.fold<double>(0, (s, r) => s + r.quantity);
     final variance = closingReadings.fold<double>(0, (s, r) => s + r.variance);
-    final sales = LocalDb.getMovements().where((m) => m.isInvoice && m.type == 'sale' && m.shiftUuid == current.uuid);
-    final salesSyp = sales.where((m) => m.currency == 'SYP').fold<double>(0, (sum, m) => sum + m.totalAmount);
-    final salesUsd = sales.where((m) => m.currency == 'USD').fold<double>(0, (sum, m) => sum + m.totalAmount);
-    final endMeter = closingReadings.fold<double>(0, (sum, r) => sum + r.endReading);
+    final sales = LocalDb.getMovements().where(
+      (m) => m.isInvoice && m.type == 'sale' && m.shiftUuid == current.uuid,
+    );
+    final salesSyp = sales
+        .where((m) => m.currency == 'SYP')
+        .fold<double>(0, (sum, m) => sum + m.totalAmount);
+    final salesUsd = sales
+        .where((m) => m.currency == 'USD')
+        .fold<double>(0, (sum, m) => sum + m.totalAmount);
+    final endMeter = closingReadings.fold<double>(
+      0,
+      (sum, r) => sum + r.endReading,
+    );
     // rebuild with readings + sales
     final updated = Shift(
       uuid: current.uuid,
