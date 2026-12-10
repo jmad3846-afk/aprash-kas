@@ -8,6 +8,10 @@ import 'package:pdf/widgets.dart' as pw;
 import 'package:printing/printing.dart';
 
 class PdfService {
+  static const _navy = PdfColor.fromInt(0xff24364B);
+  static const _slate = PdfColor.fromInt(0xff53677D);
+  static const _line = PdfColor.fromInt(0xffDCE3EA);
+  static const _surface = PdfColor.fromInt(0xffF5F7F9);
   static Future<pw.Font> _font() async =>
       pw.Font.ttf(await rootBundle.load('assets/fonts/Arial.ttf'));
   static final _fallback = [pw.Font.helvetica()];
@@ -42,6 +46,7 @@ class PdfService {
     Uint8List bytes,
     String filename,
     String title,
+    {PdfPageFormat pageFormat = PdfPageFormat.a4}
   ) async {
     final viewport = MediaQuery.sizeOf(context);
     await showDialog<void>(
@@ -51,8 +56,8 @@ class PdfService {
         insetPadding: const EdgeInsets.all(16),
         clipBehavior: Clip.antiAlias,
         child: SizedBox(
-          width: (viewport.width - 32).clamp(320.0, 1100.0).toDouble(),
-          height: (viewport.height - 32).clamp(320.0, 820.0).toDouble(),
+          width: (viewport.width - 32).clamp(0.0, 1100.0).toDouble(),
+          height: (viewport.height - 32).clamp(0.0, 820.0).toDouble(),
           child: Column(
             children: [
               Padding(
@@ -75,13 +80,13 @@ class PdfService {
                 child: PdfPreview(
                   build: (_) async => bytes,
                   pdfFileName: filename,
-                  initialPageFormat: PdfPageFormat.a4,
+                  initialPageFormat: pageFormat,
                   canChangePageFormat: false,
                   canChangeOrientation: false,
                   canDebug: false,
                   allowPrinting: true,
                   allowSharing: true,
-                  maxPageWidth: 850,
+                  maxPageWidth: 1100,
                   padding: const EdgeInsets.all(16),
                   onError: (context, error) => Center(
                     child: Text('تعذر عرض المعاينة: $error'),
@@ -99,43 +104,67 @@ class PdfService {
     BuildContext context,
     String person,
     List<Map<String, Object?>> rows,
-    {Map<String, Object?> center = const {}, Map<String, Object?> balances = const {}, Map<String, Object?> walletTotals = const {}, Map<int, List<Map<String, Object?>>> invoiceItems = const {},}
+    {String personType = '', Map<String, Object?> center = const {}, Map<int, List<Map<String, Object?>>> invoiceItems = const {},}
   ) async {
     final doc = pw.Document();
     final font = await _font();
     final centerHeader = await _centerHeader(center, font);
     final statementData = _statementRows(rows);
+    final totals = _statementTotals(rows);
+    final generatedAt = DateTime.now();
+    final generatedLabel = '${_dateLabel(generatedAt)}  ${_timeLabel(generatedAt)}';
     doc.addPage(
       pw.MultiPage(
-        pageFormat: PdfPageFormat.a4,
+        pageFormat: PdfPageFormat.a4.landscape,
+        margin: const pw.EdgeInsets.fromLTRB(32, 28, 32, 36),
         theme: pw.ThemeData.withFont(base: font),
         textDirection: pw.TextDirection.rtl,
         footer: (_) => _centerFooter(center,font),
         build: (_) => [
           ...centerHeader,
-          pw.Container(padding: const pw.EdgeInsets.all(12), decoration: pw.BoxDecoration(color: PdfColor.fromHex('#123B5D'), borderRadius: pw.BorderRadius.circular(8)), child: pw.Row(mainAxisAlignment: pw.MainAxisAlignment.spaceBetween, children: [pw.Text('كشف حساب', style: pw.TextStyle(font: font, fontSize: 20, color: PdfColors.white, fontWeight: pw.FontWeight.bold)), pw.Text(person, style: pw.TextStyle(font: font, fontSize: 15, color: PdfColors.white))])),
-          pw.SizedBox(height: 18),
+          pw.Container(
+            width: double.infinity,
+            padding: const pw.EdgeInsets.symmetric(horizontal: 22, vertical: 20),
+            decoration: pw.BoxDecoration(
+              color: _navy,
+              borderRadius: pw.BorderRadius.circular(9),
+            ),
+            child: pw.Column(crossAxisAlignment: pw.CrossAxisAlignment.stretch, children: [
+              pw.Text('كشف حساب', textAlign: pw.TextAlign.right,
+                  style: pw.TextStyle(font: font, fontSize: 25, color: PdfColors.white, fontWeight: pw.FontWeight.bold, letterSpacing: 0)),
+              pw.SizedBox(height: 10),
+              pw.Text(person, textAlign: pw.TextAlign.right,
+                  style: pw.TextStyle(font: font, fontSize: 18, color: PdfColors.white, fontWeight: pw.FontWeight.bold, letterSpacing: 0)),
+              if (personType.trim().isNotEmpty) ...[
+                pw.SizedBox(height: 3),
+                pw.Text('نوع الحساب: $personType', textAlign: pw.TextAlign.right,
+                    style: pw.TextStyle(font: font, fontSize: 11, color: PdfColor.fromHex('#E1E8EF'), letterSpacing: 0)),
+              ],
+              pw.SizedBox(height: 10),
+              pw.Directionality(textDirection: pw.TextDirection.rtl, child: pw.Row(children: [
+                pw.Expanded(child: pw.Text('الفترة: كامل السجل حتى تاريخ الإصدار', textAlign: pw.TextAlign.right,
+                    style: pw.TextStyle(font: font, fontSize: 10, color: PdfColor.fromHex('#D5DEE8'), letterSpacing: 0))),
+                pw.SizedBox(width: 18),
+                pw.Text('تاريخ الإصدار: ', style: pw.TextStyle(font: font, fontSize: 10, color: PdfColor.fromHex('#D5DEE8'), letterSpacing: 0)),
+                pw.Directionality(textDirection: pw.TextDirection.ltr, child: pw.Text(generatedLabel,
+                    style: pw.TextStyle(font: font, fontSize: 10, color: PdfColor.fromHex('#D5DEE8'), letterSpacing: 0))),
+              ])),
+            ]),
+          ),
+          pw.SizedBox(height: 12),
           ..._statementContent(rows, statementData, invoiceItems, font),
-          if (balances.isNotEmpty) ...[
-            pw.SizedBox(height: 12),
-            pw.Text('الملخص المالي', style: pw.TextStyle(font: font, fontSize: 13, fontWeight: pw.FontWeight.bold, color: PdfColor.fromHex('#123B5D'), letterSpacing: 0, fontFallback: _fallback)),
+          pw.SizedBox(height: 14),
+          pw.Text('ملخص الأرصدة والإحصائيات', textAlign: pw.TextAlign.right,
+              style: pw.TextStyle(font: font, fontSize: 16, fontWeight: pw.FontWeight.bold, color: _navy, letterSpacing: 0)),
+          pw.SizedBox(height: 6),
+          for (final currency in ['SYP', 'USD']) ...[
+            _currencySummaryCard(currency, totals[currency]!, font),
             pw.SizedBox(height: 6),
-            pw.Row(children: [
-              _summaryCard('الرصيد ل.س', '${balances['balance_syp'] ?? 0}', font, width: 250), pw.SizedBox(width: 8),
-              _summaryCard('الرصيد USD', '${balances['balance_usd'] ?? 0}', font, width: 250),
-            ]),
-            pw.SizedBox(height: 6),
-            pw.Row(children: [
-              _summaryCard('عام • ل.س', '${walletTotals['GENERAL_SYP'] ?? 0}', font, width: 122), pw.SizedBox(width: 5),
-              _summaryCard('عام • USD', '${walletTotals['GENERAL_USD'] ?? 0}', font, width: 122), pw.SizedBox(width: 5),
-              _summaryCard('شام كاش • ل.س', '${walletTotals['SHAM_SYP'] ?? 0}', font, width: 122), pw.SizedBox(width: 5),
-              _summaryCard('شام كاش • USD', '${walletTotals['SHAM_USD'] ?? 0}', font, width: 122),
-            ]),
           ],
         ],
       ),
     );
-    await _showPreview(context, await doc.save(), 'كشف-$person.pdf', 'معاينة كشف الحساب • $person');
+    await _showPreview(context, await doc.save(), 'كشف-$person.pdf', 'معاينة كشف الحساب • $person', pageFormat: PdfPageFormat.a4.landscape);
   }
 
   static List<List<Object?>> _statementRows(List<Map<String, Object?>> rows) {
@@ -145,18 +174,199 @@ class PdfService {
       final signed = (r['balance_delta'] as num?)?.toDouble() ?? 0;
       final cumulative = (balances[currency] ?? 0) + signed;
       balances[currency] = cumulative;
-      return [r['created_at'] ?? '', r['kind'] ?? '', r['memo'] ?? '', signed > 0 ? signed : '', signed < 0 ? -signed : '', '${cumulative.toStringAsFixed(2)} $currency'];
+      return [_dateTimeLabel(r['created_at']), r['kind'] ?? '', r['memo'] ?? '', signed > 0 ? signed : '', signed < 0 ? -signed : '', '${cumulative.toStringAsFixed(2)} $currency'];
     }).toList();
   }
 
+  static Map<String, Map<String, double>> _statementTotals(List<Map<String, Object?>> rows) {
+    final result = {
+      'SYP': {'debit': 0.0, 'credit': 0.0, 'ending': 0.0},
+      'USD': {'debit': 0.0, 'credit': 0.0, 'ending': 0.0},
+    };
+    for (final row in rows) {
+      final currency = '${row['currency'] ?? 'SYP'}';
+      final delta = (row['balance_delta'] as num?)?.toDouble() ?? 0;
+      final bucket = result.putIfAbsent(currency, () => {'debit': 0.0, 'credit': 0.0, 'ending': 0.0});
+      if (delta > 0) bucket['debit'] = bucket['debit']! + delta;
+      if (delta < 0) bucket['credit'] = bucket['credit']! + delta.abs();
+      bucket['ending'] = bucket['ending']! + delta;
+    }
+    return result;
+  }
+
+  static String _dateTimeLabel(Object? value) {
+    final date = DateTime.tryParse('${value ?? ''}');
+    if (date == null) return '${value ?? '—'}';
+    return '${_dateLabel(date)}\n${_timeLabel(date)}';
+  }
+
+  static String _dateLabel(DateTime date) =>
+      '${date.year.toString().padLeft(4, '0')}-${date.month.toString().padLeft(2, '0')}-${date.day.toString().padLeft(2, '0')}';
+
+  static String _timeLabel(DateTime date) =>
+      '${date.hour.toString().padLeft(2, '0')}:${date.minute.toString().padLeft(2, '0')}';
+
+  static String _money(double value, String currency) =>
+      '${value.toStringAsFixed(2)} $currency';
+
+  static String _walletLabel(String code) => switch (code) {
+        'GENERAL_SYP' => 'عام • ليرة سورية',
+        'GENERAL_USD' => 'عام • دولار',
+        'SHAM_SYP' => 'شام كاش • ليرة سورية',
+        'SHAM_USD' => 'شام كاش • دولار',
+        _ => code,
+      };
+
+  static pw.Widget _detailPill(String label, Object? value, pw.Font font,
+          {bool strong = false}) =>
+      pw.Container(
+        padding: const pw.EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+        decoration: pw.BoxDecoration(
+          color: strong ? PdfColor.fromHex('#E7EDF3') : PdfColors.white,
+          borderRadius: pw.BorderRadius.circular(5),
+          border: pw.Border.all(color: _line, width: .6),
+        ),
+        child: pw.Directionality(
+          textDirection: pw.TextDirection.rtl,
+          child: pw.Row(mainAxisSize: pw.MainAxisSize.min, children: [
+            pw.Text('$label  ', style: pw.TextStyle(font: font, fontSize: 8, color: _slate, letterSpacing: 0)),
+            pw.Directionality(
+              textDirection: pw.TextDirection.ltr,
+              child: pw.Text('$value', style: pw.TextStyle(font: font, fontSize: 9, fontWeight: pw.FontWeight.bold, color: _navy, letterSpacing: 0)),
+            ),
+          ]),
+        ),
+      );
+
+  static pw.Widget _movementDescription(Map<String, Object?> row, pw.Font font) {
+    final children = <pw.Widget>[];
+    if (row['invoice_id'] != null) {
+      children.add(pw.Text('فاتورة رقم ${row['invoice_id']}', textAlign: pw.TextAlign.right,
+          style: pw.TextStyle(font: font, fontSize: 10, fontWeight: pw.FontWeight.bold, color: _navy, letterSpacing: 0)));
+      children.add(pw.SizedBox(height: 5));
+      final currency = '${row['currency'] ?? 'SYP'}';
+      final total = ((row['invoice_total'] as num?) ?? 0).toDouble();
+      final paid = ((row['invoice_paid'] as num?) ?? 0).toDouble();
+      final remaining = ((row['invoice_remaining'] as num?) ?? 0).toDouble();
+      final pills = <pw.Widget>[
+        _detailPill('الإجمالي', _money(total, currency), font),
+        _detailPill('المسدد', _money(paid, currency), font),
+        _detailPill('المتبقي', _money(remaining, currency), font, strong: true),
+      ];
+      final discount = ((row['invoice_discount'] as num?) ?? 0).toDouble();
+      if (discount > 0) pills.add(_detailPill('الخصم', _money(discount, currency), font));
+      children.add(pw.Wrap(alignment: pw.WrapAlignment.end, spacing: 5, runSpacing: 4, children: pills));
+      final paymentText = '${row['payment_details'] ?? ''}'.trim();
+      if (paymentText.isNotEmpty) {
+        for (final payment in paymentText.split('\n')) {
+          final parts = payment.split(' • ');
+          final wallet = _walletLabel(parts.first);
+          final detail = parts.skip(1).join(' • ');
+          children.add(pw.SizedBox(height: 4));
+          children.add(pw.Container(
+            width: double.infinity,
+            padding: const pw.EdgeInsets.symmetric(horizontal: 7, vertical: 5),
+            decoration: pw.BoxDecoration(color: _surface, borderRadius: pw.BorderRadius.circular(4)),
+            child: pw.Directionality(textDirection: pw.TextDirection.rtl,
+              child: pw.Text('$wallet  •  $detail', textAlign: pw.TextAlign.right,
+                style: pw.TextStyle(font: font, fontSize: 8, color: _slate, letterSpacing: 0))),
+          ));
+        }
+      }
+    } else if (row['voucher_id'] != null) {
+      children.add(pw.Text('سند رقم ${row['voucher_id']}', textAlign: pw.TextAlign.right,
+          style: pw.TextStyle(font: font, fontSize: 10, fontWeight: pw.FontWeight.bold, color: _navy, letterSpacing: 0)));
+      final note = '${row['voucher_note'] ?? ''}'.trim();
+      if (note.isNotEmpty) {
+        children.add(pw.SizedBox(height: 4));
+        children.add(pw.Text(note, textAlign: pw.TextAlign.right,
+            style: pw.TextStyle(font: font, fontSize: 9, color: _slate, letterSpacing: 0)));
+      }
+      final amount = row['voucher_amount'] as num?;
+      final originalCurrency = '${row['voucher_currency'] ?? row['currency'] ?? 'SYP'}';
+      if (amount != null) {
+        children.add(pw.SizedBox(height: 5));
+        children.add(_detailPill('مبلغ السند', _money(amount.toDouble(), originalCurrency), font));
+      }
+      final rate = row['voucher_exchange_rate'] as num?;
+      if (rate != null) {
+        children.add(pw.SizedBox(height: 4));
+        children.add(_detailPill('سعر الصرف', rate, font));
+        children.add(pw.SizedBox(height: 4));
+        children.add(_detailPill('المعادل', _money(((row['amount'] as num?) ?? 0).toDouble(), '${row['currency'] ?? 'SYP'}'), font, strong: true));
+      }
+    } else {
+      final memo = '${row['memo'] ?? ''}'.trim();
+      if (memo.isNotEmpty) children.add(pw.Text(memo, textAlign: pw.TextAlign.right,
+          style: pw.TextStyle(font: font, fontSize: 9, color: _slate, letterSpacing: 0)));
+    }
+    return pw.Column(crossAxisAlignment: pw.CrossAxisAlignment.stretch, children: children);
+  }
+
+  static pw.Widget _kindBadge(String kind, pw.Font font) {
+    final color = kind.contains('مرتجع')
+        ? PdfColor.fromHex('#F7EFE3')
+        : kind.contains('بيع') || kind.contains('توريد')
+            ? PdfColor.fromHex('#E8F2ED')
+            : PdfColor.fromHex('#E9EEF4');
+    final textColor = kind.contains('مرتجع')
+        ? PdfColor.fromHex('#8B6130')
+        : kind.contains('بيع') || kind.contains('توريد')
+            ? PdfColor.fromHex('#35664E')
+            : _navy;
+    return pw.Container(
+      padding: const pw.EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+      decoration: pw.BoxDecoration(color: color, borderRadius: pw.BorderRadius.circular(5)),
+      child: pw.Text(kind, textAlign: pw.TextAlign.center,
+          style: pw.TextStyle(font: font, fontSize: 9, color: textColor, fontWeight: pw.FontWeight.bold, letterSpacing: 0)),
+    );
+  }
+
+  static pw.Widget _currencySummaryCard(String currency, Map<String, double> totals, pw.Font font) {
+    final label = currency == 'SYP' ? 'ليرة سورية • SYP' : 'دولار أمريكي • USD';
+    pw.Widget metric(String title, double value, {bool strong = false}) => pw.Expanded(
+      child: pw.Container(
+        padding: const pw.EdgeInsets.symmetric(horizontal: 7, vertical: 7),
+        decoration: pw.BoxDecoration(
+          color: strong ? PdfColor.fromHex('#E7F1F4') : PdfColors.white,
+          borderRadius: pw.BorderRadius.circular(5),
+          border: pw.Border.all(color: PdfColor.fromHex('#D9E4EA'), width: .6),
+        ),
+        child: pw.Column(crossAxisAlignment: pw.CrossAxisAlignment.end, children: [
+          pw.Text(title, textAlign: pw.TextAlign.right, style: pw.TextStyle(font: font, fontSize: 8, color: PdfColor.fromHex('#526575'), letterSpacing: 0)),
+          pw.SizedBox(height: 3),
+          pw.Directionality(textDirection: pw.TextDirection.ltr,
+            child: pw.Text(_money(value, currency), textAlign: pw.TextAlign.right,
+              style: pw.TextStyle(font: font, fontSize: strong ? 11 : 9, fontWeight: pw.FontWeight.bold, color: strong ? PdfColor.fromHex('#123B5D') : PdfColors.black, letterSpacing: 0))),
+        ]),
+      ),
+    );
+    return pw.Container(
+      padding: const pw.EdgeInsets.all(7),
+      decoration: pw.BoxDecoration(color: PdfColor.fromHex('#F4F7F9'), borderRadius: pw.BorderRadius.circular(8)),
+      child: pw.Column(crossAxisAlignment: pw.CrossAxisAlignment.stretch, children: [
+        pw.Text(label, textAlign: pw.TextAlign.right, style: pw.TextStyle(font: font, fontSize: 10, fontWeight: pw.FontWeight.bold, color: PdfColor.fromHex('#123B5D'), letterSpacing: 0)),
+        pw.SizedBox(height: 6),
+        pw.Row(children: [
+          metric('الرصيد الافتتاحي', 0), pw.SizedBox(width: 5),
+          metric('إجمالي المدين (عليه)', totals['debit'] ?? 0), pw.SizedBox(width: 5),
+          metric('إجمالي الدائن (له)', totals['credit'] ?? 0), pw.SizedBox(width: 5),
+          metric('الرصيد النهائي', totals['ending'] ?? 0, strong: true),
+        ]),
+      ]),
+    );
+  }
+
   static List<pw.Widget> _statementContent(List<Map<String,Object?>> rows, List<List<Object?>> data, Map<int,List<Map<String,Object?>>> items, pw.Font font) {
-    const mainWidths = <double>[66, 62, 175, 62, 62, 85];
-    const detailWidths = <double>[160, 55, 55, 88, 88];
-    pw.Widget cells(List<Object?> values, List<double> widths, {bool header = false, bool detail = false}) =>
+    // Landscape gives descriptions and invoice item names room to wrap without
+    // squeezing the amount and running balance columns.
+    const mainWidths = <double>[84, 72, 270, 82, 82, 142];
+    const detailWidths = <double>[260, 80, 80, 150, 150];
+    pw.Widget cells(List<Object?> values, List<double> widths, {bool header = false, bool detail = false, int rowIndex = 0, Map<String, Object?>? movement}) =>
         pw.Container(
           width: widths.fold<double>(0, (sum, width) => sum + width),
           decoration: pw.BoxDecoration(
-            color: header ? PdfColor.fromHex(detail ? '#47788E' : '#176B87') : null,
+            color: header ? (detail ? _slate : _navy) : null,
             border: pw.Border(bottom: pw.BorderSide(color: PdfColor.fromHex('#DCE5EB'), width: .5)),
           ),
           child: pw.Row(
@@ -165,36 +375,53 @@ class PdfService {
               for (var index = 0; index < widths.length; index++)
                 pw.Container(
                   width: widths[index],
-                  padding: const pw.EdgeInsets.symmetric(horizontal: 4, vertical: 5),
-                  child: pw.Text(
-                    index < values.length ? '${values[index] ?? ''}' : '',
-                    maxLines: header ? 2 : 4,
-                    overflow: pw.TextOverflow.clip,
-                    textAlign: pw.TextAlign.right,
-                    style: pw.TextStyle(
-                      font: font,
-                      fontSize: header ? (detail ? 8 : 9) : 8,
-                      color: header ? PdfColors.white : PdfColors.black,
-                      fontWeight: header ? pw.FontWeight.bold : pw.FontWeight.normal,
-                      letterSpacing: 0,
-                      fontFallback: _fallback,
-                    ),
+                  padding: const pw.EdgeInsets.symmetric(horizontal: 7, vertical: 7),
+                  decoration: !header && !detail && rowIndex.isOdd
+                      ? pw.BoxDecoration(color: _surface)
+                      : null,
+                  child: index == 1 && !header && !detail
+                      ? _kindBadge('${values[index] ?? ''}', font)
+                      : index == 2 && !header && !detail && movement != null
+                          ? _movementDescription(movement, font)
+                          : index == 1 && !header && detail
+                      ? pw.Container(
+                          padding: const pw.EdgeInsets.symmetric(horizontal: 4, vertical: 3),
+                          decoration: pw.BoxDecoration(color: PdfColor.fromHex('#E7F1F4'), borderRadius: pw.BorderRadius.circular(4)),
+                          child: pw.Text('${values[index] ?? ''}', textAlign: pw.TextAlign.right,
+                              style: pw.TextStyle(font: font, fontSize: 9, color: PdfColor.fromHex('#176B87'), fontWeight: pw.FontWeight.bold, letterSpacing: 0, fontFallback: _fallback)),
+                        )
+                      : pw.Directionality(
+                          textDirection: (!header && ((detail && index >= 2) || (!detail && (index == 0 || index >= 3))))
+                              ? pw.TextDirection.ltr
+                              : pw.TextDirection.rtl,
+                          child: pw.Text(
+                          index < values.length ? '${values[index] ?? ''}' : '',
+                          textAlign: pw.TextAlign.right,
+                          style: pw.TextStyle(
+                            font: font,
+                            fontSize: header ? (detail ? 10 : 11) : 9,
+                            color: header ? PdfColors.white : PdfColors.black,
+                            fontWeight: header ? pw.FontWeight.bold : pw.FontWeight.normal,
+                            letterSpacing: 0,
+                            fontFallback: _fallback,
+                          ),
+                          ),
+                        ),
                   ),
-                ),
             ],
           ),
         );
     return [
-      pw.Directionality(textDirection: pw.TextDirection.rtl, child: cells(const ['التاريخ', 'النوع', 'البيان', 'مدين - عليه', 'دائن - له', 'الرصيد التراكمي'], mainWidths, header: true)),
+      pw.Directionality(textDirection: pw.TextDirection.rtl, child: cells(const ['التاريخ والوقت', 'النوع', 'البيان والتفاصيل', 'مدين (عليه)', 'دائن (له)', 'الرصيد التراكمي'], mainWidths, header: true)),
       for(var i=0;i<rows.length;i++)...[
-        pw.Directionality(textDirection: pw.TextDirection.rtl, child: cells(data[i], mainWidths)),
+        pw.Directionality(textDirection: pw.TextDirection.rtl, child: cells(data[i], mainWidths, rowIndex: i, movement: rows[i])),
         if(rows[i]['invoice_id']!=null)...[
           pw.SizedBox(height:3),
           pw.Text('بنود الفاتورة رقم ${rows[i]['invoice_id']}',style:pw.TextStyle(font:font,fontSize:8,fontWeight:pw.FontWeight.bold,letterSpacing:0,fontFallback:_fallback)),
           pw.Directionality(textDirection: pw.TextDirection.rtl, child: pw.Column(children: [
-            cells(const ['اسم المادة', 'الوحدة', 'الكمية', 'السعر الإفرادي', 'الإجمالي'], detailWidths, header: true, detail: true),
+            cells(const ['المادة / المستودع', 'الوحدة', 'الكمية', 'السعر الإفرادي', 'الإجمالي'], detailWidths, header: true, detail: true),
             for (final item in items[rows[i]['invoice_id']] ?? const <Map<String, Object?>>[])
-              cells([item['name'], item['unit'], item['quantity'], item['unit_price'], item['line_total']], detailWidths, detail: true),
+              cells(['${item['name'] ?? ''}${'${item['warehouse'] ?? ''}'.isEmpty ? '' : ' / ${item['warehouse']}'}', item['unit'], item['quantity'], item['unit_price'], item['line_total']], detailWidths, detail: true),
           ])),
         ],
         pw.SizedBox(height:4),
