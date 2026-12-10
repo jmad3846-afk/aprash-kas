@@ -82,7 +82,7 @@ class _ShiftStartScreenState extends State<ShiftStartScreen> {
       return;
     }
     ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('تم إرسال طلب بداية الوردية للمحاسب')),
+      const SnackBar(content: Text('تم حفظ طلب بداية الوردية محلياً. اضغط «مزامنة» لإرساله للمحاسب.')),
     );
     Navigator.of(context).pop(true);
   }

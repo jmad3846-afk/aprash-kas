@@ -56,8 +56,9 @@ class Shift {
   final String settlementStatus;
   final String syncStatus;
   final List<ShiftMeterReading> readings;
+  final int? ownerAccountId; // local-only account scope
 
-  Shift copyWith({String? syncStatus, String? settlementStatus, DateTime? closedAt, String? startApprovalStatus}) {
+  Shift copyWith({String? syncStatus, String? settlementStatus, DateTime? closedAt, String? startApprovalStatus, int? ownerAccountId}) {
     return Shift(
       uuid: uuid,
       workerName: workerName,
@@ -75,6 +76,7 @@ class Shift {
       settlementStatus: settlementStatus ?? this.settlementStatus,
       syncStatus: syncStatus ?? this.syncStatus,
       readings: readings,
+      ownerAccountId: ownerAccountId ?? this.ownerAccountId,
     );
   }
 
@@ -95,6 +97,7 @@ class Shift {
     this.settlementStatus = 'open',
     this.syncStatus = 'pending',
     this.readings = const [],
+    this.ownerAccountId,
   });
 
   Map<String, dynamic> toJson() => {
@@ -113,7 +116,13 @@ class Shift {
         'status': status,
         'start_approval_status': startApprovalStatus,
         'readings': readings.map((r) => r.toJson()).toList(),
+        'owner_account_id': ownerAccountId,
       };
+
+  Map<String, dynamic> toSyncJson() {
+    final payload = toJson()..remove('owner_account_id');
+    return payload;
+  }
 
   factory Shift.fromJson(Map<String, dynamic> json) {
     final raw = json['readings'] as List?;
@@ -136,6 +145,7 @@ class Shift {
       readings: raw == null
           ? const []
           : raw.map((e) => ShiftMeterReading.fromJson(Map<String, dynamic>.from(e as Map))).toList(),
+      ownerAccountId: (json['owner_account_id'] as num?)?.toInt(),
     );
   }
 }

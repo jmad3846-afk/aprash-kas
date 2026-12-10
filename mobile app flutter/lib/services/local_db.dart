@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:hive_ce_flutter/hive_ce_flutter.dart';
 
 import '../models/cashbox.dart';
@@ -67,6 +69,26 @@ class LocalDb {
 
   static String? get lastSyncAt => _settings.get('last_sync_at') as String?;
 
+  static List<Map<String, dynamic>> walletSnapshotFor(int? accountId) {
+    if (accountId == null) return const [];
+    final raw = _settings.get('wallet_snapshot_$accountId') as String?;
+    if (raw == null || raw.isEmpty) return const [];
+    try {
+      return (jsonDecode(raw) as List)
+          .whereType<Map>()
+          .map((row) => Map<String, dynamic>.from(row))
+          .toList();
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  static Future<void> saveWalletSnapshot(
+      int? accountId, List<Map<String, dynamic>> rows) async {
+    if (accountId == null) return;
+    await _settings.put('wallet_snapshot_$accountId', jsonEncode(rows));
+  }
+
   static Future<void> setLastSyncAt(String value) =>
       _settings.put('last_sync_at', value);
 
@@ -117,12 +139,54 @@ class LocalDb {
   static Future<void> saveMovement(Movement movement) =>
       _movements.put(movement.uuid, movement.toJson());
 
+  static Future<void> claimUnownedRecords(int accountId) async {
+    for (final movement in getMovements().where((row) => row.ownerAccountId == null)) {
+      await saveMovement(movement.copyWith(ownerAccountId: accountId));
+    }
+    for (final shift in getShifts().where((row) => row.ownerAccountId == null)) {
+      await saveShift(shift.copyWith(ownerAccountId: accountId));
+    }
+    final transfers = Hive.box(walletTransfersBox);
+    for (final key in transfers.keys.toList()) {
+      final raw = transfers.get(key);
+      if (raw is Map && raw['account_id'] == null) {
+        await transfers.put(key, {...Map<String, dynamic>.from(raw), 'account_id': accountId});
+      }
+    }
+  }
+
   static Future<void> deleteMovement(String uuid) => _movements.delete(uuid);
 
   static int get pendingCount => _movements.values
       .where((e) =>
           (e as Map)['sync_status'] == Movement.statusPending)
-      .length;
+      .length +
+      Hive.box(shiftsBox).values
+          .where((e) =>
+              (e as Map)['sync_status'] == Movement.statusPending)
+          .length +
+      Hive.box(walletTransfersBox).length;
+
+  static int pendingCountFor(int? accountId) {
+    bool belongsTo(Map row) {
+      final owner = (row['owner_account_id'] as num?)?.toInt();
+      return owner == null || owner == accountId;
+    }
+
+    final movements = _movements.values.where((value) {
+      final row = value as Map;
+      return belongsTo(row) && row['sync_status'] == Movement.statusPending;
+    }).length;
+    final shifts = Hive.box(shiftsBox).values.where((value) {
+      final row = value as Map;
+      return belongsTo(row) && row['sync_status'] == Movement.statusPending;
+    }).length;
+    final transfers = Hive.box(walletTransfersBox).values.where((value) {
+      final row = value as Map;
+      return row['account_id'] == accountId;
+    }).length;
+    return movements + shifts + transfers;
+  }
 
   // ---------- Warehouses ----------
 

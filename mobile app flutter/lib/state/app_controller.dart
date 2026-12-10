@@ -62,7 +62,7 @@ class AppController extends ChangeNotifier {
     }
 
     lastSyncAt = LocalDb.lastSyncAt;
-    pendingCount = LocalDb.pendingCount;
+    pendingCount = LocalDb.pendingCountFor(user?.id);
     initialized = true;
     notifyListeners();
   }
@@ -94,10 +94,16 @@ class AppController extends ChangeNotifier {
       _api.setToken(token);
 
       user = u;
+      await LocalDb.claimUnownedRecords(u.id);
+      pendingCount = LocalDb.pendingCountFor(u.id);
       error = null;
+      final savedShift = LocalDb.getCurrentShift();
+      if (savedShift != null &&
+          savedShift.ownerAccountId != null &&
+          savedShift.ownerAccountId != u.id) {
+        await LocalDb.setCurrentShiftUuid(null);
+      }
 
-      // مزامنة أولية بعد تسجيل الدخول (بيانات مرجعية)
-      if (!u.isSuperManager) await syncNow(silent: true);
       return true;
     } on ApiException catch (e) {
       error = e.message;
@@ -122,7 +128,7 @@ class AppController extends ChangeNotifier {
     _api.setToken(null);
     user = null;
     accountBlocked = false;
-    pendingCount = LocalDb.pendingCount;
+    pendingCount = LocalDb.pendingCountFor(user?.id);
     notifyListeners();
   }
 
@@ -148,8 +154,14 @@ class AppController extends ChangeNotifier {
 
     try {
       final result = await _syncService.syncNow(accountId: user?.id);
+      try {
+        await refreshWalletBalances();
+      } catch (_) {
+        // The successful sync timestamp and local wallet cache are retained if
+        // the optional balance refresh is unavailable.
+      }
       lastSyncAt = LocalDb.lastSyncAt;
-      pendingCount = LocalDb.pendingCount;
+      pendingCount = LocalDb.pendingCountFor(user?.id);
       accountBlocked = false;
       if (result.assignedWarehouseIds != null && user != null) {
         user = user!.copyWith(
@@ -178,15 +190,14 @@ class AppController extends ChangeNotifier {
       return null;
     } finally {
       syncing = false;
-      pendingCount = LocalDb.pendingCount;
+      pendingCount = LocalDb.pendingCountFor(user?.id);
       notifyListeners();
     }
   }
 
   // ---------- Movements ----------
 
-  /// حفظ حركة جديدة محلياً (pending) ثم محاولة مزامنتها فوراً.
-  /// يُرجع null عند النجاح، أو رسالة خطأ.
+  /// حفظ الحركة محلياً فقط. رفع البيانات يبدأ حصراً من زر المزامنة.
   Future<String?> saveMovement(Movement movement) async {
     if (user?.isSuperManager == true) {
       return 'حساب المدير الأعلى مخصص للمراقبة ولا يمكنه تسجيل حركات مالية.';
@@ -209,37 +220,47 @@ class AppController extends ChangeNotifier {
       }
       movement = movement.copyWith(shiftUuid: shift.uuid);
     }
+    movement = movement.copyWith(ownerAccountId: user?.id);
     await LocalDb.saveMovement(movement);
-    pendingCount = LocalDb.pendingCount;
+    pendingCount = LocalDb.pendingCountFor(user?.id);
     notifyListeners();
-
-    // محاولة مزامنة فورية — عند فشل الاتصال تبقى pending محلياً
-    final result = await syncNow(silent: true);
-    if (result == null && accountBlocked) {
-      return 'تم حفظ الحركة محلياً، لكن الحساب معطّل — ستُزامَن لاحقاً عند إعادة التفعيل.';
-    }
-    if (result == null) {
-      return 'تم الحفظ على هذا الجهاز، وتعذرت المزامنة الآن. ستظهر الحركة في رصيد المحفظة وتُزامَن عند عودة الاتصال.';
-    }
     return null;
   }
 
+  Future<void> savePendingWalletTransfer(Map<String, dynamic> transfer) async {
+    await LocalDb.savePendingWalletTransfer(transfer);
+    pendingCount = LocalDb.pendingCountFor(user?.id);
+    notifyListeners();
+  }
+
+  void refreshPendingCount() {
+    pendingCount = LocalDb.pendingCountFor(user?.id);
+    notifyListeners();
+  }
+
   /// أرصدة الصناديق الأربعة مع عرض الحركات المحلية غير المرفوعة مرة واحدة.
-  Future<List<Map<String, dynamic>>> walletBalances() async {
-    Map<String, dynamic> response = {};
-    try {
-      response = await _api.walletSummary();
-    } catch (_) {
-      /* Keep locally queued wallet activity visible offline. */
-    }
+  Future<List<Map<String, dynamic>>> walletBalances() async =>
+      _calculateWalletBalances(LocalDb.walletSnapshotFor(user?.id));
+
+  Future<List<Map<String, dynamic>>> refreshWalletBalances() async {
+    final response = await _api.walletSummary();
+    final snapshot = (response['balances'] as List? ?? [])
+        .whereType<Map>()
+        .map((row) => Map<String, dynamic>.from(row))
+        .toList();
+    await LocalDb.saveWalletSnapshot(user?.id, snapshot);
+    return _calculateWalletBalances(snapshot);
+  }
+
+  List<Map<String, dynamic>> _calculateWalletBalances(
+      List<Map<String, dynamic>> snapshot) {
     final totals = <String, double>{
       'GENERAL_SYP': 0,
       'GENERAL_USD': 0,
       'SHAM_SYP': 0,
       'SHAM_USD': 0,
     };
-    for (final row in (response['balances'] as List? ?? [])) {
-      if (row is! Map) continue;
+    for (final row in snapshot) {
       final code = '${row['cashbox_code'] ?? ''}';
       final rawBalance = row['balance'];
       final balance = rawBalance is num
@@ -249,9 +270,15 @@ class AppController extends ChangeNotifier {
     }
     if (user?.isWorker == true || user?.isStation == true) {
       for (final movement in LocalDb.getMovements().where(
-        (m) => m.syncStatus == Movement.statusPending,
+        (m) => m.syncStatus == Movement.statusPending &&
+            (m.ownerAccountId == null || m.ownerAccountId == user?.id),
       )) {
-        if (movement.isInvoice && movement.type == 'sale') {
+        if (movement.isInvoice) {
+          final direction = switch (movement.type) {
+            'sale' || 'purchase_return' => 1.0,
+            'purchase' || 'sale_return' => -1.0,
+            _ => 0.0,
+          };
           final entries = movement.payments.isNotEmpty
               ? movement.payments
               : movement.paymentType == 'cash'
@@ -268,12 +295,18 @@ class AppController extends ChangeNotifier {
             final code = '${entry['cashbox_code'] ?? ''}';
             if (totals.containsKey(code))
               totals[code] =
-                  totals[code]! + ((entry['amount'] as num?)?.toDouble() ?? 0);
+                  totals[code]! + direction * ((entry['amount'] as num?)?.toDouble() ?? 0);
           }
-        } else if (!movement.isInvoice && movement.type == 'expense') {
+        } else {
           final code = movement.cashbox ?? '';
-          if (totals.containsKey(code))
-            totals[code] = totals[code]! - movement.amount;
+          final direction = switch (movement.type) {
+            'expense' || 'payment' => -1.0,
+            'income' || 'receipt' => 1.0,
+            _ => 0.0,
+          };
+          if (totals.containsKey(code)) {
+            totals[code] = totals[code]! + direction * movement.amount;
+          }
         }
       }
       for (final transfer in LocalDb.getPendingWalletTransfers().where(
@@ -320,6 +353,7 @@ class AppController extends ChangeNotifier {
   }) async {
     final hasUnclosedShift = LocalDb.getShifts().any(
       (shift) =>
+          (shift.ownerAccountId == null || shift.ownerAccountId == user?.id) &&
           shift.status == 'open' && shift.startApprovalStatus != 'rejected',
     );
     if (hasUnclosedShift) {
@@ -337,11 +371,12 @@ class AppController extends ChangeNotifier {
       status: 'open',
       readings: readings,
       syncStatus: Movement.statusPending,
+      ownerAccountId: user?.id,
     );
     await LocalDb.saveShift(shift);
     await LocalDb.setCurrentShiftUuid(shift.uuid);
+    pendingCount = LocalDb.pendingCountFor(user?.id);
     notifyListeners();
-    await syncNow(silent: true);
     return null;
   }
 
@@ -385,10 +420,11 @@ class AppController extends ChangeNotifier {
       settlementStatus: 'pending',
       syncStatus: Movement.statusPending,
       readings: closingReadings,
+      ownerAccountId: current.ownerAccountId,
     );
     await LocalDb.saveShift(updated);
     await LocalDb.setCurrentShiftUuid(null);
+    pendingCount = LocalDb.pendingCountFor(user?.id);
     notifyListeners();
-    await syncNow(silent: true);
   }
 }

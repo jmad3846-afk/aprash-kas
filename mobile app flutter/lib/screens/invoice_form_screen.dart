@@ -12,8 +12,9 @@ import 'widgets/party_picker.dart';
 /// شاشة إضافة فاتورة بيع/شراء.
 class InvoiceFormScreen extends StatefulWidget {
   final String type; // sale | purchase
+  final Movement? existingMovement;
 
-  const InvoiceFormScreen({super.key, required this.type});
+  const InvoiceFormScreen({super.key, required this.type, this.existingMovement});
 
   @override
   State<InvoiceFormScreen> createState() => _InvoiceFormScreenState();
@@ -56,13 +57,59 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
   DateTime _date = DateTime.now();
   bool _saving = false;
 
-  bool get _isPurchase => widget.type == 'purchase';
-  String get _title => _isPurchase ? 'فاتورة شراء' : 'فاتورة بيع';
+  bool get _isPurchase =>
+      widget.type == 'purchase' || widget.type == 'purchase_return';
+  String get _baseTitle => switch (widget.type) {
+        'purchase' => 'فاتورة شراء',
+        'sale_return' => 'مرتجع مبيعات',
+        'purchase_return' => 'مرتجع مشتريات',
+        _ => 'فاتورة بيع',
+      };
+  String get _title => widget.existingMovement == null
+      ? _baseTitle
+      : 'تعديل $_baseTitle';
 
   @override
   void initState() {
     super.initState();
-    _lines.add(_InvoiceLine());
+    final existing = widget.existingMovement;
+    if (existing == null) {
+      _lines.add(_InvoiceLine());
+    } else {
+      _party = context.read<AppController>().parties
+          .where((party) => party.id == existing.partyId)
+          .firstOrNull;
+      _currency = existing.currency;
+      _paymentType = existing.paymentType ?? 'cash';
+      _date = DateTime.tryParse(existing.date) ??
+          DateTime.tryParse(existing.createdAt) ??
+          DateTime.now();
+      _notesController.text = existing.notes ?? '';
+      _payments = existing.payments.map((entry) => Map<String, dynamic>.from(entry)).toList();
+      for (final payment in _payments) {
+        final code = '${payment['cashbox_code'] ?? ''}';
+        if (_paymentAmounts.containsKey(code)) {
+          _paymentAmounts[code]!.text = '${payment['amount'] ?? ''}';
+        }
+        final rate = payment['exchange_rate'];
+        if (rate != null) _exchangeRate.text = '$rate';
+      }
+      final controller = context.read<AppController>();
+      for (final item in existing.items) {
+        final line = _InvoiceLine();
+        line.nameController.text = item.itemName;
+        line.qtyController.text = item.quantity.toString();
+        line.priceController.text = item.unitPrice.toString();
+        line.totalController.text = item.total.toString();
+        final warehouse = controller.warehouses.where((row) =>
+            row.id == item.warehouseExternalId ||
+            row.externalId == item.warehouseExternalId?.toString()).firstOrNull;
+        line.warehouse = warehouse;
+        _warehouse ??= warehouse;
+        _lines.add(line);
+      }
+      if (_lines.isEmpty) _lines.add(_InvoiceLine());
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       final controller = context.read<AppController>();
@@ -259,7 +306,7 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
         ? <Map<String, dynamic>>[{'cashbox_code': _currency == 'USD' ? 'GENERAL_USD' : 'GENERAL_SYP', 'amount': _grandTotal, 'currency': _currency, 'invoice_amount': _grandTotal}]
         : _payments;
     final movement = Movement(
-      uuid: const Uuid().v4(),
+      uuid: widget.existingMovement?.uuid ?? const Uuid().v4(),
       kind: Movement.kindInvoice,
       type: widget.type,
       paymentType: _paymentType,
@@ -303,7 +350,7 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
 
     if (error == null) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('تم حفظ الفاتورة ومزامنتها بنجاح'), backgroundColor: Colors.green),
+        const SnackBar(content: Text('تم حفظ الفاتورة محلياً وهي بانتظار المزامنة'), backgroundColor: Colors.green),
       );
       Navigator.of(context).pop(true);
     } else {

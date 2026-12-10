@@ -405,9 +405,27 @@ class SyncController extends Controller
                 unset($entry['shift_uuid']);
             };
             foreach ($data['invoices'] ?? [] as $invoiceData) {
-                if (PendingInvoice::where('uuid', $invoiceData['uuid'])->exists()) {
-                    $counts['invoices_skipped_duplicates']++;
-                    continue;
+                $existingInvoice = PendingInvoice::where('uuid', $invoiceData['uuid'])->lockForUpdate()->first();
+                if ($existingInvoice) {
+                    if ((int) $existingInvoice->account_id !== (int) $accountId) {
+                        throw ValidationException::withMessages(['invoices' => 'معرّف الفاتورة مستخدم في حساب آخر.']);
+                    }
+                    if ($existingInvoice->approval_status !== PendingInvoice::STATUS_PENDING) {
+                        $counts['invoices_skipped_duplicates']++;
+                        continue;
+                    }
+                    $oldPaymentCount = $existingInvoice->payments()->count();
+                    $existingInvoice->items()->delete();
+                    $existingInvoice->payments()->delete();
+                    WorkerWalletEntry::where('account_id', $accountId)
+                        ->where('reference', $existingInvoice->uuid)
+                        ->delete();
+                    $oldActivityUuids = [];
+                    for ($index = 0; $index < $oldPaymentCount; $index++) {
+                        $oldActivityUuids[] = Uuid::uuid5(Uuid::NAMESPACE_URL, $existingInvoice->uuid . ':super-manager-payment:' . $index)->toString();
+                    }
+                    $oldActivityUuids[] = Uuid::uuid5(Uuid::NAMESPACE_URL, $existingInvoice->uuid . ':super-manager-unpaid')->toString();
+                    DB::table('super_manager_activities')->whereIn('uuid', $oldActivityUuids)->delete();
                 }
 
                 $items = $invoiceData['items'] ?? [];
@@ -457,7 +475,12 @@ class SyncController extends Controller
                 $invoiceData['payment_type'] = $paid + 0.000001 >= (float) $invoiceData['total_amount']
                     ? PendingInvoice::PAYMENT_CASH : PendingInvoice::PAYMENT_CREDIT;
 
-                $invoice = PendingInvoice::create($invoiceData);
+                if ($existingInvoice) {
+                    $existingInvoice->update($invoiceData);
+                    $invoice = $existingInvoice->fresh();
+                } else {
+                    $invoice = PendingInvoice::create($invoiceData);
+                }
 
                 foreach ($items as $item) {
                     $invoice->items()->create([
@@ -486,13 +509,19 @@ class SyncController extends Controller
                         $payment['cashbox_code'], $payment['currency'], (float) $payment['amount'] * $cashboxSign,
                         $invoice->invoice_date ?? now(), $sourceCreatedAt,
                     );
-                    if (($user->isWorker() || $user->isStation()) && $invoice->type === PendingInvoice::TYPE_SALE) {
+                    if ($user->isWorker() || $user->isStation()) {
+                        $walletDirection = match ($invoice->type) {
+                            PendingInvoice::TYPE_SALE, PendingInvoice::TYPE_PURCHASE_RETURN => 1.0,
+                            PendingInvoice::TYPE_PURCHASE, PendingInvoice::TYPE_SALE_RETURN => -1.0,
+                            default => 0.0,
+                        };
                         $ledgerUuid = Uuid::uuid5(Uuid::NAMESPACE_URL, $invoice->uuid . ':pay:' . $index . ':' . $accountId . ':' . ($invoice->shift_id ?? 'none'))->toString();
                         WorkerWalletEntry::firstOrCreate(['uuid' => $ledgerUuid], [
                             'account_id' => $accountId, 'shift_id' => $invoice->shift_id,
                             'cashbox_code' => $payment['cashbox_code'], 'currency' => $payment['currency'],
-                            'amount' => $payment['amount'], 'kind' => 'sale', 'reference' => $invoice->uuid,
-                            'memo' => 'تحصيل فاتورة بيع', 'occurred_at' => $invoice->invoice_date ?? now(),
+                            'amount' => (float) $payment['amount'] * $walletDirection,
+                            'kind' => 'invoice_' . $invoice->type, 'reference' => $invoice->uuid,
+                            'memo' => 'حركة محفظة مرتبطة بفاتورة ' . $invoice->type, 'occurred_at' => $invoice->invoice_date ?? now(),
                         ]);
                     }
                 }
@@ -504,13 +533,26 @@ class SyncController extends Controller
                         str_ends_with($cashbox, '_USD') ? 'USD' : 'SYP', 0.0, $invoice->invoice_date ?? now(), $sourceCreatedAt);
                 }
 
-                $counts['invoices_created']++;
+                if ($existingInvoice) $counts['invoices_updated'] = ($counts['invoices_updated'] ?? 0) + 1;
+                else $counts['invoices_created']++;
             }
 
             foreach ($data['vouchers'] ?? [] as $voucherData) {
-                if (PendingVoucher::where('uuid', $voucherData['uuid'])->exists()) {
-                    $counts['vouchers_skipped_duplicates']++;
-                    continue;
+                $existingVoucher = PendingVoucher::where('uuid', $voucherData['uuid'])->lockForUpdate()->first();
+                if ($existingVoucher) {
+                    if ((int) $existingVoucher->account_id !== (int) $accountId) {
+                        throw ValidationException::withMessages(['vouchers' => 'معرّف السند مستخدم في حساب آخر.']);
+                    }
+                    if ($existingVoucher->approval_status !== PendingVoucher::STATUS_PENDING) {
+                        $counts['vouchers_skipped_duplicates']++;
+                        continue;
+                    }
+                    WorkerWalletEntry::where('account_id', $accountId)
+                        ->where('reference', $existingVoucher->uuid)
+                        ->delete();
+                    DB::table('super_manager_activities')->where(
+                        'uuid', Uuid::uuid5(Uuid::NAMESPACE_URL, $existingVoucher->uuid . ':super-manager-voucher')->toString()
+                    )->delete();
                 }
 
                 $voucherData['account_id'] = $accountId;
@@ -518,15 +560,25 @@ class SyncController extends Controller
                 unset($voucherData['source_created_at']);
                 $activeShiftId($voucherData);
                 $voucherData['currency'] = $voucherData['currency'] ?? 'SYP';
-                if (($user->isWorker() || $user->isStation()) && $voucherData['type'] === 'expense') {
-                    $expectedCurrency = str_ends_with($voucherData['cashbox'] ?? '', '_USD') ? 'USD' : 'SYP';
-                    if (empty($voucherData['cashbox']) || $expectedCurrency !== $voucherData['currency']) {
-                        throw ValidationException::withMessages(['vouchers' => 'اختر صندوق المحفظة الصحيح المطابق لعملة المصروف.']);
+                if ($user->isWorker() || $user->isStation()) {
+                    $walletCode = $voucherData['cashbox'] ?? 'GENERAL_' . $voucherData['currency'];
+                    if (! in_array($walletCode, ['GENERAL_SYP', 'GENERAL_USD', 'SHAM_SYP', 'SHAM_USD'], true)) {
+                        throw ValidationException::withMessages(['vouchers' => 'اختر صندوقاً صحيحاً من صناديق المحفظة الأربعة.']);
                     }
+                    $expectedCurrency = str_ends_with($walletCode, '_USD') ? 'USD' : 'SYP';
+                    if ($expectedCurrency !== $voucherData['currency']) {
+                        throw ValidationException::withMessages(['vouchers' => 'عملة الصندوق لا تطابق عملة الحركة.']);
+                    }
+                    $voucherData['cashbox'] = $walletCode;
                 }
                 $voucherData['approval_status'] = PendingVoucher::STATUS_PENDING;
 
-                $voucher = PendingVoucher::create($voucherData);
+                if ($existingVoucher) {
+                    $existingVoucher->update($voucherData);
+                    $voucher = $existingVoucher->fresh();
+                } else {
+                    $voucher = PendingVoucher::create($voucherData);
+                }
                 $voucherCashbox = $voucher->cashbox ?: 'GENERAL_' . $voucher->currency;
                 $voucherSign = in_array($voucher->type, ['income', 'receipt'], true) ? 1.0 : -1.0;
                 $activityService->record(
@@ -534,17 +586,19 @@ class SyncController extends Controller
                     $sourceAccountName, $accountId, 'mobile', $voucher->type, $voucherCashbox, $voucher->currency,
                     abs((float) $voucher->amount) * $voucherSign, $voucher->voucher_date ?? now(), $sourceCreatedAt,
                 );
-                if (($user->isWorker() || $user->isStation()) && $voucher->type === 'expense' && $voucher->cashbox) {
-                    $ledgerUuid = Uuid::uuid5(Uuid::NAMESPACE_URL, $voucher->uuid . ':expense:' . $accountId . ':' . ($voucher->shift_id ?? 'none'))->toString();
+                if (($user->isWorker() || $user->isStation()) && $voucher->cashbox) {
+                    $walletDirection = in_array($voucher->type, ['income', 'receipt'], true) ? 1.0 : -1.0;
+                    $ledgerUuid = Uuid::uuid5(Uuid::NAMESPACE_URL, $voucher->uuid . ':wallet:' . $accountId . ':' . ($voucher->shift_id ?? 'none'))->toString();
                     WorkerWalletEntry::firstOrCreate(['uuid' => $ledgerUuid], [
                         'account_id' => $accountId, 'shift_id' => $voucher->shift_id,
                         'cashbox_code' => $voucher->cashbox, 'currency' => $voucher->currency,
-                        'amount' => -abs((float) $voucher->amount), 'kind' => 'expense',
+                        'amount' => abs((float) $voucher->amount) * $walletDirection, 'kind' => 'voucher_' . $voucher->type,
                         'reference' => $voucher->uuid, 'memo' => $voucher->notes,
                         'occurred_at' => $voucher->voucher_date ?? now(),
                     ]);
                 }
-                $counts['vouchers_created']++;
+                if ($existingVoucher) $counts['vouchers_updated'] = ($counts['vouchers_updated'] ?? 0) + 1;
+                else $counts['vouchers_created']++;
             }
 
             foreach ($data['shifts'] ?? [] as $shiftData) {

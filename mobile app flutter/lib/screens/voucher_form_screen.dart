@@ -11,8 +11,9 @@ import 'widgets/party_picker.dart';
 /// شاشة إضافة سند (مصروف / إيراد / سند قبض / سند دفع).
 class VoucherFormScreen extends StatefulWidget {
   final String type; // expense | income | receipt | payment
+  final Movement? existingMovement;
 
-  const VoucherFormScreen({super.key, required this.type});
+  const VoucherFormScreen({super.key, required this.type, this.existingMovement});
 
   @override
   State<VoucherFormScreen> createState() => _VoucherFormScreenState();
@@ -28,13 +29,34 @@ class _VoucherFormScreenState extends State<VoucherFormScreen> {
   DateTime _date = DateTime.now();
   bool _saving = false;
 
-  String get _title => switch (widget.type) {
+  @override
+  void initState() {
+    super.initState();
+    final existing = widget.existingMovement;
+    if (existing != null) {
+      _amountController.text = existing.amount.toString();
+      _notesController.text = existing.notes ?? '';
+      _cashbox = existing.cashbox ?? 'GENERAL_SYP';
+      _date = DateTime.tryParse(existing.date) ??
+          DateTime.tryParse(existing.createdAt) ??
+          DateTime.now();
+      _party = context.read<AppController>().parties
+          .where((party) => party.id == existing.partyId)
+          .firstOrNull;
+    }
+  }
+
+  String get _baseTitle => switch (widget.type) {
         'expense' => 'إضافة مصروف',
         'income' => 'إضافة إيراد',
         'receipt' => 'إضافة سند قبض',
         'payment' => 'إضافة سند دفع',
         _ => 'إضافة سند',
       };
+
+  String get _title => widget.existingMovement == null
+      ? _baseTitle
+      : 'تعديل ' + _baseTitle.replaceFirst('إضافة ', '');
 
   Color get _color => switch (widget.type) {
         'expense' => AppColors.expense,
@@ -84,7 +106,7 @@ class _VoucherFormScreenState extends State<VoucherFormScreen> {
         '${_date.year}-${_date.month.toString().padLeft(2, '0')}-${_date.day.toString().padLeft(2, '0')}';
 
     final movement = Movement(
-      uuid: const Uuid().v4(),
+      uuid: widget.existingMovement?.uuid ?? const Uuid().v4(),
       kind: Movement.kindVoucher,
       type: widget.type,
       partyId: _party?.id,
@@ -106,7 +128,7 @@ class _VoucherFormScreenState extends State<VoucherFormScreen> {
 
     if (error == null) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('تم حفظ السند ومزامنته بنجاح'), backgroundColor: Colors.green),
+        const SnackBar(content: Text('تم حفظ السند محلياً وهو بانتظار المزامنة'), backgroundColor: Colors.green),
       );
       Navigator.of(context).pop(true);
     } else {

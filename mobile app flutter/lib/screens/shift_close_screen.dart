@@ -66,7 +66,7 @@ class _ShiftCloseScreenState extends State<ShiftCloseScreen> {
     if (!mounted) return;
     setState(() => _saving = false);
     ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('تم إغلاق الوردية وإرسالها للمحاسب'), backgroundColor: Colors.green),
+      const SnackBar(content: Text('حُفظ طلب إغلاق الوردية محلياً واختفت سجلاتها من المحفوظات. اضغط «مزامنة» لإرساله للمحاسب.'), backgroundColor: Colors.green),
     );
     Navigator.of(context).pop(true);
   }

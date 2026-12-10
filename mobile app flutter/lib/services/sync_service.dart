@@ -91,11 +91,15 @@ class SyncService {
 
     final pendingShifts =
         LocalDb.getShifts()
-            .where((s) => s.syncStatus == Movement.statusPending)
+            .where((s) =>
+                s.syncStatus == Movement.statusPending &&
+                (s.ownerAccountId == null || s.ownerAccountId == accountId))
             .toList()
           ..sort((a, b) => a.startedAt.compareTo(b.startedAt));
     final pending = LocalDb.getMovements()
-        .where((m) => m.syncStatus == Movement.statusPending)
+        .where((m) =>
+            m.syncStatus == Movement.statusPending &&
+            (m.ownerAccountId == null || m.ownerAccountId == accountId))
         .toList();
     final pendingWalletTransfers = LocalDb.getPendingWalletTransfers()
         .where((transfer) => transfer['account_id'] == accountId)
@@ -151,7 +155,7 @@ class SyncService {
     // Close older containers one at a time. This releases the server's
     // one-open-shift guard before a newer start request is synchronized.
     for (final shift in pendingShifts.where((s) => s.status == 'closed')) {
-      final startPayload = shift.toJson()
+      final startPayload = shift.toSyncJson()
         ..['status'] = 'open'
         ..['closed_at'] = null
         ..['settlement_status'] = 'open';
@@ -166,7 +170,7 @@ class SyncService {
             .toList(),
       );
       await pushWalletBatch(walletTransfersForShift(shift.uuid));
-      await api.pushShifts([shift.toJson()]);
+      await api.pushShifts([shift.toSyncJson()]);
       await LocalDb.saveShift(
         shift.copyWith(syncStatus: Movement.statusSynced),
       );
@@ -176,7 +180,7 @@ class SyncService {
     // Start the current open shift after prior closed shifts are stored, then
     // sync its invoice/expense and wallet activity under the new shift UUID.
     for (final shift in pendingShifts.where((s) => s.status == 'open')) {
-      await api.pushShifts([shift.toJson()]);
+      await api.pushShifts([shift.toSyncJson()]);
       await LocalDb.saveShift(
         shift.copyWith(syncStatus: Movement.statusSynced),
       );

@@ -170,12 +170,21 @@ class DesktopController extends Controller
         $approverId = $request->user()->id;
 
         if ($data['type'] === 'invoice') {
-            $invoice = PendingInvoice::findOrFail($data['id']);
-            $invoice->update([
-                'approval_status' => $data['status'],
-                'approved_by' => $approverId,
-                'approved_at' => now(),
-            ]);
+            $invoice = DB::transaction(function () use ($data, $approverId) {
+                $invoice = PendingInvoice::whereKey($data['id'])->lockForUpdate()->firstOrFail();
+                if ($invoice->approval_status !== PendingInvoice::STATUS_PENDING
+                    && $invoice->approval_status !== $data['status']) {
+                    abort(422, 'تمت معالجة الفاتورة بحالة مختلفة. حدّث القائمة قبل المحاولة.');
+                }
+                if ($invoice->approval_status === PendingInvoice::STATUS_PENDING) {
+                    $invoice->update([
+                        'approval_status' => $data['status'],
+                        'approved_by' => $approverId,
+                        'approved_at' => now(),
+                    ]);
+                }
+                return $invoice->fresh(['items', 'party', 'account', 'approver']);
+            });
 
             return response()->json([
                 'message' => 'تم تحديث حالة الفاتورة بنجاح.',
@@ -287,12 +296,21 @@ class DesktopController extends Controller
             ]);
         }
 
-        $voucher = PendingVoucher::findOrFail($data['id']);
-        $voucher->update([
-            'approval_status' => $data['status'],
-            'approved_by' => $approverId,
-            'approved_at' => now(),
-        ]);
+        $voucher = DB::transaction(function () use ($data, $approverId) {
+            $voucher = PendingVoucher::whereKey($data['id'])->lockForUpdate()->firstOrFail();
+            if ($voucher->approval_status !== PendingVoucher::STATUS_PENDING
+                && $voucher->approval_status !== $data['status']) {
+                abort(422, 'تمت معالجة السند بحالة مختلفة. حدّث القائمة قبل المحاولة.');
+            }
+            if ($voucher->approval_status === PendingVoucher::STATUS_PENDING) {
+                $voucher->update([
+                    'approval_status' => $data['status'],
+                    'approved_by' => $approverId,
+                    'approved_at' => now(),
+                ]);
+            }
+            return $voucher->fresh(['party', 'account', 'approver']);
+        });
 
         return response()->json([
             'message' => 'تم تحديث حالة السند بنجاح.',

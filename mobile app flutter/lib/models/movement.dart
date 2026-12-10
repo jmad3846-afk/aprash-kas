@@ -77,6 +77,7 @@ class Movement {
   final String date; // yyyy-MM-dd
   final String syncStatus;
   final String createdAt;
+  final int? ownerAccountId; // local-only account scope; omitted from API payloads
 
   const Movement({
     required this.uuid,
@@ -97,6 +98,7 @@ class Movement {
     required this.date,
     this.syncStatus = statusPending,
     required this.createdAt,
+    this.ownerAccountId,
   });
 
   bool get isInvoice => kind == kindInvoice;
@@ -104,6 +106,8 @@ class Movement {
   String get typeLabel => switch (type) {
         'sale' => 'فاتورة بيع',
         'purchase' => 'فاتورة شراء',
+        'sale_return' => 'مرتجع مبيعات',
+        'purchase_return' => 'مرتجع مشتريات',
         'expense' => 'مصروف',
         'income' => 'إيراد',
         'receipt' => 'سند قبض',
@@ -126,6 +130,7 @@ class Movement {
     List<Map<String, dynamic>>? payments,
     int? warehouseId,
     String? shiftUuid,
+    int? ownerAccountId,
   }) {
     return Movement(
       uuid: uuid,
@@ -146,6 +151,7 @@ class Movement {
       date: date,
       syncStatus: syncStatus ?? this.syncStatus,
       createdAt: createdAt,
+      ownerAccountId: ownerAccountId ?? this.ownerAccountId,
     );
   }
 
@@ -174,6 +180,7 @@ class Movement {
       date: json['date'] as String? ?? '',
       syncStatus: json['sync_status'] as String? ?? statusPending,
       createdAt: json['created_at'] as String? ?? '',
+      ownerAccountId: (json['owner_account_id'] as num?)?.toInt(),
     );
   }
 
@@ -196,6 +203,7 @@ class Movement {
         'date': date,
         'sync_status': syncStatus,
         'created_at': createdAt,
+        'owner_account_id': ownerAccountId,
       };
 
   Map<String, dynamic> toInvoicePayload() => {

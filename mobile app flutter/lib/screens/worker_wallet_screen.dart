@@ -1,10 +1,7 @@
-import 'dart:async';
-
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:uuid/uuid.dart';
 
-import '../services/local_db.dart';
 import '../state/app_controller.dart';
 
 class WorkerWalletScreen extends StatefulWidget {
@@ -14,11 +11,9 @@ class WorkerWalletScreen extends StatefulWidget {
   State<WorkerWalletScreen> createState() => _WorkerWalletScreenState();
 }
 
-class _WorkerWalletScreenState extends State<WorkerWalletScreen>
-    with WidgetsBindingObserver {
+class _WorkerWalletScreenState extends State<WorkerWalletScreen> {
   List<Map<String, dynamic>> _balances = [];
   bool _loading = false;
-  Timer? _refreshTimer;
 
   static const _wallets = <String, String>{
     'GENERAL_SYP': 'عام سوري',
@@ -30,21 +25,12 @@ class _WorkerWalletScreenState extends State<WorkerWalletScreen>
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addObserver(this);
     _load(showLoading: true);
-    _refreshTimer = Timer.periodic(const Duration(seconds: 8), (_) => _load());
   }
 
   @override
   void dispose() {
-    _refreshTimer?.cancel();
-    WidgetsBinding.instance.removeObserver(this);
     super.dispose();
-  }
-
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) _load();
   }
 
   Future<void> _load({bool showLoading = false}) async {
@@ -58,6 +44,13 @@ class _WorkerWalletScreenState extends State<WorkerWalletScreen>
       });
     } catch (_) {
       if (mounted) setState(() => _loading = false);
+    }
+    try {
+      final balances =
+          await context.read<AppController>().refreshWalletBalances();
+      if (mounted) setState(() => _balances = balances);
+    } catch (_) {
+      // The cached baseline and local pending movements remain visible offline.
     }
   }
 
@@ -254,38 +247,32 @@ class _WorkerWalletScreenState extends State<WorkerWalletScreen>
         if (shift != null) 'shift_uuid': shift.uuid,
       },
     ];
-    await LocalDb.savePendingWalletTransfer({
+    await controller.savePendingWalletTransfer({
       'uuid': transferId,
       'account_id': controller.user?.id,
       'entries': entries,
       'created_at': occurredAt,
     });
-    try {
-      final syncResult = await controller.syncNow(silent: false);
-      if (syncResult == null) {
-        throw Exception(
-          controller.error ??
-              'تعذرت المزامنة؛ سيبقى التحويل محفوظاً للمحاولة لاحقاً.',
-        );
+    final nextBalances = _balances
+        .map((row) => Map<String, dynamic>.from(row))
+        .toList();
+    for (final entry in entries) {
+      final code = '${entry['cashbox_code']}';
+      final index = nextBalances.indexWhere((row) => row['cashbox_code'] == code);
+      if (index >= 0) {
+        final current = (nextBalances[index]['balance'] as num?)?.toDouble() ?? 0;
+        final change = (entry['amount'] as num?)?.toDouble() ?? 0;
+        nextBalances[index]['balance'] = current + change;
       }
-      await LocalDb.removePendingWalletTransfer(transferId);
-      await _load();
-      if (mounted)
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('تم التحويل وتحديث رصيد الصندوقين.'),
-            backgroundColor: Colors.green,
-          ),
-        );
-    } catch (error) {
-      await _load();
-      if (mounted)
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('حُفظ التحويل للمزامنة، ولم يكتمل رفعه بعد: $error'),
-            backgroundColor: Colors.orange.shade800,
-          ),
-        );
+    }
+    if (mounted) setState(() => _balances = nextBalances);
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('تم حفظ التحويل محلياً. ارفع الحركات من زر «مزامنة».',),
+          backgroundColor: Colors.green,
+        ),
+      );
     }
   }
 

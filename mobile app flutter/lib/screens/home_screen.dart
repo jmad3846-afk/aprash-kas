@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import '../core/theme.dart';
 import '../state/app_controller.dart';
 import 'admin_dashboard_screen.dart';
+import 'saved_records_screen.dart';
 import 'super_manager_dashboard_screen.dart';
 import 'invoice_form_screen.dart';
 import 'login_screen.dart';
@@ -23,12 +24,6 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      final controller = context.read<AppController>();
-      if (controller.user?.isSuperManager != true) {
-        controller.syncNow(silent: true);
-      }
-    });
   }
 
   Future<void> _sync() async {
@@ -180,6 +175,20 @@ class _HomeScreenState extends State<HomeScreen> {
                     color: AppColors.purchase,
                     onTap: () => _onButtonTap(() => _openInvoice('purchase')),
                   ),
+                  if (full)
+                    _ActionButton(
+                      label: 'مرتجع مبيعات',
+                      icon: Icons.assignment_return_outlined,
+                      color: AppColors.purchase,
+                      onTap: () => _onButtonTap(() => _openInvoice('sale_return')),
+                    ),
+                  if (full)
+                    _ActionButton(
+                      label: 'مرتجع مشتريات',
+                      icon: Icons.assignment_return_outlined,
+                      color: AppColors.income,
+                      onTap: () => _onButtonTap(() => _openInvoice('purchase_return')),
+                    ),
                   if (user?.isWorker == true || full)
                     _ActionButton(
                     label: 'إضافة مصروف',
@@ -207,6 +216,12 @@ class _HomeScreenState extends State<HomeScreen> {
                     icon: Icons.north_east,
                     color: AppColors.payment,
                     onTap: () => _onButtonTap(() => _openVoucher('payment')),
+                  ),
+                  _ActionButton(
+                    label: 'المحفوظات',
+                    icon: Icons.folder_open_rounded,
+                    color: AppColors.receipt,
+                    onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const SavedRecordsScreen())),
                   ),
                   _ActionButton(
                     label: 'بدء وردية',
