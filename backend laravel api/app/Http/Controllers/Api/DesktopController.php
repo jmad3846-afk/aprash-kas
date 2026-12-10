@@ -13,6 +13,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Validation\Rule;
+use Ramsey\Uuid\Uuid;
 
 class DesktopController extends Controller
 {
@@ -163,7 +164,7 @@ class DesktopController extends Controller
                     if ($data['status'] === 'approved') {
                         $codes = ['GENERAL_SYP' => 'SYP', 'GENERAL_USD' => 'USD', 'SHAM_SYP' => 'SYP', 'SHAM_USD' => 'USD'];
                         foreach ($codes as $code => $currency) {
-                            $settlementUuid = $shift->uuid . ':settle:' . $code;
+                            $settlementUuid = Uuid::uuid5(Uuid::NAMESPACE_URL, $shift->uuid . ':settle:' . $code . ':' . $shift->account_id)->toString();
                             $settled = WorkerWalletEntry::where('uuid', $settlementUuid)->first();
                             if (! $settled) {
                                 $balance = (float) WorkerWalletEntry::where('account_id', $shift->account_id)

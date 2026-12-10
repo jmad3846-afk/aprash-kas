@@ -16,6 +16,7 @@ use App\Models\WorkerWalletEntry;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
+use Ramsey\Uuid\Uuid;
 use Illuminate\Validation\ValidationException;
 
 class SyncController extends Controller
@@ -455,7 +456,8 @@ class SyncController extends Controller
                 foreach ($payments as $index => $payment) {
                     $invoice->payments()->create($payment);
                     if (($user->isWorker() || $user->isStation()) && $invoice->type === PendingInvoice::TYPE_SALE) {
-                        WorkerWalletEntry::firstOrCreate(['uuid' => $invoice->uuid . ':pay:' . $index], [
+                        $ledgerUuid = Uuid::uuid5(Uuid::NAMESPACE_URL, $invoice->uuid . ':pay:' . $index . ':' . $accountId . ':' . ($invoice->shift_id ?? 'none'))->toString();
+                        WorkerWalletEntry::firstOrCreate(['uuid' => $ledgerUuid], [
                             'account_id' => $accountId, 'shift_id' => $invoice->shift_id,
                             'cashbox_code' => $payment['cashbox_code'], 'currency' => $payment['currency'],
                             'amount' => $payment['amount'], 'kind' => 'sale', 'reference' => $invoice->uuid,
@@ -486,7 +488,8 @@ class SyncController extends Controller
 
                 $voucher = PendingVoucher::create($voucherData);
                 if (($user->isWorker() || $user->isStation()) && $voucher->type === 'expense' && $voucher->cashbox) {
-                    WorkerWalletEntry::firstOrCreate(['uuid' => $voucher->uuid . ':expense'], [
+                    $ledgerUuid = Uuid::uuid5(Uuid::NAMESPACE_URL, $voucher->uuid . ':expense:' . $accountId . ':' . ($voucher->shift_id ?? 'none'))->toString();
+                    WorkerWalletEntry::firstOrCreate(['uuid' => $ledgerUuid], [
                         'account_id' => $accountId, 'shift_id' => $voucher->shift_id,
                         'cashbox_code' => $voucher->cashbox, 'currency' => $voucher->currency,
                         'amount' => -abs((float) $voucher->amount), 'kind' => 'expense',
