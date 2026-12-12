@@ -993,20 +993,55 @@ class AppDatabase extends _$AppDatabase {
         );
       });
 
-  Future<void> transferCash({required String from, required String to, required double amount}) async => transaction(() async {
+  Future<void> transferCash({required String from, required String to, required double amount, double? rate}) async => transaction(() async {
     if (from == to) throw Exception('اختر صندوقين مختلفين');
     if (!from.endsWith('_SYP') && !from.endsWith('_USD')) throw Exception('الصندوق المحدد غير صحيح');
     if (!to.endsWith('_SYP') && !to.endsWith('_USD')) throw Exception('الصندوق المحدد غير صحيح');
-    if (from.endsWith('_USD') != to.endsWith('_USD')) throw Exception('لا يمكن المناقلة بين عملتين مختلفتين');
-    final currency = from.endsWith('_USD') ? 'USD' : 'SYP';
+    final fromCurrency = from.endsWith('_USD') ? 'USD' : 'SYP';
+    final toCurrency = to.endsWith('_USD') ? 'USD' : 'SYP';
     if (amount <= 0) throw Exception('أدخل مبلغاً صحيحاً');
+    if (fromCurrency != toCurrency && (rate == null || !rate.isFinite || rate <= 0)) throw Exception('أدخل سعر صرف الدولار اليوم بشكل صحيح');
     final balance = await rows('SELECT COALESCE(SUM(amount),0) AS balance FROM cash_movements WHERE cashbox=?', [Variable(from)]);
-    if (((balance.first['balance'] as num?)?.toDouble() ?? 0) < amount) throw Exception('رصيد الصندوق غير كافٍ');
-    final label = currency == 'SYP' ? 'ل.س' : 'USD';
+    final rawBalance = balance.first['balance'];
+    final available = rawBalance is num ? rawBalance.toDouble() : double.tryParse('$rawBalance') ?? 0;
+    if (available < amount) throw Exception('رصيد الصندوق غير كافٍ');
+    final converted = fromCurrency == toCurrency ? amount : fromCurrency == 'USD' ? amount * rate! : amount / rate!;
     final fromName = _walletName(from);
     final toName = _walletName(to);
-    await exec('INSERT INTO cash_movements(kind,amount,currency,cashbox,memo) VALUES(?,?,?,?,?)', [Variable('مناقلة إلى $toName'), Variable(-amount), Variable(currency), Variable(from), Variable('مناقلة $amount $label إلى صندوق $toName')]);
-    await exec('INSERT INTO cash_movements(kind,amount,currency,cashbox,memo) VALUES(?,?,?,?,?)', [Variable('مناقلة من $fromName'), Variable(amount), Variable(currency), Variable(to), Variable('مناقلة $amount $label من صندوق $fromName')]);
+    final fromLabel = fromCurrency == 'SYP' ? 'ل.س' : 'USD';
+    final toLabel = toCurrency == 'SYP' ? 'ل.س' : 'USD';
+    final conversionMemo = fromCurrency == toCurrency ? '' : ' • سعر الدولار اليوم $rate';
+    await exec('INSERT INTO cash_movements(kind,amount,currency,cashbox,memo) VALUES(?,?,?,?,?)', [Variable('مناقلة إلى $toName'), Variable(-amount), Variable(fromCurrency), Variable(from), Variable('مناقلة $amount $fromLabel إلى $toName$conversionMemo')]);
+    await exec('INSERT INTO cash_movements(kind,amount,currency,cashbox,memo) VALUES(?,?,?,?,?)', [Variable('مناقلة من $fromName'), Variable(converted), Variable(toCurrency), Variable(to), Variable('استلام $converted $toLabel من $fromName مقابل $amount $fromLabel$conversionMemo')]);
+  });
+
+  Future<int> convertPersonBalances({required String fromCurrency, required String toCurrency, required double rate, int? personId}) async => transaction(() async {
+    if (!['SYP', 'USD'].contains(fromCurrency) || !['SYP', 'USD'].contains(toCurrency) || fromCurrency == toCurrency) throw Exception('اختر عملتين مختلفتين');
+    if (!rate.isFinite || rate <= 0) throw Exception('أدخل سعر صرف الدولار اليوم بشكل صحيح');
+    final sourceColumn = fromCurrency == 'SYP' ? 'balance_syp' : 'balance_usd';
+    final targetColumn = toCurrency == 'SYP' ? 'balance_syp' : 'balance_usd';
+    final people = await rows('SELECT id,$sourceColumn FROM persons ${personId == null ? '' : 'WHERE id=?'} ORDER BY id', personId == null ? const [] : [Variable(personId)]);
+    var changed = 0;
+    for (final person in people) {
+      final raw = person[sourceColumn];
+      final sourceBalance = raw is num ? raw.toDouble() : double.tryParse('$raw') ?? 0;
+      if (sourceBalance.abs() < 0.000001) continue;
+      final converted = fromCurrency == 'SYP' ? sourceBalance / rate : sourceBalance * rate;
+      final id = person['id'] as int;
+      await exec('UPDATE persons SET $sourceColumn=0,$targetColumn=$targetColumn+? WHERE id=?', [Variable(converted), Variable(id)]);
+      final sourceDirection = -sourceBalance;
+      final targetDirection = converted;
+      for (final entry in [(fromCurrency, sourceDirection, 'تحويل المتبقي إلى $toCurrency'), (toCurrency, targetDirection, 'تحويل المتبقي من $fromCurrency')]) {
+        final currency = entry.$1;
+        final delta = entry.$2;
+        if (delta.abs() < 0.000001) continue;
+        final kind = delta < 0 ? 'قبض • تسوية تحويل' : 'تسوية تحويل رصيد';
+        final value = delta.abs();
+        await exec('INSERT INTO vouchers(kind,person_id,amount,currency,converted_amount,converted_currency,memo) VALUES(?,?,?,?,?,?,?)', [Variable(kind), Variable(id), Variable(value), Variable(currency), Variable(value), Variable(currency), Variable('${entry.$3} • سعر الدولار $rate')]);
+      }
+      changed++;
+    }
+    return changed;
   });
 
   Future<void> recordDriverJob(int driver, String date, double taskQty, double actualQty, {required String assistant, required int vehicle}) async => exec(

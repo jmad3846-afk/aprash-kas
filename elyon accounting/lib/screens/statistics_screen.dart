@@ -96,33 +96,50 @@ class _StatisticsScreenState extends ConsumerState<StatisticsScreen> {
                 .where((warehouse) => '${warehouse['type'] ?? 'مازوت'}' == 'بنزين')
                 .fold<double>(0, (sum, warehouse) => sum + _num(warehouse['quantity']));
             return ListView(
-              padding: const EdgeInsets.all(16),
+              padding: const EdgeInsets.all(22),
               children: [
-                _buildCard('إحصائيات المبيعات', [
-                  'عدد الفواتير: ${sale['n']}',
-                  'إجمالي المبيعات: ${sale['gross']}',
-                  'الخصم الممنوح: ${sale['discount']}',
-                  'صافي المبيعات: ${sale['net']}',
-                  'الأكثر مبيعاً: ${v[2].map((x) => '${x['name']} (${x['qty']})').join(' • ')}',
-                ]),
-                _buildCard('إحصائيات المستودعات', [
-                  'عدد المواد: ${stock['n']}',
-                  'قيمة المخزون بالتكلفة: ${stock['cost']}',
-                  'قيمة المخزون بسعر البيع: ${stock['sale']}',
-                  'منخفضة الكمية: ${stock['low']} • معدومة: ${stock['empty']}',
-                ]),
-                _buildCard('إجمالي المخزون حسب نوع المستودع', [
-                  'إجمالي المازوت الكلي: ${_fmt(mazoutQuantity)} لتر',
-                  'إجمالي البنزين الكلي: ${_fmt(benzineQuantity)} لتر',
-                ]),
-                _buildCard(
-                  'المصروفات حسب النوع والعملة',
-                  v[3].map((x) => '${x['name']} • ${x['currency']}: ${x['amount']}').toList(),
+                Container(
+                  padding: const EdgeInsets.all(20),
+                  decoration: BoxDecoration(
+                    gradient: const LinearGradient(colors: [Color(0xffe6f4f2), Color(0xfff8fbfc)], begin: Alignment.centerRight, end: Alignment.centerLeft),
+                    borderRadius: BorderRadius.circular(18),
+                    border: Border.all(color: const Color(0xffd7e9e6)),
+                  ),
+                  child: Row(children: [
+                    Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      Text('لوحة الإحصائيات', style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w800)),
+                      const SizedBox(height: 4),
+                      Text('ملخص الأداء والحركة خلال الفترة المحددة', style: Theme.of(context).textTheme.bodyMedium?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant)),
+                    ])),
+                    const Icon(Icons.insights_rounded, size: 34, color: Color(0xff087f83)),
+                  ]),
                 ),
-                _buildCard(
-                  'حركة الصناديق خلال الفترة',
-                  v[4].map((x) => '${_walletLabel(x['cashbox'])}: ${x['amount']}').toList(),
-                ),
+                const SizedBox(height: 16),
+                LayoutBuilder(builder: (context, c) {
+                  final gap = 12.0;
+                  final columns = c.maxWidth >= 1000 ? 4 : c.maxWidth >= 600 ? 2 : 1;
+                  final width = (c.maxWidth - gap * (columns - 1)) / columns;
+                  final tiles = <(String, String, IconData, Color)>[
+                    ('عدد الفواتير', '${sale['n']}', Icons.receipt_long_rounded, const Color(0xff087f83)),
+                    ('إجمالي المبيعات', _fmt(sale['gross']), Icons.point_of_sale_rounded, const Color(0xff2b6cb0)),
+                    ('الخصم الممنوح', _fmt(sale['discount']), Icons.local_offer_outlined, const Color(0xffc27803)),
+                    ('صافي المبيعات', _fmt(sale['net']), Icons.trending_up_rounded, const Color(0xff3b8c5a)),
+                  ];
+                  return Wrap(spacing: gap, runSpacing: gap, children: [for (final tile in tiles) SizedBox(width: width, child: _summaryTile(tile.$1, tile.$2, tile.$3, tile.$4))]);
+                }),
+                const SizedBox(height: 12),
+                LayoutBuilder(builder: (context, c) {
+                  final gap = 14.0;
+                  final width = c.maxWidth >= 940 ? (c.maxWidth - gap) / 2 : c.maxWidth;
+                  return Wrap(spacing: gap, runSpacing: gap, children: [
+                    SizedBox(width: width, child: _buildCard('الأكثر مبيعاً', v[2].isEmpty ? ['لا توجد بيانات خلال الفترة'] : v[2].map((x) => '${x['name']} • ${_fmt(x['qty'])}').toList())),
+                    SizedBox(width: width, child: _buildCard('إحصائيات المستودعات', ['عدد المواد: ${stock['n']}', 'قيمة المخزون بالتكلفة: ${_fmt(stock['cost'])}', 'قيمة المخزون بسعر البيع: ${_fmt(stock['sale'])}', 'منخفضة الكمية: ${stock['low']} • معدومة: ${stock['empty']}'])),
+                    SizedBox(width: width, child: _buildCard('كمية الوقود حسب نوع المستودع', ['المازوت: ${_fmt(mazoutQuantity)} لتر', 'البنزين: ${_fmt(benzineQuantity)} لتر'])),
+                    SizedBox(width: width, child: _buildCard('المصروفات حسب النوع والعملة', v[3].isEmpty ? ['لا توجد مصروفات خلال الفترة'] : v[3].map((x) => '${x['name']} • ${x['currency']}: ${_fmt(x['amount'])}').toList())),
+                    SizedBox(width: width, child: _buildCard('حركة الصناديق خلال الفترة', v[4].isEmpty ? ['لا توجد حركة خلال الفترة'] : v[4].map((x) => '${_walletLabel(x['cashbox'])}: ${_fmt(x['amount'])}').toList())),
+                  ]);
+                }),
+                const SizedBox(height: 4),
                 _buildBalanceCard(v[5], v[6]),
               ],
             );
@@ -134,23 +151,39 @@ class _StatisticsScreenState extends ConsumerState<StatisticsScreen> {
 
   Widget _buildCard(String title, List<String> values) {
     return Card(
-      margin: const EdgeInsets.symmetric(vertical: 7),
+      margin: EdgeInsets.zero,
+      elevation: 1,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16), side: BorderSide(color: Theme.of(context).colorScheme.outlineVariant.withValues(alpha: .6))),
       child: Padding(
-        padding: const EdgeInsets.all(16),
+        padding: const EdgeInsets.all(18),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(title, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
-            const Divider(),
+            Text(title, style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w800)),
+            const SizedBox(height: 10),
             ...values.map((x) => Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 3),
-                  child: Text(x.isEmpty ? 'لا توجد بيانات' : x),
+                  padding: const EdgeInsets.symmetric(vertical: 5),
+                  child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Icon(Icons.circle, size: 7, color: Theme.of(context).colorScheme.primary),
+                    const SizedBox(width: 9),
+                    Expanded(child: Text(x.isEmpty ? 'لا توجد بيانات' : x, style: Theme.of(context).textTheme.bodyMedium?.copyWith(height: 1.35))),
+                  ]),
                 )),
           ],
         ),
       ),
     );
   }
+
+  Widget _summaryTile(String title, String value, IconData icon, Color accent) => Card(
+    margin: EdgeInsets.zero,
+    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16), side: BorderSide(color: accent.withValues(alpha: .18))),
+    child: Padding(padding: const EdgeInsets.all(16), child: Row(children: [
+      Container(padding: const EdgeInsets.all(11), decoration: BoxDecoration(color: accent.withValues(alpha: .10), borderRadius: BorderRadius.circular(12)), child: Icon(icon, color: accent)),
+      const SizedBox(width: 12),
+      Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(title, style: Theme.of(context).textTheme.bodySmall?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant)), const SizedBox(height: 5), Text(value, maxLines: 1, overflow: TextOverflow.ellipsis, style: Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800))])),
+    ])),
+  );
 
   Widget _buildBalanceCard(
     List<Map<String, dynamic>> warehouses,
