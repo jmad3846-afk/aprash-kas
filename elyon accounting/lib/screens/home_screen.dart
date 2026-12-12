@@ -1369,7 +1369,11 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                           context,
                           person['name'].toString(),
                           s.data!,
+                          personId: (person['id'] as num?)?.toInt(),
                           personType: '${person['type'] ?? ''}',
+                          personPhone: '${person['phone'] ?? ''}',
+                          personAddress: '${person['address'] ?? ''}',
+                          personNotes: '${person['notes'] ?? ''}',
                           center: {for (final r in settings) '${r['key']}': r['value']},
                           invoiceItems: invoiceItems,
                         );
