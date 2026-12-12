@@ -76,7 +76,7 @@ class _StatisticsScreenState extends ConsumerState<StatisticsScreen> {
               [Variable(from), Variable(to)],
             ),
             db.rows(
-              'SELECT name,quantity,quantity*sale_syp sale_syp,quantity*sale_usd sale_usd,quantity*cost_syp cost_syp,quantity*cost_usd cost_usd FROM warehouses ORDER BY name',
+              'SELECT w.name,w.type,w.quantity+COALESCE((SELECT SUM(s.quantity) FROM warehouse_product_stock s WHERE s.warehouse_id=w.id),0) quantity,(w.quantity+COALESCE((SELECT SUM(s.quantity) FROM warehouse_product_stock s WHERE s.warehouse_id=w.id),0))*w.sale_syp sale_syp,(w.quantity+COALESCE((SELECT SUM(s.quantity) FROM warehouse_product_stock s WHERE s.warehouse_id=w.id),0))*w.sale_usd sale_usd,(w.quantity+COALESCE((SELECT SUM(s.quantity) FROM warehouse_product_stock s WHERE s.warehouse_id=w.id),0))*w.cost_syp cost_syp,(w.quantity+COALESCE((SELECT SUM(s.quantity) FROM warehouse_product_stock s WHERE s.warehouse_id=w.id),0))*w.cost_usd cost_usd FROM warehouses w ORDER BY w.name',
             ),
             db.rows(
               'SELECT cb.code,cb.name,cb.currency,COALESCE((SELECT SUM(m.amount) FROM cash_movements m WHERE m.cashbox=cb.code),0) balance FROM cashboxes cb ORDER BY cb.id',
@@ -169,7 +169,7 @@ class _StatisticsScreenState extends ConsumerState<StatisticsScreen> {
               ...warehouses.map((w) => Padding(
                     padding: const EdgeInsets.symmetric(vertical: 3),
                     child: Text(
-                      '${w['name']}: الكمية=${_fmt(w['quantity'])} | '
+                      '${w['name']} (${w['type'] ?? 'مازوت'}): الكمية=${_fmt(w['quantity'])} | '
                       'سعر البيع=${_fmt(w['sale_syp'])} ل.س / ${_fmt(w['sale_usd'])} \$ | '
                       'التكلفة=${_fmt(w['cost_syp'])} ل.س / ${_fmt(w['cost_usd'])} \$',
                       style: const TextStyle(fontSize: 12),

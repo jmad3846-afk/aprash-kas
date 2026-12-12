@@ -808,7 +808,7 @@ class SyncService {
     }
 
     final warehouseRows = await db.rows(
-      'SELECT w.id warehouse_id,w.name warehouse_name,w.quantity opening_quantity,'
+      'SELECT w.id warehouse_id,w.name warehouse_name,w.type warehouse_type,w.quantity opening_quantity,w.approved opening_approved,'
       'w.cost_syp legacy_cost_syp,w.cost_usd legacy_cost_usd,w.sale_syp legacy_sale_syp,w.sale_usd legacy_sale_usd,'
       "p.id item_id,p.name item_name,COALESCE(u.name,'لتر') unit_name,COALESCE(s.quantity,0) quantity,"
       'COALESCE(pr.cost_syp,p.cost_syp,0) cost_syp,COALESCE(pr.cost_usd,p.cost_usd,0) cost_usd,'
@@ -827,6 +827,8 @@ class SyncService {
           () => {
                 'external_id': key,
                 'name': '${row['warehouse_name']}',
+                'type': '${row['warehouse_type'] ?? 'مازوت'}',
+                'opening_stock_approved': ((row['opening_approved'] as num?)?.toInt() ?? 0) == 1,
                 'legacy_quantity':
                     (row['opening_quantity'] as num?)?.toDouble() ?? 0,
                 'legacy_cost_syp':
@@ -925,6 +927,7 @@ class SyncService {
         'id': id,
         'external_id': 'desktop_warehouse_$id',
         'name': '${w['name']}',
+        'type': '${w['type'] ?? 'مازوت'}',
         'quantity': (w['quantity'] as num?)?.toDouble() ?? 0,
         'sale_price_syp': (w['sale_syp'] as num?)?.toDouble() ?? 0,
         'sale_price_usd': (w['sale_usd'] as num?)?.toDouble() ?? 0,

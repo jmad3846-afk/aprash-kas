@@ -52,6 +52,26 @@ class SavedRecordsScreen extends StatelessWidget {
     await Navigator.of(context).push(route);
   }
 
+  Future<void> _deleteInvoice(BuildContext context, Movement movement) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('حذف الفاتورة'),
+        content: const Text('سيتم حذف الفاتورة المحلية وإلغاء أثرها على الكمية المتوفرة. متابعة؟'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dialogContext, false), child: const Text('إلغاء')),
+          FilledButton(onPressed: () => Navigator.pop(dialogContext, true), child: const Text('حذف')),
+        ],
+      ),
+    );
+    if (confirmed != true || !context.mounted) return;
+    await LocalDb.deleteMovement(movement.uuid);
+    context.read<AppController>().refreshPendingCount();
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('تم حذف الفاتورة وتحديث المخزون المحلي')));
+    }
+  }
+
   String _currency(Movement movement) => movement.currency;
 
   String _amount(Movement movement) {
@@ -69,6 +89,8 @@ class SavedRecordsScreen extends StatelessWidget {
             movement.type == 'expense' || movement.type == 'income' ||
             movement.type == 'receipt' || movement.type == 'payment') &&
         (!isWorker || movement.type == 'sale' || movement.type == 'expense');
+    final canDeleteInvoice = movement.isInvoice &&
+        movement.syncStatus == Movement.statusPending;
     return Card(
       margin: const EdgeInsets.only(bottom: 9),
       child: ListTile(
@@ -105,7 +127,7 @@ class SavedRecordsScreen extends StatelessWidget {
           ]),
         ),
         trailing: SizedBox(
-          width: 112,
+          width: canDeleteInvoice && canEdit ? 160 : 112,
           child: Row(mainAxisAlignment: MainAxisAlignment.end, children: [
             Expanded(
               child: Directionality(
@@ -120,6 +142,12 @@ class SavedRecordsScreen extends StatelessWidget {
                 tooltip: 'تعديل قبل المزامنة',
                 onPressed: () => _edit(context, movement),
                 icon: const Icon(Icons.edit_outlined),
+              ),
+            if (canDeleteInvoice)
+              IconButton(
+                tooltip: 'حذف الفاتورة قبل المزامنة',
+                onPressed: () => _deleteInvoice(context, movement),
+                icon: const Icon(Icons.delete_outline, color: Colors.red),
               ),
           ]),
         ),

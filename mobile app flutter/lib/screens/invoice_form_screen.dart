@@ -6,6 +6,7 @@ import '../core/theme.dart';
 import '../models/movement.dart';
 import '../models/party.dart';
 import '../models/warehouse.dart';
+import '../services/local_db.dart';
 import '../state/app_controller.dart';
 import 'widgets/party_picker.dart';
 
@@ -236,7 +237,7 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
         children: warehouses
             .map((w) => SimpleDialogOption(
                   onPressed: () => Navigator.pop(ctx, w),
-                  child: Text(w.name),
+                  child: Text('${w.name} • ${w.type}'),
                 ))
             .toList(),
       ),
@@ -555,7 +556,11 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
                       const DropdownMenuItem<String?>(value: null, child: Text('—')),
                       ...warehouses.map((w) => DropdownMenuItem<String?>(
                             value: w.uniqueKey,
-                            child: Text(w.name),
+                            child: Text(
+                              '${w.name} • ${w.type} • المتوفر ${LocalDb.availableWarehouseQuantity(w).toStringAsFixed(2)} لتر',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
                           )),
                     ],
                     onChanged: (key) {
@@ -576,6 +581,7 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
                   for (int i = 0; i < _lines.length; i++) ...[
                     _InvoiceLineTile(
                       line: _lines[i],
+                      availableQuantity: lineAvailableQuantity(_lines[i]),
                       onPickWarehouse: () => _pickWarehouse(_lines[i]),
                       onChanged: () => _recalcLine(_lines[i]),
                       onRemove: _lines.length > 1
@@ -658,6 +664,13 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
       ),
     );
   }
+
+  double? lineAvailableQuantity(_InvoiceLine line) {
+    final warehouse = line.warehouse ?? _warehouse;
+    if (warehouse == null) return null;
+    return LocalDb.availableWarehouseQuantity(warehouse,
+        excludingMovementUuid: widget.existingMovement?.uuid);
+  }
 }
 
 class _SectionCard extends StatelessWidget {
@@ -688,12 +701,14 @@ class _SectionCard extends StatelessWidget {
 
 class _InvoiceLineTile extends StatelessWidget {
   final _InvoiceLine line;
+  final double? availableQuantity;
   final VoidCallback onPickWarehouse;
   final VoidCallback onChanged;
   final VoidCallback? onRemove;
 
   const _InvoiceLineTile({
     required this.line,
+    required this.availableQuantity,
     required this.onPickWarehouse,
     required this.onChanged,
     this.onRemove,
@@ -742,6 +757,16 @@ class _InvoiceLineTile extends StatelessWidget {
             ],
           ),
           const SizedBox(height: 8),
+          if (availableQuantity != null)
+            Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: Padding(
+                padding: const EdgeInsets.only(bottom: 6),
+                child: Text('الكمية المتوفرة: ${availableQuantity!.toStringAsFixed(2)} لتر',
+                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600,
+                        color: availableQuantity! > 0 ? Colors.teal.shade800 : Colors.red.shade700)),
+              ),
+            ),
           Row(
             children: [
               Expanded(

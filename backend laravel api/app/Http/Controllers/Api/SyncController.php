@@ -14,6 +14,7 @@ use App\Models\Warehouse;
 use App\Models\WarehouseItemPrice;
 use App\Models\User;
 use App\Models\WorkerWalletEntry;
+use App\Services\UnifiedBalanceService;
 use App\Services\SuperManagerActivityService;
 use Illuminate\Http\Request;
 use Illuminate\Database\QueryException;
@@ -28,8 +29,14 @@ class SyncController extends Controller
      * GET /api/sync/reference
      * جلب البيانات المرجعية (parties + items + warehouses + prices + cashboxes).
      */
-    public function pullReference(Request $request)
+    public function pullReference(Request $request, UnifiedBalanceService $balances)
     {
+        // The warehouse row's quantity is its opening amount. Serve the same
+        // live quantity used by Desktop statistics: approved opening stock,
+        // the Desktop stock snapshot, and approved server movements, with
+        // snapshot-applied movements excluded by UnifiedBalanceService.
+        $unifiedWarehouses = collect($balances->calculate()['warehouses'] ?? [])
+            ->keyBy(fn ($row) => (string) ($row['external_id'] ?? ''));
         $warehouses = Warehouse::where('is_active', true)
             ->with(['prices' => function ($query) {
                 $query->select(
@@ -40,7 +47,30 @@ class SyncController extends Controller
                 );
             }])
             ->orderBy('name')
-            ->get(['id', 'external_id', 'name', 'is_active', 'quantity', 'sale_price_syp', 'sale_price_usd', 'purchase_price_syp', 'purchase_price_usd', 'approved']);
+            ->get(['id', 'external_id', 'name', 'type', 'is_active', 'quantity', 'sale_price_syp', 'sale_price_usd', 'purchase_price_syp', 'purchase_price_usd', 'approved']);
+        foreach ($warehouses as $warehouse) {
+            $key = (string) ($warehouse->external_id ?: $warehouse->id);
+            $live = $unifiedWarehouses->get($key);
+            if ($live) {
+                $warehouse->type = $live['type'] ?? $warehouse->type;
+                $warehouse->quantity = (float) ($live['quantity'] ?? 0);
+                continue;
+            }
+
+            // Legacy fallback for warehouses that have not yet been included
+            // in a published unified snapshot.
+            $delta = DB::table('pending_invoice_items as ii')
+                ->join('pending_invoices as pi', 'pi.id', '=', 'ii.pending_invoice_id')
+                ->where('pi.approval_status', 'approved')
+                ->where(function ($query) use ($warehouse) {
+                    $query->where('ii.warehouse_external_id', $warehouse->external_id)
+                        ->orWhere('ii.warehouse_external_id', (string) $warehouse->id)
+                        ->orWhere('ii.warehouse_external_id', $warehouse->id);
+                })
+                ->selectRaw("COALESCE(SUM(CASE WHEN pi.type IN ('sale','purchase_return') THEN -ii.quantity WHEN pi.type IN ('purchase','sale_return') THEN ii.quantity ELSE 0 END),0) AS delta")
+                ->value('delta');
+            $warehouse->quantity = ($warehouse->approved ? (float) $warehouse->quantity : 0.0) + (float) $delta;
+        }
 
         return response()->json([
             'parties' => Party::orderBy('name')->get([
@@ -89,6 +119,7 @@ class SyncController extends Controller
             'warehouses.*.id' => ['nullable', 'integer'],
             'warehouses.*.external_id' => ['nullable', 'string', 'max:64'],
             'warehouses.*.name' => ['required', 'string', 'max:255'],
+            'warehouses.*.type' => ['nullable', Rule::in(['مازوت', 'بنزين'])],
             'warehouses.*.quantity' => ['nullable', 'numeric', 'min:0'],
             'warehouses.*.sale_price_syp' => ['nullable', 'numeric', 'min:0'],
             'warehouses.*.sale_price_usd' => ['nullable', 'numeric', 'min:0'],
@@ -157,6 +188,7 @@ class SyncController extends Controller
                 }
                 $payload = [
                     'name' => $row['name'],
+                    'type' => $row['type'] ?? ($warehouse?->type ?? 'مازوت'),
                     'is_active' => true,
                     'quantity' => $row['quantity'] ?? ($warehouse?->quantity ?? 0),
                     'sale_price_syp' => $row['sale_price_syp'] ?? ($warehouse?->sale_price_syp ?? 0),

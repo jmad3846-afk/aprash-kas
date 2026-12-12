@@ -10,6 +10,7 @@ class Warehouse extends Model
     protected $fillable = [
         'external_id',
         'name',
+        'type',
         'is_active',
         'quantity',
         'sale_price_syp',

@@ -202,6 +202,23 @@ class SyncService {
     final status = await api.syncStatus();
     final approved = await _applyStatuses(status);
 
+    // Approval may have changed the live stock after the initial reference
+    // pull. Refresh the warehouse baseline so approved local invoices are not
+    // dropped from the offline calculation or counted twice.
+    final refreshedReference = await api.pullReference();
+    final refreshedWarehouses = <Warehouse>[];
+    for (final row in (refreshedReference['warehouses'] as List? ?? [])) {
+      if (row is! Map) continue;
+      try {
+        refreshedWarehouses.add(
+          Warehouse.fromJson(Map<String, dynamic>.from(row)),
+        );
+      } catch (e) {
+        print('Failed to refresh warehouse: $e');
+      }
+    }
+    await LocalDb.saveWarehouses(refreshedWarehouses);
+
     await LocalDb.setLastSyncAt(DateTime.now().toIso8601String());
 
     return SyncResult(

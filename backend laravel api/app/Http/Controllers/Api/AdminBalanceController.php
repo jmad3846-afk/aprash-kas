@@ -25,6 +25,8 @@ class AdminBalanceController extends Controller
             'warehouses' => ['present', 'array', 'max:500'],
             'warehouses.*.external_id' => ['required', 'string', 'max:64'],
             'warehouses.*.name' => ['required', 'string', 'max:255'],
+            'warehouses.*.type' => ['nullable', 'in:مازوت,بنزين'],
+            'warehouses.*.opening_stock_approved' => ['nullable', 'boolean'],
             'warehouses.*.legacy_quantity' => ['nullable', 'numeric'],
             'warehouses.*.legacy_cost_syp' => ['nullable', 'numeric'],
             'warehouses.*.legacy_cost_usd' => ['nullable', 'numeric'],

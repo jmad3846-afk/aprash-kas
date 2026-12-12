@@ -5,6 +5,7 @@ import 'package:provider/provider.dart';
 
 import '../core/theme.dart';
 import '../services/api_service.dart';
+import '../services/local_db.dart';
 import '../state/app_controller.dart';
 
 /// Admin-only screen for the current desktop and account balances.
@@ -20,6 +21,8 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
   String? _error;
   Map<String, dynamic>? _data;
   Timer? _refreshTimer;
+  AppController? _controller;
+  String? _observedSyncAt;
 
   @override
   void initState() {
@@ -33,7 +36,31 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
   @override
   void dispose() {
     _refreshTimer?.cancel();
+    _controller?.removeListener(_onControllerChanged);
     super.dispose();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final controller = context.read<AppController>();
+    if (_controller == controller) return;
+    _controller?.removeListener(_onControllerChanged);
+    _controller = controller;
+    _observedSyncAt = controller.lastSyncAt;
+    controller.addListener(_onControllerChanged);
+  }
+
+  void _onControllerChanged() {
+    final controller = _controller;
+    if (controller == null) return;
+    final syncAt = controller.lastSyncAt;
+    if (syncAt != null && syncAt != _observedSyncAt) {
+      _observedSyncAt = syncAt;
+      if (!_loading) _load();
+    } else if (_offline && mounted) {
+      setState(() {});
+    }
   }
 
   Future<void> _load() async {
@@ -44,28 +71,43 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
     });
     try {
       final data = await context.read<AppController>().api.overview();
+      final unified = data['unified_balances'] as Map<String, dynamic>? ?? {};
+      await LocalDb.saveWarehouseSnapshot(
+        (unified['warehouses'] as List? ?? []).whereType<Map>().toList(),
+      );
       if (!mounted) return;
       setState(() {
-        _data = data['unified_balances'] as Map<String, dynamic>? ?? {};
+        _data = unified;
+        _offline = false;
         _loading = false;
       });
     } on ApiException catch (e) {
       if (!mounted) return;
       setState(() {
         _error = e.message;
+        _offline = true;
         _loading = false;
       });
     } catch (_) {
       if (!mounted) return;
       setState(() {
         _error = 'تعذر تحميل الأرصدة الموحدة.';
+        _offline = true;
         _loading = false;
       });
     }
   }
 
+  bool _offline = false;
+
   @override
-  Widget build(BuildContext context) => Scaffold(
+  Widget build(BuildContext context) {
+    context.watch<AppController>();
+    final hasLocalWarehouses = LocalDb.getWarehouses().isNotEmpty;
+    final viewData = _offline && hasLocalWarehouses
+        ? _offlineWarehouseData()
+        : (_data ?? <String, dynamic>{});
+    return Scaffold(
         appBar: AppBar(
           title: const Text('الأرصدة الحالية الموحّدة'),
           actions: [
@@ -76,12 +118,43 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
             ),
           ],
         ),
-        body: _loading && _data == null
+        body: _loading && _data == null && !hasLocalWarehouses
             ? const Center(child: CircularProgressIndicator())
-            : _error != null && _data == null
+            : _error != null && _data == null && !hasLocalWarehouses
                 ? _loadError()
-                : _balancesView(_data ?? {}),
+                : _balancesView(viewData),
       );
+  }
+
+  Map<String, dynamic> _offlineWarehouseData() {
+    final warehouses = LocalDb.getWarehouses().map((warehouse) {
+      final quantity = LocalDb.availableWarehouseQuantity(warehouse);
+      return <String, dynamic>{
+        'name': warehouse.name,
+        'type': warehouse.type,
+        'quantity': quantity,
+        'items': const <Map<String, dynamic>>[],
+        'valuation': {
+          'cost_syp': quantity * warehouse.purchasePriceSyp,
+          'cost_usd': quantity * warehouse.purchasePriceUsd,
+          'sale_syp': quantity * warehouse.salePriceSyp,
+          'sale_usd': quantity * warehouse.salePriceUsd,
+        },
+      };
+    }).toList();
+    final totals = <String, double>{
+      for (final field in ['cost_syp', 'cost_usd', 'sale_syp', 'sale_usd'])
+        field: warehouses.fold<double>(
+            0, (sum, warehouse) => sum + _num((warehouse['valuation'] as Map)[field])),
+    };
+    return {
+      ...?_data,
+      'warehouses': warehouses,
+      'warehouse_totals': totals,
+      'desktop_snapshot_stale': true,
+      'desktop_synced_at': LocalDb.lastSyncAt,
+    };
+  }
 
   Widget _loadError() => Center(
         child: Padding(
@@ -248,8 +321,21 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
         childrenPadding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
         leading: CircleAvatar(radius: 19, backgroundColor: colors.secondaryContainer, child: Icon(Icons.warehouse_outlined, size: 19, color: colors.secondary)),
         title: Text('${warehouse['name']}', style: const TextStyle(fontWeight: FontWeight.w800)),
-        subtitle: Padding(padding: const EdgeInsets.only(top: 5), child: Text('${_fmt(warehouse['quantity'])} وحدة • تكلفة ${_fmt(valuation['cost_syp'])} SYP / ${_fmt(valuation['cost_usd'])} USD', style: const TextStyle(fontSize: 11))),
+        subtitle: Padding(padding: const EdgeInsets.only(top: 5), child: Text('نوع المستودع: ${warehouse['type'] ?? 'مازوت'} • المتوفر ${_fmt(warehouse['quantity'])} لتر • التكلفة ${_fmt(valuation['cost_syp'])} SYP / ${_fmt(valuation['cost_usd'])} USD', style: const TextStyle(fontSize: 11))),
         children: [
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
+            decoration: BoxDecoration(
+              color: colors.secondaryContainer.withValues(alpha: .55),
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Text(
+              'نوع المستودع: ${warehouse['type'] ?? 'مازوت'}  •  الكمية المتوفرة: ${_fmt(warehouse['quantity'])} لتر',
+              style: TextStyle(color: colors.onSecondaryContainer, fontWeight: FontWeight.w800, fontSize: 12),
+            ),
+          ),
+          const SizedBox(height: 8),
           Align(alignment: AlignmentDirectional.centerStart, child: Text('بسعر البيع: ${_fmt(valuation['sale_syp'])} SYP / ${_fmt(valuation['sale_usd'])} USD', style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 12))),
           const SizedBox(height: 8),
           if (items.isEmpty)

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../../models/warehouse.dart';
+import '../../services/local_db.dart';
 import '../../state/app_controller.dart';
 
 class WarehousePickerDialog {
@@ -42,7 +43,13 @@ class WarehousePickerDialog {
                         color: w.isActive ? Colors.teal : Colors.grey,
                       ),
                       const SizedBox(width: 8),
-                      Text(w.name),
+                      Expanded(
+                        child: Text(
+                          '${w.name} • ${w.type} • المتوفر ${LocalDb.availableWarehouseQuantity(w).toStringAsFixed(2)} لتر',
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
                     ],
                   ),
                 ))

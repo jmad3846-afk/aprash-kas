@@ -7,7 +7,7 @@ part 'app_database.g.dart';
 class AppDatabase extends _$AppDatabase {
   AppDatabase() : super(driftDatabase(name: 'elyon_accounting'));
   @override
-  int get schemaVersion => 22;
+  int get schemaVersion => 23;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -17,7 +17,7 @@ class AppDatabase extends _$AppDatabase {
           }
           await _createSuperManagerOutbox();
           for (final sql in _mtnSchema) { await customStatement(sql); }
-          await customStatement('CREATE TABLE warehouses(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL UNIQUE,quantity REAL NOT NULL DEFAULT 0,sale_syp REAL NOT NULL DEFAULT 0,sale_usd REAL NOT NULL DEFAULT 0,cost_syp REAL NOT NULL DEFAULT 0,cost_usd REAL NOT NULL DEFAULT 0,approved INTEGER NOT NULL DEFAULT 0,product_id INTEGER UNIQUE REFERENCES products(id))');
+          await customStatement("CREATE TABLE warehouses(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL UNIQUE,type TEXT NOT NULL DEFAULT 'مازوت',quantity REAL NOT NULL DEFAULT 0,sale_syp REAL NOT NULL DEFAULT 0,sale_usd REAL NOT NULL DEFAULT 0,cost_syp REAL NOT NULL DEFAULT 0,cost_usd REAL NOT NULL DEFAULT 0,approved INTEGER NOT NULL DEFAULT 0,product_id INTEGER UNIQUE REFERENCES products(id))");
           await customStatement('CREATE TABLE warehouse_product_stock(warehouse_id INTEGER NOT NULL REFERENCES warehouses(id),product_id INTEGER NOT NULL REFERENCES products(id),quantity REAL NOT NULL DEFAULT 0,PRIMARY KEY(warehouse_id,product_id))');
           await customStatement('CREATE TABLE mtn_vehicle_refuels(id INTEGER PRIMARY KEY AUTOINCREMENT,vehicle_id INTEGER NOT NULL REFERENCES mtn_vehicles(id) ON DELETE CASCADE,quantity REAL NOT NULL,refuel_date TEXT NOT NULL,memo TEXT,job_id INTEGER REFERENCES mtn_driver_jobs(id) ON DELETE SET NULL)');
           await customStatement(
@@ -227,6 +227,9 @@ class AppDatabase extends _$AppDatabase {
           if (from < 21) {
             await addColumnIfMissing('shift_archives', 'summary_json', 'ALTER TABLE shift_archives ADD COLUMN summary_json TEXT');
           }
+          if (from < 23) {
+            await addColumnIfMissing('warehouses','type',"ALTER TABLE warehouses ADD COLUMN type TEXT NOT NULL DEFAULT 'مازوت'");
+          }
           if (from < 22) {
             await addColumnIfMissing('cash_movements', 'source_account', "ALTER TABLE cash_movements ADD COLUMN source_account TEXT NOT NULL DEFAULT 'Desktop'");
             await _createSuperManagerOutbox();
@@ -388,12 +391,12 @@ class AppDatabase extends _$AppDatabase {
       [Variable(key), Variable(value)]);
 
   /// إضافة مستودع جديد (اسم فريد) — يُستخدم من شاشة تسعير المستودعات.
-  Future<void> addWarehouse(String name) async {
+  Future<void> addWarehouse(String name, {required String type}) async {
     final trimmed = name.trim();
     if (trimmed.isEmpty) throw Exception('أدخل اسم المستودع');
     await transaction(() async {
       final unit = await ensureLiterUnitId();
-      await exec('INSERT INTO warehouses(name,approved) VALUES(?,0)', [Variable(trimmed)]);
+      await exec('INSERT INTO warehouses(name,type,approved) VALUES(?,?,0)', [Variable(trimmed), Variable(type)]);
       final warehouseId = (await rows('SELECT last_insert_rowid() AS id')).first['id'];
       await exec(
         'INSERT INTO products(name,code,unit_id,currency,cost_price,sale_price,cost_syp,sale_syp,cost_usd,sale_usd,quantity,opening_qty,opening_locked) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,0)',

@@ -40,6 +40,7 @@ class Warehouse {
   final int id;
   final String? externalId;
   final String name;
+  final String type;
   final bool isActive;
   final List<WarehousePrice> prices;
   final double quantity;
@@ -53,6 +54,7 @@ class Warehouse {
     required this.id,
     this.externalId,
     required this.name,
+    this.type = 'مازوت',
     this.isActive = true,
     this.prices = const [],
     this.quantity = 0,
@@ -62,6 +64,30 @@ class Warehouse {
     this.purchasePriceUsd = 0,
     this.approved = false,
   });
+
+  Warehouse copyWith({double? quantity, String? type}) => Warehouse(
+        id: id,
+        externalId: externalId,
+        name: name,
+        type: type == null ? this.type : normalizeType(type),
+        isActive: isActive,
+        prices: prices,
+        quantity: quantity ?? this.quantity,
+        salePriceSyp: salePriceSyp,
+        salePriceUsd: salePriceUsd,
+        purchasePriceSyp: purchasePriceSyp,
+        purchasePriceUsd: purchasePriceUsd,
+        approved: approved,
+      );
+
+  static String normalizeType(Object? value) {
+    final raw = '$value'.trim();
+    return switch (raw.toLowerCase()) {
+      'بنزين' || 'gasoline' || 'gasoline/petrol' || 'petrol' => 'بنزين',
+      'مازوت' || 'ديزل' || 'diesel' => 'مازوت',
+      _ => raw.isEmpty ? 'مازوت' : raw,
+    };
+  }
 
   /// معرّف فريد مستقر (external_id إن وُجد، وإلا id).
   String get uniqueKey =>
@@ -85,10 +111,19 @@ class Warehouse {
 
   factory Warehouse.fromJson(Map<String, dynamic> json) {
     final raw = json['prices'] as List?;
+    final rawType = [json['type'], json['warehouse_type']]
+        .where((value) => value != null && '$value'.trim().isNotEmpty)
+        .firstOrNull;
+    final normalizedType = normalizeType(rawType);
+    final rawQuantity = json['available_quantity'] ??
+        json['current_quantity'] ??
+        json['quantity'] ??
+        json['legacy_quantity'];
     return Warehouse(
       id: _asNum(json['id'])?.toInt() ?? 0,
       externalId: json['external_id']?.toString(),
       name: (json['name'] ?? '').toString(),
+      type: normalizedType,
       isActive: _asBool(json['is_active']),
       prices: raw == null
           ? const []
@@ -96,7 +131,7 @@ class Warehouse {
               .whereType<Map>()
               .map((e) => WarehousePrice.fromJson(Map<String, dynamic>.from(e)))
               .toList(),
-      quantity: _asNum(json['quantity'])?.toDouble() ?? 0,
+      quantity: _asNum(rawQuantity)?.toDouble() ?? 0,
       salePriceSyp: _asNum(json['sale_price_syp'])?.toDouble() ?? 0,
       salePriceUsd: _asNum(json['sale_price_usd'])?.toDouble() ?? 0,
       purchasePriceSyp: _asNum(json['purchase_price_syp'])?.toDouble() ?? 0,
@@ -109,6 +144,7 @@ class Warehouse {
         'id': id,
         'external_id': externalId,
         'name': name,
+        'type': type,
         'is_active': isActive,
         'quantity': quantity,
         'sale_price_syp': salePriceSyp,

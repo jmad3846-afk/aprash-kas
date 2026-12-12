@@ -1489,7 +1489,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
         jobCtrl = TextEditingController();
     final people = await db.rows('SELECT * FROM persons ORDER BY name');
     final products = await db.rows(
-      "SELECT p.*,COALESCE(u.name,'لتر') AS unit,w.id AS warehouse_id,w.name AS warehouse_name,w.quantity AS warehouse_quantity,w.sale_syp AS warehouse_sale_syp,w.sale_usd AS warehouse_sale_usd,w.cost_syp AS warehouse_cost_syp,w.cost_usd AS warehouse_cost_usd FROM warehouses w JOIN products p ON p.id=w.product_id LEFT JOIN units u ON u.id=p.unit_id ORDER BY w.name",
+      "SELECT p.*,COALESCE(u.name,'لتر') AS unit,w.id AS warehouse_id,w.name AS warehouse_name,w.type AS warehouse_type,w.quantity AS warehouse_quantity,w.sale_syp AS warehouse_sale_syp,w.sale_usd AS warehouse_sale_usd,w.cost_syp AS warehouse_cost_syp,w.cost_usd AS warehouse_cost_usd FROM warehouses w JOIN products p ON p.id=w.product_id LEFT JOIN units u ON u.id=p.unit_id ORDER BY w.name",
     );
     final cats = await db.rows(
       'SELECT * FROM expense_categories ORDER BY name',
@@ -1705,7 +1705,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                       state,
                       'product',
                       products
-                          .map((p) => [p['id'], '${p['warehouse_name']} (${p['unit']})'])
+                          .map((p) => [p['id'], '${p['warehouse_name']} • ${p['warehouse_type'] ?? 'مازوت'} (${p['unit']})'])
                           .toList(),
                       onSelection: () { final p=products.where((p)=>p['id']==state['product']); if(p.isNotEmpty){final x=p.first;final selling=invoiceUsesSalePrice();unitPriceCtrl.text='${(state['currency']=='USD'?(selling?x['warehouse_sale_usd']:x['warehouse_cost_usd']):(selling?x['warehouse_sale_syp']:x['warehouse_cost_syp'])) ?? 0}';} refresh(() {}); },
                     ),
@@ -1717,7 +1717,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                         if (unitPriceCtrl.text.isEmpty) unitPriceCtrl.text='${defaultPrice ?? 0}';
                         final unitPrice = double.tryParse(unitPriceCtrl.text) ?? 0;
                         final q = double.tryParse(qtyCtrl.text) ?? 0;
-                        return Padding(padding: const EdgeInsets.symmetric(vertical: 6), child: Align(alignment: Alignment.centerRight, child: Text('إجمالي البند الحالي: ${q * unitPrice} ${state['currency']}')));
+                        return Padding(padding: const EdgeInsets.symmetric(vertical: 6), child: Align(alignment: Alignment.centerRight, child: Text('المتوفر: ${p['quantity']} ${p['unit']} • إجمالي البند الحالي: ${q * unitPrice} ${state['currency']}')));
                       }),
                     ],
                     OutlinedButton.icon(
@@ -1736,7 +1736,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                             () => invoiceItems.add({
                               'product': p['id'],
                               'warehouse': p['warehouse_id'],
-                              'name': p['warehouse_name'],
+                              'name': '${p['warehouse_name']} • ${p['warehouse_type'] ?? 'مازوت'}',
                               'quantity': q,
                               'price': unitPrice,
                               'cost': cost,

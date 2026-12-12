@@ -111,6 +111,7 @@ class UnifiedBalanceService
             $warehouses[$key] = [
                 'external_id' => $key,
                 'name' => $row->name,
+                'type' => $row->type ?? 'مازوت',
                 'items' => [],
                 'legacy_quantity' => (float) ($row->quantity ?? 0),
                 'legacy_cost_syp' => (float) ($row->purchase_price_syp ?? 0),
@@ -124,9 +125,13 @@ class UnifiedBalanceService
         foreach ($snapshot['warehouses'] ?? [] as $row) {
             $key = (string) ($row['external_id'] ?? '');
             if ($key === '') continue;
-            $warehouses[$key] ??= ['external_id' => $key, 'name' => (string) ($row['name'] ?? $key), 'items' => [], 'legacy_quantity' => 0.0, 'legacy_cost_syp' => 0.0, 'legacy_cost_usd' => 0.0, 'legacy_sale_syp' => 0.0, 'legacy_sale_usd' => 0.0, 'desktop_item_count' => 0, 'opening_stock_approved' => false];
+            $warehouses[$key] ??= ['external_id' => $key, 'name' => (string) ($row['name'] ?? $key), 'type' => (string) ($row['type'] ?? 'مازوت'), 'items' => [], 'legacy_quantity' => 0.0, 'legacy_cost_syp' => 0.0, 'legacy_cost_usd' => 0.0, 'legacy_sale_syp' => 0.0, 'legacy_sale_usd' => 0.0, 'desktop_item_count' => 0, 'opening_stock_approved' => false];
             $warehouses[$key]['name'] = (string) ($row['name'] ?? $warehouses[$key]['name']);
+            $warehouses[$key]['type'] = (string) ($row['type'] ?? $warehouses[$key]['type']);
             $warehouses[$key]['legacy_quantity'] = (float) ($row['legacy_quantity'] ?? $warehouses[$key]['legacy_quantity']);
+            if (array_key_exists('opening_stock_approved', $row)) {
+                $warehouses[$key]['opening_stock_approved'] = (bool) $row['opening_stock_approved'];
+            }
             foreach (['legacy_cost_syp', 'legacy_cost_usd', 'legacy_sale_syp', 'legacy_sale_usd'] as $field) {
                 $warehouses[$key][$field] = (float) ($row[$field] ?? $warehouses[$key][$field]);
             }
@@ -164,7 +169,7 @@ class UnifiedBalanceService
             if ($applied->has('invoice:' . $line->invoice_id)) continue;
             $warehouseKey = $line->warehouse_external ?: ($line->warehouse_id ? (string) $line->warehouse_id : (string) ($line->warehouse_external_id ?? ''));
             if ($warehouseKey === '') continue;
-            $warehouses[$warehouseKey] ??= ['external_id' => $warehouseKey, 'name' => $line->warehouse_name ?: 'مستودع ' . $warehouseKey, 'items' => [], 'legacy_quantity' => 0.0, 'legacy_cost_syp' => 0.0, 'legacy_cost_usd' => 0.0, 'legacy_sale_syp' => 0.0, 'legacy_sale_usd' => 0.0, 'desktop_item_count' => 0, 'opening_stock_approved' => false];
+            $warehouses[$warehouseKey] ??= ['external_id' => $warehouseKey, 'name' => $line->warehouse_name ?: 'مستودع ' . $warehouseKey, 'type' => 'مازوت', 'items' => [], 'legacy_quantity' => 0.0, 'legacy_cost_syp' => 0.0, 'legacy_cost_usd' => 0.0, 'legacy_sale_syp' => 0.0, 'legacy_sale_usd' => 0.0, 'desktop_item_count' => 0, 'opening_stock_approved' => false];
             $itemKey = $line->item_external ?: (string) ($line->item_id ? 'server_item_' . $line->item_id : 'name_' . $line->item_name);
             $item = &$warehouses[$warehouseKey]['items'][$itemKey];
             $item ??= [
@@ -191,7 +196,7 @@ class UnifiedBalanceService
         foreach ($warehouses as $warehouse) {
             $items = array_values($warehouse['items']);
             $qty = array_sum(array_column($items, 'quantity'));
-            if (($warehouse['desktop_item_count'] ?? 0) === 0) $qty += $warehouse['legacy_quantity'];
+            if ($warehouse['opening_stock_approved']) $qty += $warehouse['legacy_quantity'];
             $totals = ['cost_syp' => 0.0, 'cost_usd' => 0.0, 'sale_syp' => 0.0, 'sale_usd' => 0.0];
             foreach ($items as &$item) {
                 foreach (['cost_syp', 'cost_usd', 'sale_syp', 'sale_usd'] as $field) {
@@ -209,7 +214,7 @@ class UnifiedBalanceService
             }
             foreach ($totals as $field => $value) $warehouseTotals[$field] += $value;
             $warehouseRows[] = [
-                'external_id' => $warehouse['external_id'], 'name' => $warehouse['name'],
+                'external_id' => $warehouse['external_id'], 'name' => $warehouse['name'], 'type' => $warehouse['type'] ?? 'مازوت',
                 'quantity' => $qty, 'items' => $items, 'valuation' => $totals,
                 'opening_stock_approved' => $warehouse['opening_stock_approved'],
             ];

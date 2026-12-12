@@ -28,7 +28,7 @@ class _WarehousesScreenState extends ConsumerState<WarehousesScreen> {
 
   Future<void> _load() async {
     final db = ref.read(databaseProvider);
-    final wh = await db.rows('SELECT * FROM warehouses ORDER BY name');
+    final wh = await db.rows('SELECT w.*,w.quantity+COALESCE((SELECT SUM(s.quantity) FROM warehouse_product_stock s WHERE s.warehouse_id=w.id),0) AS available_quantity FROM warehouses w ORDER BY w.name');
     if (!mounted) return;
     setState(() {
       _warehouses = wh;
@@ -63,29 +63,29 @@ class _WarehousesScreenState extends ConsumerState<WarehousesScreen> {
 
   Future<void> _addWarehouse() async {
     final controller = TextEditingController();
-    final name = await showDialog<String>(
+    var type = 'مازوت';
+    final result = await showDialog<Map<String, String>>(
       context: context,
-      builder: (ctx) => AlertDialog(
+      builder: (ctx) => StatefulBuilder(builder: (ctx, refresh) {
+        return AlertDialog(
         title: const Text('إضافة مستودع'),
-        content: TextField(
-          controller: controller,
-          autofocus: true,
-          decoration: const InputDecoration(
-            labelText: 'اسم المستودع',
-            border: OutlineInputBorder(),
-          ),
-        ),
+        content: Column(mainAxisSize: MainAxisSize.min, children: [
+          TextField(controller: controller, autofocus: true, decoration: const InputDecoration(labelText: 'اسم المستودع', border: OutlineInputBorder())),
+          const SizedBox(height: 12),
+          DropdownButtonFormField<String>(value: type, decoration: const InputDecoration(labelText: 'نوع المستودع', border: OutlineInputBorder()), items: const [DropdownMenuItem(value: 'مازوت', child: Text('مازوت')), DropdownMenuItem(value: 'بنزين', child: Text('بنزين'))], onChanged: (v) => refresh(() => type = v ?? type)),
+        ]),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('إلغاء')),
-          FilledButton(onPressed: () => Navigator.pop(ctx, controller.text.trim()), child: const Text('حفظ')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, {'name': controller.text.trim(), 'type': type}), child: const Text('حفظ')),
         ],
-      ),
+      );}),
     );
     controller.dispose();
+    final name = result?['name'];
     if (name == null || name.isEmpty) return;
     final db = ref.read(databaseProvider);
     try {
-      await db.addWarehouse(name);
+      await db.addWarehouse(name, type: result!['type']!);
       await _pushReferenceData();
       await _load();
       if (mounted) {
@@ -289,8 +289,10 @@ class _WarehousesScreenState extends ConsumerState<WarehousesScreen> {
               child: DataTable(
                 columns: const [
                   DataColumn(label: Text('اسم المستودع')),
+                  DataColumn(label: Text('النوع')),
                   DataColumn(label: Text('الوحدة الثابتة')),
                   DataColumn(label: Text('كمية افتتاحية')),
+                  DataColumn(label: Text('الكمية المتوفرة')),
                   DataColumn(label: Text('بيع SYP')),
                   DataColumn(label: Text('بيع USD')),
                   DataColumn(label: Text('كلفة SYP')),
@@ -303,8 +305,10 @@ class _WarehousesScreenState extends ConsumerState<WarehousesScreen> {
                   final isApproved = ((w['approved'] as num?)?.toInt() ?? 0) == 1;
                   return DataRow(cells: [
                     DataCell(SizedBox(width: 140, child: TextField(controller: c['name']))),
+                    DataCell(Text('${w['type'] ?? 'مازوت'}')),
                     const DataCell(Text('لتر')),
                     DataCell(SizedBox(width: 90, child: TextField(controller: c['qty'], keyboardType: TextInputType.number, enabled: !isApproved))),
+                    DataCell(Text('${(w['available_quantity'] as num?)?.toStringAsFixed(2) ?? '0.00'}')),
                     DataCell(SizedBox(width: 90, child: TextField(controller: c['sale_syp'], keyboardType: TextInputType.number))),
                     DataCell(SizedBox(width: 90, child: TextField(controller: c['sale_usd'], keyboardType: TextInputType.number))),
                     DataCell(SizedBox(width: 90, child: TextField(controller: c['cost_syp'], keyboardType: TextInputType.number))),

@@ -206,6 +206,67 @@ class LocalDb {
     }
   }
 
+  /// Cache the latest approved unified totals while preserving reference data
+  /// such as prices and exact type. Pending local invoices remain deltas over
+  /// this baseline when offline.
+  static Future<void> saveWarehouseSnapshot(List<Map> snapshot) async {
+    final incoming = snapshot.map((row) => Map<String, dynamic>.from(row)).toList();
+    final next = <Warehouse>[];
+    for (final warehouse in getWarehouses()) {
+      Map<String, dynamic>? row;
+      for (final candidate in incoming) {
+        final externalId = candidate['external_id']?.toString();
+        final id = candidate['id']?.toString();
+        if (externalId == warehouse.uniqueKey ||
+            externalId == warehouse.id.toString() ||
+            id == warehouse.id.toString()) {
+          row = candidate;
+          break;
+        }
+      }
+      if (row == null) {
+        next.add(warehouse);
+      } else {
+        final rawQuantity = row['quantity'];
+        final quantity = rawQuantity is num
+            ? rawQuantity.toDouble()
+            : double.tryParse('$rawQuantity') ?? warehouse.quantity;
+        next.add(warehouse.copyWith(
+          quantity: quantity,
+          type: row['type']?.toString().trim().isNotEmpty == true
+              ? row['type'].toString().trim()
+              : warehouse.type,
+        ));
+      }
+    }
+    await saveWarehouses(next);
+  }
+
+  /// المتاح محلياً = آخر كمية معتمدة من الخادم + تأثير الفواتير التي لم
+  /// تُزامن بعد. الفواتير المتزامنة تبقى معلقة للموافقة ولا تخصم مبكراً.
+  static double availableWarehouseQuantity(Warehouse warehouse,
+      {String? excludingMovementUuid}) {
+    final cached = getWarehouses().where((row) => row.uniqueKey == warehouse.uniqueKey);
+    var quantity = cached.isEmpty ? warehouse.quantity : cached.first.quantity;
+    for (final movement in getMovements()) {
+      if (movement.uuid == excludingMovementUuid ||
+          movement.syncStatus != Movement.statusPending ||
+          !movement.isInvoice) continue;
+      final direction = switch (movement.type) {
+        'sale' || 'purchase_return' => -1.0,
+        'purchase' || 'sale_return' => 1.0,
+        _ => 0.0,
+      };
+      if (direction == 0) continue;
+      for (final item in movement.items) {
+        if (item.warehouseExternalId == warehouse.id) {
+          quantity += direction * item.quantity;
+        }
+      }
+    }
+    return quantity;
+  }
+
   // ---------- Cashboxes ----------
 
   static List<Cashbox> getCashboxes() {

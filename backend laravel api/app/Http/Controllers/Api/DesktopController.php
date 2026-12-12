@@ -478,8 +478,9 @@ class DesktopController extends Controller
 
         // التعديلات من الفواتير المعتمدة لكل مستودع (كمية الزيادة/الخفض)
         $invoiceAdj = DB::table('pending_invoice_items as ii')
-            ->selectRaw('ii.warehouse_external_id as wh_id, SUM(ii.quantity) as total_adj')
-            ->whereRaw(' EXISTS (SELECT 1 FROM pending_invoices i WHERE i.id = ii.pending_invoice_id AND i.approval_status = \'approved\' )')
+            ->join('pending_invoices as i', 'i.id', '=', 'ii.pending_invoice_id')
+            ->selectRaw("ii.warehouse_external_id as wh_id, SUM(CASE WHEN i.type IN ('sale','purchase_return') THEN -ii.quantity WHEN i.type IN ('purchase','sale_return') THEN ii.quantity ELSE 0 END) as total_adj")
+            ->where('i.approval_status', 'approved')
             ->groupBy('ii.warehouse_external_id')
             ->get();
 
@@ -492,11 +493,12 @@ class DesktopController extends Controller
         foreach ($warehouses as $w) {
             $eid = $w->external_id ?? $w->id;
             $adj = $adjMap[$eid] ?? 0;
-            $finalQty = max(0, ($w->quantity ?? 0) + $adj);
+            $finalQty = ($w->approved ? ($w->quantity ?? 0) : 0) + $adj;
 
             $result['warehouses'][] = [
                 'external_id' => $eid,
                 'name' => $w->name,
+                'type' => $w->type ?? 'مازوت',
                 'quantity' => $finalQty,
                 'sale_price_syp' => $w->sale_price_syp ?? 0,
                 'sale_price_usd' => $w->sale_price_usd ?? 0,
