@@ -307,6 +307,8 @@ class SyncController extends Controller
             'shifts.*.end_meter' => ['nullable', 'numeric'],
             'shifts.*.sales_syp' => ['nullable', 'numeric'],
             'shifts.*.sales_usd' => ['nullable', 'numeric'],
+            'shifts.*.sold_mazout' => ['nullable', 'numeric', 'min:0'],
+            'shifts.*.sold_benzine' => ['nullable', 'numeric', 'min:0'],
             'shifts.*.settlement_status' => ['nullable', Rule::in(['open', 'pending', 'settled'])],
             'shifts.*.notes' => ['nullable', 'string', 'max:2000'],
             'shifts.*.readings' => ['nullable', 'array'],

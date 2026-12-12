@@ -8,6 +8,7 @@ use App\Models\PendingInvoice;
 use App\Models\PendingVoucher;
 use App\Models\Shift;
 use App\Models\User;
+use App\Models\Warehouse;
 use App\Models\WorkerWalletEntry;
 use App\Services\SuperManagerActivityService;
 use Illuminate\Http\Request;
@@ -18,6 +19,52 @@ use Ramsey\Uuid\Uuid;
 
 class DesktopController extends Controller
 {
+    public function updatePendingInvoice(Request $request, int $invoice)
+    {
+        $data = $request->validate([
+            'payment_type' => ['required', Rule::in(['cash', 'credit'])],
+            'party_id' => ['nullable', 'integer', 'exists:parties,id'],
+            'currency' => ['required', Rule::in(['SYP', 'USD'])],
+            'cashbox' => ['nullable', 'string', Rule::in(['GENERAL_SYP','GENERAL_USD','SHAM_SYP','SHAM_USD'])],
+            'warehouse_external_id' => ['nullable', 'integer', 'exists:warehouses,external_id'],
+            'notes' => ['nullable', 'string', 'max:2000'],
+            'items' => ['required', 'array', 'min:1'],
+            'items.*.item_id' => ['nullable', 'integer', 'exists:items,id'],
+            'items.*.item_name' => ['nullable', 'string', 'max:255'],
+            'items.*.quantity' => ['required', 'numeric', 'gt:0'],
+            'items.*.unit_price' => ['required', 'numeric', 'min:0'],
+            'items.*.unit_price_usd' => ['nullable', 'numeric', 'min:0'],
+            'items.*.warehouse_external_id' => ['nullable', 'integer', 'exists:warehouses,external_id'],
+        ]);
+        if ($data['payment_type'] === 'credit' && empty($data['party_id'])) {
+            abort(422, 'فاتورة الآجل تتطلب اختيار عميل أو مورد.');
+        }
+        return DB::transaction(function () use ($data, $invoice) {
+            $model = PendingInvoice::whereKey($invoice)->lockForUpdate()->firstOrFail();
+            if ($model->approval_status !== PendingInvoice::STATUS_PENDING) abort(422, 'لا يمكن تعديل فاتورة تمت معالجتها.');
+            $total = 0.0;
+            $model->items()->delete();
+            foreach ($data['items'] as $line) {
+                $unitPrice = $data['currency'] === 'USD' ? (float) ($line['unit_price_usd'] ?? $line['unit_price']) : (float) $line['unit_price'];
+                $lineTotal = round((float) $line['quantity'] * $unitPrice, 2);
+                $total += $lineTotal;
+                $model->items()->create($line + ['total' => $lineTotal, 'unit' => 'لتر']);
+            }
+            $model->update([
+                'payment_type' => $data['payment_type'], 'party_id' => $data['party_id'] ?? null,
+                'currency' => $data['currency'], 'cashbox' => $data['cashbox'] ?? null,
+                'warehouse_external_id' => $data['warehouse_external_id'] ?? null,
+                'notes' => $data['notes'] ?? null, 'total_amount' => round($total, 2),
+            ]);
+            $model->payments()->delete();
+            if ($data['payment_type'] === 'cash') {
+                $code = $data['cashbox'] ?? 'GENERAL_' . $data['currency'];
+                $model->payments()->create(['cashbox_code' => $code, 'currency' => str_ends_with($code, '_USD') ? 'USD' : 'SYP', 'amount' => $total, 'invoice_amount' => $total, 'exchange_rate' => null]);
+            }
+            return response()->json(['invoice' => $model->fresh(['items.item', 'items.warehouse', 'payments', 'party', 'account'])]);
+        });
+    }
+
     /**
      * GET /api/desktop/pending
      * جلب كل الحركات المعلقة (pending) مجمعة حسب كل حساب (account_id)
@@ -86,8 +133,13 @@ class DesktopController extends Controller
                 ->where('account_id', $shift->account_id)->where('shift_id', $shift->id)
                 ->where('type', PendingInvoice::TYPE_SALE)->get();
             $salesTotals = ['SYP' => 0.0, 'USD' => 0.0];
+            $fuelTotals = ['مازوت' => 0.0, 'بنزين' => 0.0];
             $salesByCashbox = ['GENERAL_SYP' => 0.0, 'GENERAL_USD' => 0.0, 'SHAM_SYP' => 0.0, 'SHAM_USD' => 0.0];
             foreach ($sales as $sale) {
+                foreach ($sale->items()->with('warehouse')->get() as $line) {
+                    $fuelType = $this->invoiceLineFuelType($line);
+                    if (array_key_exists($fuelType, $fuelTotals)) $fuelTotals[$fuelType] += (float) $line->quantity;
+                }
                 $salesTotals[$sale->currency] = ($salesTotals[$sale->currency] ?? 0) + (float) $sale->total_amount;
                 if ($sale->payments->isNotEmpty()) {
                     foreach ($sale->payments as $payment) {
@@ -101,6 +153,8 @@ class DesktopController extends Controller
             }
             $shift->setAttribute('invoice_count', $sales->count());
             $shift->setAttribute('sales_totals', $salesTotals);
+            $shift->setAttribute('sold_mazout', $fuelTotals['مازوت']);
+            $shift->setAttribute('sold_benzine', $fuelTotals['بنزين']);
             $shift->setAttribute('sales_by_cashbox', $salesByCashbox);
             $shift->setAttribute('wallet_balances', $walletSummary);
         }
@@ -303,6 +357,16 @@ class DesktopController extends Controller
                 return $shift->fresh(['readings', 'account', 'approver']);
             });
 
+            $fuelTotals = ['مازوت' => 0.0, 'بنزين' => 0.0];
+            foreach ($shift->invoices()->where('type', PendingInvoice::TYPE_SALE)->with('items.warehouse')->get() as $sale) {
+                foreach ($sale->items as $line) {
+                    $fuelType = $this->invoiceLineFuelType($line);
+                    if (array_key_exists($fuelType, $fuelTotals)) $fuelTotals[$fuelType] += (float) $line->quantity;
+                }
+            }
+            $shift->setAttribute('sold_mazout', $fuelTotals['مازوت']);
+            $shift->setAttribute('sold_benzine', $fuelTotals['بنزين']);
+
             return response()->json([
                 'message' => 'تم تحديث حالة الوردية بنجاح.',
                 'shift' => $shift,
@@ -450,12 +514,35 @@ class DesktopController extends Controller
      */
     public function shifts()
     {
-        $shifts = Shift::with(['readings', 'account', 'approver'])
+        $shifts = Shift::with(['readings', 'account', 'approver', 'invoices.items.warehouse'])
             ->where('status', Shift::STATUS_CLOSED)
             ->orderByDesc('closed_at')
             ->get();
 
+        foreach ($shifts as $shift) {
+            $fuel = ['مازوت' => 0.0, 'بنزين' => 0.0];
+            foreach ($shift->invoices->where('type', PendingInvoice::TYPE_SALE) as $sale) {
+                foreach ($sale->items as $line) {
+                    $type = $this->invoiceLineFuelType($line);
+                    if (array_key_exists($type, $fuel)) $fuel[$type] += (float) $line->quantity;
+                }
+            }
+            $shift->setAttribute('sold_mazout', $fuel['مازوت']);
+            $shift->setAttribute('sold_benzine', $fuel['بنزين']);
+        }
+
         return response()->json(['shifts' => $shifts]);
+    }
+
+    private function invoiceLineFuelType($line): string
+    {
+        $warehouse = $line->warehouse;
+        if (! $warehouse && $line->warehouse_external_id !== null) {
+            $reference = (string) $line->warehouse_external_id;
+            $warehouse = Warehouse::where('external_id', $reference)->first()
+                ?? (ctype_digit($reference) ? Warehouse::find((int) $reference) : null);
+        }
+        return $warehouse?->type ?? 'مازوت';
     }
 
     /**

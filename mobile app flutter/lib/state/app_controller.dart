@@ -425,6 +425,17 @@ class AppController extends ChangeNotifier {
     final salesUsd = sales
         .where((m) => m.currency == 'USD')
         .fold<double>(0, (sum, m) => sum + m.totalAmount);
+    final warehouses = LocalDb.getWarehouses();
+    final fuelByType = <String, double>{'مازوت': 0, 'بنزين': 0};
+    for (final invoice in sales) {
+      for (final line in invoice.items) {
+        final externalId = (line.warehouseExternalId ?? invoice.warehouseId)?.toString();
+        final warehouse = warehouses.where((w) =>
+            w.uniqueKey == externalId || w.id.toString() == externalId).firstOrNull;
+        final type = warehouse?.type ?? 'مازوت';
+        if (fuelByType.containsKey(type)) fuelByType[type] = fuelByType[type]! + line.quantity;
+      }
+    }
     final endMeter = closingReadings.fold<double>(
       0,
       (sum, r) => sum + r.endReading,
@@ -442,6 +453,8 @@ class AppController extends ChangeNotifier {
       variance: variance,
       salesSyp: salesSyp,
       salesUsd: salesUsd,
+      soldMazout: fuelByType['مازوت']!,
+      soldBenzine: fuelByType['بنزين']!,
       status: 'closed',
       settlementStatus: 'pending',
       syncStatus: Movement.statusPending,

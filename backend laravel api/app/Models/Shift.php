@@ -30,6 +30,8 @@ class Shift extends Model
         'variance_percent',
         'sales_syp',
         'sales_usd',
+        'sold_mazout',
+        'sold_benzine',
         'settlement_status',
         'approval_status',
         'start_approval_status',
@@ -54,6 +56,8 @@ class Shift extends Model
             'variance_percent' => 'decimal:3',
             'sales_syp' => 'decimal:2',
             'sales_usd' => 'decimal:2',
+            'sold_mazout' => 'decimal:3',
+            'sold_benzine' => 'decimal:3',
         ];
     }
 

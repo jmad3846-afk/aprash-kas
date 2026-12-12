@@ -91,8 +91,11 @@ class SavedRecordsScreen extends StatelessWidget {
         (!isWorker || movement.type == 'sale' || movement.type == 'expense');
     final canDeleteInvoice = movement.isInvoice &&
         movement.syncStatus == Movement.statusPending;
+    final credit = movement.isInvoice && movement.paymentType == 'credit';
     return Card(
       margin: const EdgeInsets.only(bottom: 9),
+      color: credit ? Colors.deepOrange.withValues(alpha: .045) : null,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12), side: BorderSide(color: credit ? Colors.deepOrange.withValues(alpha: .30) : Theme.of(context).colorScheme.outlineVariant)),
       child: ListTile(
         contentPadding: const EdgeInsetsDirectional.fromSTEB(14, 7, 8, 7),
         leading: CircleAvatar(
@@ -116,6 +119,7 @@ class SavedRecordsScreen extends StatelessWidget {
                 : movement.items.map((item) => item.itemName).join('، ')),
             const SizedBox(height: 3),
             Wrap(spacing: 7, runSpacing: 4, children: [
+              if (movement.isInvoice) _tag(movement.paymentType == 'credit' ? 'آجل' : 'نقدي', movement.paymentType == 'credit' ? Colors.deepOrange : Colors.teal),
               _tag(movement.date, Colors.blueGrey),
               _tag(movement.statusLabel,
                   movement.syncStatus == Movement.statusPending
@@ -246,6 +250,8 @@ class SavedRecordsScreen extends StatelessWidget {
           shift.ownerAccountId == user?.id;
       return belongs && shift.status == 'open';
     }).toList();
+    final closedShifts = controller.shifts.where((shift) =>
+        (shift.ownerAccountId == null || shift.ownerAccountId == user?.id) && shift.status == 'closed').toList();
     final transfers = LocalDb.getPendingWalletTransfers()
         .where((transfer) => transfer['account_id'] == user?.id)
         .where((transfer) {
@@ -297,12 +303,21 @@ class SavedRecordsScreen extends StatelessWidget {
             ),
             for (final shift in shifts) _shiftTile(shift),
           ],
+          if (closedShifts.isNotEmpty) ...[
+            const Padding(padding: EdgeInsetsDirectional.fromSTEB(2, 12, 2, 7), child: Text('أرشيف الورديات', style: TextStyle(fontWeight: FontWeight.w900, fontSize: 16))),
+            for (final shift in closedShifts)
+              Card(color: Colors.blueGrey.withValues(alpha: .035), child: ListTile(
+                leading: const CircleAvatar(child: Icon(Icons.history)),
+                title: Text('${shift.stationName} • ${shift.closedAt?.toLocal() ?? ''}'),
+                subtitle: Text('إجمالي المباع مازوت: ${shift.soldMazout.toStringAsFixed(3)} لتر\nإجمالي المباع بنزين: ${shift.soldBenzine.toStringAsFixed(3)} لتر'),
+              )),
+          ],
           const Padding(
             padding: EdgeInsetsDirectional.fromSTEB(2, 12, 2, 7),
             child: Text('السجلات المحفوظة',
                 style: TextStyle(fontWeight: FontWeight.w900, fontSize: 16)),
           ),
-          if (movements.isEmpty && transfers.isEmpty)
+          if (movements.isEmpty && transfers.isEmpty && closedShifts.isEmpty)
             Card(
               child: Padding(
                 padding: const EdgeInsets.all(26),

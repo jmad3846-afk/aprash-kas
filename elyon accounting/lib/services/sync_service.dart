@@ -378,17 +378,19 @@ class SyncService {
     final sourceAccount = accountInfo['station_name'] == null || accountInfo['station_name'] == accountInfo['name']
         ? '${accountInfo['name'] ?? worker}'
         : '${accountInfo['name'] ?? worker} — ${accountInfo['station_name']}';
-    final startMeter = (shift['start_meter'] as num?)?.toDouble() ?? 0;
-    final endMeter = (shift['end_meter'] as num?)?.toDouble() ?? 0;
-    final meterQty = (shift['meter_quantity'] as num?)?.toDouble() ?? 0;
-    final variance = (shift['variance'] as num?)?.toDouble() ?? 0;
-    final variancePct = (shift['variance_percent'] as num?)?.toDouble() ?? 0;
-    final salesSyp = (shift['sales_syp'] as num?)?.toDouble() ?? 0;
-    final salesUsd = (shift['sales_usd'] as num?)?.toDouble() ?? 0;
+    final startMeter = _number(shift['start_meter']) ?? 0;
+    final endMeter = _number(shift['end_meter']) ?? 0;
+    final meterQty = _number(shift['meter_quantity']) ?? 0;
+    final variance = _number(shift['variance']) ?? 0;
+    final variancePct = _number(shift['variance_percent']) ?? 0;
+    final salesSyp = _number(shift['sales_syp']) ?? 0;
+    final salesUsd = _number(shift['sales_usd']) ?? 0;
     final notes = '${shift['notes'] ?? ''}';
     final summaryJson = jsonEncode({
       'invoice_count': shift['invoice_count'] ?? 0,
       'sales_totals': shift['sales_totals'] ?? const {},
+      'sold_mazout': _number(shift['sold_mazout']) ?? 0,
+      'sold_benzine': _number(shift['sold_benzine']) ?? 0,
       'sales_by_cashbox': shift['sales_by_cashbox'] ?? const {},
       'wallet_balances': shift['wallet_balances'] ?? const {},
       'wallet_settlement': walletSettlement,

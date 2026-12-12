@@ -77,7 +77,7 @@ class _ShiftArchiveScreenState extends ConsumerState<ShiftArchiveScreen> {
                     'الكمية: ${s['meter_quantity']} | الفرق: ${s['variance']} | '
                     'الحالة: ${s['settlement_status']}'),
                 children: [
-                  ListTile(dense: true, title: const Text('ملخص الوردية'), subtitle: Text('عدد ساعات الوردية: ${hours?.toStringAsFixed(2) ?? '—'} • عدد الفواتير المباعة: ${summary['invoice_count'] ?? 0}\nإجمالي الفواتير: ${totals['SYP'] ?? 0} ل.س • ${totals['USD'] ?? 0} دولار')),
+                  ListTile(dense: true, title: const Text('ملخص الوردية'), subtitle: Text('عدد ساعات الوردية: ${hours?.toStringAsFixed(2) ?? '—'} • عدد الفواتير المباعة: ${summary['invoice_count'] ?? 0}\nإجمالي الفواتير: ${totals['SYP'] ?? 0} ل.س • ${totals['USD'] ?? 0} دولار\nإجمالي المباع مازوت: ${summary['sold_mazout'] ?? 0} لتر • إجمالي المباع بنزين: ${summary['sold_benzine'] ?? 0} لتر')),
                   for (final entry in names.entries)
                     ListTile(dense: true, title: Text(entry.value), subtitle: Text('رصيد المحفظة: ${wallet[entry.key] ?? 0} ${entry.key.endsWith('_USD') ? 'USD' : 'SYP'} • مبيعات الصندوق: ${byCashbox[entry.key] ?? 0} ${entry.key.endsWith('_USD') ? 'USD' : 'SYP'}')),
                   ListTile(dense: true, leading: Icon(s['settlement_status'] == 'settled' ? Icons.check_circle : Icons.pending), title: Text(s['settlement_status'] == 'settled' ? 'تم النقل إلى صناديق الديسكتوب' : 'لم يكتمل نقل رصيد الوردية')),

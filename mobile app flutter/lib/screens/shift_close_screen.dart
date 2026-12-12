@@ -62,6 +62,23 @@ class _ShiftCloseScreenState extends State<ShiftCloseScreen> {
         variance: 0,
       );
     }).toList();
+    final sales = controller.movements.where((m) => m.isInvoice && m.type == 'sale' && m.shiftUuid == shift.uuid);
+    final warehouses = controller.warehouses;
+    var mazout = 0.0;
+    var benzine = 0.0;
+    for (final invoice in sales) {
+      for (final line in invoice.items) {
+        final wid = (line.warehouseExternalId ?? invoice.warehouseId)?.toString();
+        final warehouse = warehouses.where((w) => w.uniqueKey == wid || w.id.toString() == wid).firstOrNull;
+        if (warehouse?.type == 'بنزين') { benzine += line.quantity; } else { mazout += line.quantity; }
+      }
+    }
+    final confirmed = await showDialog<bool>(context: context, builder: (context) => AlertDialog(
+      title: const Text('تأكيد إنهاء الوردية'),
+      content: Text('إجمالي المباع مازوت: ${mazout.toStringAsFixed(3)} لتر\nإجمالي المباع بنزين: ${benzine.toStringAsFixed(3)} لتر'),
+      actions: [TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('رجوع')), FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('إنهاء الوردية'))],
+    ));
+    if (confirmed != true) { setState(() => _saving = false); return; }
     await controller.closeShift(closingReadings: readings);
     if (!mounted) return;
     setState(() => _saving = false);

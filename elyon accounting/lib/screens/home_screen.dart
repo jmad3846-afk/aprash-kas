@@ -812,7 +812,10 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
         r['sale_price'] ??
         r['wage'] ??
         r['balance_syp'];
+    final creditInvoice = r['payment'] == 'آجل' && r.containsKey('kind');
     return Card(
+      color: creditInvoice ? Colors.deepOrange.withValues(alpha: .045) : null,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12), side: BorderSide(color: creditInvoice ? Colors.deepOrange.withValues(alpha: .30) : Theme.of(context).colorScheme.outlineVariant)),
       child: ListTile(
         onTap: () => active == Module.persons
             ? setState(() => selectedPerson = r['id'] as int)

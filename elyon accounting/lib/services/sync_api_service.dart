@@ -156,6 +156,9 @@ class SyncApiService {
   }) =>
       _request('POST', '/desktop/approve', body: {'type': type, 'id': id, 'status': status});
 
+  Future<Map<String, dynamic>> updatePendingInvoice(int id, Map<String, dynamic> body) =>
+      _request('PATCH', '/desktop/invoices/$id', body: body);
+
   /// اعتماد/رفض مجموعة حركات.
   Future<Map<String, dynamic>> approveBatch({
     required String type,

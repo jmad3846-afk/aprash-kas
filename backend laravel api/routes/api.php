@@ -45,6 +45,7 @@ Route::middleware(['auth:sanctum', 'account.active'])->group(function () {
 */
 Route::middleware(['auth:sanctum', 'account.active', 'admin'])->prefix('desktop')->group(function () {
     Route::get('/pending', [DesktopController::class, 'pending']);
+    Route::patch('/invoices/{invoice}', [DesktopController::class, 'updatePendingInvoice']);
     Route::post('/approve', [DesktopController::class, 'approve']);
     Route::post('/approve-batch', [DesktopController::class, 'approveBatch']);
 

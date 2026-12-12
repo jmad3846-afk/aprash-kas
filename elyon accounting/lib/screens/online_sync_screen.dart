@@ -169,6 +169,28 @@ class _OnlineSyncScreenState extends ConsumerState<OnlineSyncScreen> {
     }
   }
 
+  Future<void> _editInvoice(Map<String, dynamic> invoice) async {
+    final edited = await showDialog<Map<String, dynamic>>(
+      context: context,
+      builder: (_) => _EditPendingInvoiceDialog(invoice: invoice),
+    );
+    if (edited == null || !mounted) return;
+    final id = _asInt(invoice['id']);
+    if (id == null) return;
+    setState(() => _busy.add('invoice-$id'));
+    try {
+      await _sync.api.updatePendingInvoice(id, edited);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('تم حفظ تعديلات الفاتورة على السيرفر.')));
+      await _loadPending();
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('تعذر حفظ التعديل: $e'), backgroundColor: Colors.red));
+    } finally {
+      if (mounted) setState(() => _busy.remove('invoice-$id'));
+    }
+  }
+
   Future<void> _approveVoucher(Map<String, dynamic> voucher) async {
     final id = _asInt(voucher['id']) ?? 0;
     final key = 'voucher-$id';
@@ -628,6 +650,7 @@ class _OnlineSyncScreenState extends ConsumerState<OnlineSyncScreen> {
                     account: a,
                     busy: _busy,
                     onApproveInvoice: _approveInvoice,
+                    onEditInvoice: _editInvoice,
                     onApproveVoucher: _approveVoucher,
                     onApproveShift: _approveShift,
                     onApproveTransfer: _approveTransfer,
@@ -701,6 +724,7 @@ class _AccountPendingView extends StatelessWidget {
   final Map<String, dynamic> account;
   final Set<String> busy;
   final Future<void> Function(Map<String, dynamic>) onApproveInvoice;
+  final Future<void> Function(Map<String, dynamic>) onEditInvoice;
   final Future<void> Function(Map<String, dynamic>) onApproveVoucher;
   final Future<void> Function(Map<String, dynamic>) onApproveShift;
   final Future<void> Function(Map<String, dynamic>) onApproveTransfer;
@@ -711,6 +735,7 @@ class _AccountPendingView extends StatelessWidget {
     required this.account,
     required this.busy,
     required this.onApproveInvoice,
+    required this.onEditInvoice,
     required this.onApproveVoucher,
     required this.onApproveShift,
     required this.onApproveTransfer,
@@ -785,6 +810,7 @@ class _AccountPendingView extends StatelessWidget {
                   onApprove: () => onApproveInvoice(inv),
                   onReject: () =>
                       onReject('invoice', _asInt(inv['id']) ?? 0, 'الفاتورة'),
+                  onEdit: () => onEditInvoice(inv),
                 ),
             ],
             if (looseVouchers.isNotEmpty) ...[
@@ -813,6 +839,7 @@ class _AccountPendingView extends StatelessWidget {
                         onApprove: () => onApproveInvoice(inv),
                         onReject: () => onReject(
                             'invoice', _asInt(inv['id']) ?? 0, 'الفاتورة'),
+                        onEdit: () => onEditInvoice(inv),
                       ),
                     for (final vou in vouchers.where(
                         (row) => _asInt(row['shift_id']) == _asInt(sh['id'])))
@@ -1067,6 +1094,8 @@ class _ShiftCard extends StatelessWidget {
                       '${_number(sales['USD'])} USD',
                       Icons.attach_money_rounded
                     ),
+                    ('إجمالي المباع مازوت', '${_number(shift['sold_mazout'], decimals: 3)} لتر', Icons.local_gas_station_outlined),
+                    ('إجمالي المباع بنزين', '${_number(shift['sold_benzine'], decimals: 3)} لتر', Icons.local_gas_station_rounded),
                   ];
                   return Wrap(
                     spacing: 8,
@@ -1440,17 +1469,95 @@ class _SectionHeader extends StatelessWidget {
 
 // ===== بطاقة فاتورة =====
 
+class _EditPendingInvoiceDialog extends StatefulWidget {
+  final Map<String, dynamic> invoice;
+  const _EditPendingInvoiceDialog({required this.invoice});
+
+  @override
+  State<_EditPendingInvoiceDialog> createState() => _EditPendingInvoiceDialogState();
+}
+
+class _EditPendingInvoiceDialogState extends State<_EditPendingInvoiceDialog> {
+  late final List<Map<String, dynamic>> _items;
+  late final List<TextEditingController> _quantities;
+  late final List<TextEditingController> _prices;
+  late final TextEditingController _notes;
+  late final TextEditingController _warehouse;
+  late final TextEditingController _party;
+  late final TextEditingController _cashbox;
+  late String _payment;
+
+  @override
+  void initState() {
+    super.initState();
+    _items = (widget.invoice['items'] as List? ?? []).whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
+    _quantities = _items.map((e) => TextEditingController(text: '${e['quantity'] ?? 0}')).toList();
+    final priceKey = '${widget.invoice['currency']}' == 'USD' ? 'unit_price_usd' : 'unit_price';
+    _prices = _items.map((e) => TextEditingController(text: '${e[priceKey] ?? e['unit_price'] ?? 0}')).toList();
+    _notes = TextEditingController(text: '${widget.invoice['notes'] ?? ''}');
+    _warehouse = TextEditingController(text: '${widget.invoice['warehouse_external_id'] ?? ''}');
+    _party = TextEditingController(text: '${widget.invoice['party_id'] ?? ''}');
+    _cashbox = TextEditingController(text: '${widget.invoice['cashbox'] ?? ''}');
+    _payment = '${widget.invoice['payment_type'] ?? 'cash'}';
+  }
+
+  @override
+  void dispose() {
+    for (final c in [..._quantities, ..._prices, _notes, _warehouse, _party, _cashbox]) { c.dispose(); }
+    super.dispose();
+  }
+
+  void _save() {
+    final lines = <Map<String, dynamic>>[];
+    for (var i = 0; i < _items.length; i++) {
+      final qty = double.tryParse(_quantities[i].text.trim());
+      final price = double.tryParse(_prices[i].text.trim());
+      if (qty == null || qty <= 0 || price == null || price < 0) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('تحقق من الكمية وسعر الوحدة لكل بند.')));
+        return;
+      }
+      lines.add({'item_id': _asInt(_items[i]['item_id']), 'item_name': _items[i]['item_name'] ?? '', 'quantity': qty, 'unit_price': price, 'unit_price_usd': '${widget.invoice['currency']}' == 'USD' ? price : _asNum(_items[i]['unit_price_usd']), 'warehouse_external_id': _asInt(_warehouse.text) ?? _asInt(_items[i]['warehouse_external_id'])});
+    }
+    final warehouseId = _asInt(_warehouse.text);
+    Navigator.pop(context, {
+      'payment_type': _payment,
+      'party_id': _asInt(_party.text),
+      'currency': widget.invoice['currency'] ?? 'SYP',
+      'cashbox': _cashbox.text.trim().isEmpty ? null : _cashbox.text.trim(),
+      'warehouse_external_id': warehouseId,
+      'notes': _notes.text.trim(),
+      'items': lines,
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: const Text('تعديل الفاتورة المعلقة'),
+    content: SizedBox(width: 520, child: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [
+      DropdownButtonFormField<String>(value: _payment, decoration: const InputDecoration(labelText: 'نوع الدفع'), items: const [DropdownMenuItem(value: 'cash', child: Text('نقدي')), DropdownMenuItem(value: 'credit', child: Text('آجل'))], onChanged: (v) => setState(() => _payment = v ?? 'cash')),
+      TextField(controller: _warehouse, decoration: const InputDecoration(labelText: 'رقم المستودع (المعرّف الخارجي)'), keyboardType: TextInputType.number),
+      TextField(controller: _party, decoration: const InputDecoration(labelText: 'رقم العميل/المورد'), keyboardType: TextInputType.number),
+      TextField(controller: _cashbox, decoration: const InputDecoration(labelText: 'رمز الصندوق'),),
+      TextField(controller: _notes, decoration: const InputDecoration(labelText: 'ملاحظات')),
+      for (var i = 0; i < _items.length; i++) Card(child: Padding(padding: const EdgeInsets.all(8), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text('${_items[i]['item_name'] ?? 'بند'}'), Row(children: [Expanded(child: TextField(controller: _quantities[i], decoration: const InputDecoration(labelText: 'الكمية'), keyboardType: const TextInputType.numberWithOptions(decimal: true))), const SizedBox(width: 12), Expanded(child: TextField(controller: _prices[i], decoration: const InputDecoration(labelText: 'سعر الوحدة'), keyboardType: const TextInputType.numberWithOptions(decimal: true)))] )]))),
+    ]))),
+    actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('إلغاء')), FilledButton(onPressed: _save, child: const Text('حفظ التعديلات'))],
+  );
+}
+
 class _InvoiceCard extends StatelessWidget {
   final Map<String, dynamic> invoice;
   final bool busy;
   final VoidCallback onApprove;
   final VoidCallback onReject;
+  final VoidCallback onEdit;
 
   const _InvoiceCard({
     required this.invoice,
     required this.busy,
     required this.onApprove,
     required this.onReject,
+    required this.onEdit,
   });
 
   String _typeLabel(String type) => switch (type) {
@@ -1481,7 +1588,10 @@ class _InvoiceCard extends StatelessWidget {
         (invoice['items'] as List? ?? []).cast<Map<String, dynamic>>();
     final notes = '${invoice['notes'] ?? ''}'.trim();
 
+    final credit = paymentType == 'credit';
     return Card(
+      color: credit ? Colors.deepOrange.withValues(alpha: .045) : null,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12), side: BorderSide(color: credit ? Colors.deepOrange.withValues(alpha: .32) : Theme.of(context).colorScheme.outlineVariant)),
       margin: const EdgeInsets.only(bottom: 10),
       child: Padding(
         padding: const EdgeInsets.all(12),
@@ -1557,6 +1667,8 @@ class _InvoiceCard extends StatelessWidget {
             const SizedBox(height: 10),
             Row(
               children: [
+                OutlinedButton.icon(onPressed: busy ? null : onEdit, icon: const Icon(Icons.edit_outlined, size: 18), label: const Text('تعديل')),
+                const SizedBox(width: 8),
                 Expanded(
                   child: FilledButton.icon(
                     onPressed: busy ? null : onApprove,

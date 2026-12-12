@@ -24,10 +24,10 @@ class ShiftMeterReading {
       };
 
   factory ShiftMeterReading.fromJson(Map<String, dynamic> json) {
-    final s = (json['start_reading'] as num?)?.toDouble() ?? 0;
-    final e = (json['end_reading'] as num?)?.toDouble() ?? 0;
-    final q = (json['quantity'] as num?)?.toDouble() ?? (e - s);
-    final exp = (json['expected_quantity'] as num?)?.toDouble() ?? 0;
+    final s = _shiftNumber(json['start_reading']);
+    final e = _shiftNumber(json['end_reading']);
+    final q = json['quantity'] == null ? e - s : _shiftNumber(json['quantity']);
+    final exp = _shiftNumber(json['expected_quantity']);
     return ShiftMeterReading(
       pumpName: json['pump_name'] as String? ?? '',
       startReading: s,
@@ -51,6 +51,8 @@ class Shift {
   final double variance;
   final double salesSyp;
   final double salesUsd;
+  final double soldMazout;
+  final double soldBenzine;
   final String status; // open | closed
   final String startApprovalStatus; // pending | approved | rejected
   final String settlementStatus;
@@ -71,6 +73,8 @@ class Shift {
       variance: variance,
       salesSyp: salesSyp,
       salesUsd: salesUsd,
+      soldMazout: soldMazout,
+      soldBenzine: soldBenzine,
       status: status,
       startApprovalStatus: startApprovalStatus ?? this.startApprovalStatus,
       settlementStatus: settlementStatus ?? this.settlementStatus,
@@ -92,6 +96,8 @@ class Shift {
     this.variance = 0,
     this.salesSyp = 0,
     this.salesUsd = 0,
+    this.soldMazout = 0,
+    this.soldBenzine = 0,
     this.status = 'open',
     this.startApprovalStatus = 'pending',
     this.settlementStatus = 'open',
@@ -112,6 +118,8 @@ class Shift {
         'variance': variance,
         'sales_syp': salesSyp,
         'sales_usd': salesUsd,
+        'sold_mazout': soldMazout,
+        'sold_benzine': soldBenzine,
         'settlement_status': settlementStatus,
         'status': status,
         'start_approval_status': startApprovalStatus,
@@ -132,12 +140,14 @@ class Shift {
       stationName: json['station_name'] as String? ?? '',
       startedAt: DateTime.tryParse(json['started_at'] as String? ?? '') ?? DateTime.now(),
       closedAt: json['closed_at'] == null ? null : DateTime.tryParse(json['closed_at'] as String),
-      startMeter: (json['start_meter'] as num?)?.toDouble() ?? 0,
-      endMeter: (json['end_meter'] as num?)?.toDouble() ?? 0,
-      meterQuantity: (json['meter_quantity'] as num?)?.toDouble() ?? 0,
-      variance: (json['variance'] as num?)?.toDouble() ?? 0,
-      salesSyp: (json['sales_syp'] as num?)?.toDouble() ?? 0,
-      salesUsd: (json['sales_usd'] as num?)?.toDouble() ?? 0,
+      startMeter: _shiftNumber(json['start_meter']),
+      endMeter: _shiftNumber(json['end_meter']),
+      meterQuantity: _shiftNumber(json['meter_quantity']),
+      variance: _shiftNumber(json['variance']),
+      salesSyp: _shiftNumber(json['sales_syp']),
+      salesUsd: _shiftNumber(json['sales_usd']),
+      soldMazout: _shiftNumber(json['sold_mazout']),
+      soldBenzine: _shiftNumber(json['sold_benzine']),
       status: json['status'] as String? ?? 'open',
       startApprovalStatus: json['start_approval_status'] as String? ?? 'pending',
       settlementStatus: json['settlement_status'] as String? ?? 'open',
@@ -149,3 +159,5 @@ class Shift {
     );
   }
 }
+
+double _shiftNumber(dynamic value) => value is num ? value.toDouble() : double.tryParse('$value') ?? 0;
