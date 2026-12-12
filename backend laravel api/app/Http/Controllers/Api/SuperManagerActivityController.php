@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api;
 use App\Http\Controllers\Controller;
 use App\Models\SuperManagerActivity;
 use App\Services\SuperManagerActivityService;
+use App\Services\UnifiedBalanceService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
@@ -18,8 +19,19 @@ class SuperManagerActivityController extends Controller
         'SHAM_USD' => 'شام كاش دولار',
     ];
 
-    public function index(Request $request)
+    public function index(Request $request, UnifiedBalanceService $balances)
     {
+        if ($request->user()?->isSuperManager()) {
+            $live = $balances->calculate(includeUnapproved: true);
+            return response()->json([
+                'updated_at' => $live['generated_at'],
+                'live_totals' => [
+                    'fuel_totals' => $live['fuel_totals'],
+                    'cashbox_totals' => $live['cashbox_totals'],
+                ],
+            ]);
+        }
+
         $query = SuperManagerActivity::query();
         if ($request->filled('source_account')) {
             $query->where('source_account_name', $request->string('source_account')->toString());
@@ -62,6 +74,7 @@ class SuperManagerActivityController extends Controller
         return response()->json([
             'cashboxes' => $cashboxes,
             'totals' => $totals,
+            'unified_balances' => $balances->calculate(),
             'groups' => $groups,
             'activities' => $activities,
             'cleared_at' => DB::table('super_manager_state')->where('id', 1)->value('cleared_at'),

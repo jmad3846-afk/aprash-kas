@@ -10,7 +10,7 @@ class AdminBalanceController extends Controller
 {
     public function show(UnifiedBalanceService $balances)
     {
-        return response()->json($balances->calculate());
+        return response()->json($balances->calculate(includeUnapproved: true));
     }
 
     public function publishDesktop(Request $request, UnifiedBalanceService $balances)

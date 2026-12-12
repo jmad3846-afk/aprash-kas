@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
@@ -25,6 +26,8 @@ class AppController extends ChangeNotifier {
   bool loading = false;
   bool syncing = false;
   Future<SyncResult?>? _syncInFlight;
+  Timer? _autoSyncTimer;
+  Timer? _autoSyncDebounce;
   String? error;
 
   /// true إذا تم تعطيل الحساب من الديسكتوب — يمنع رفع حركات جديدة
@@ -37,6 +40,26 @@ class AppController extends ChangeNotifier {
   AppController() {
     _syncService = SyncService(_api);
     _init();
+    _autoSyncTimer = Timer.periodic(const Duration(seconds: 15), (_) {
+      if (user != null && pendingCount > 0 && !syncing) {
+        _queueImmediateSync();
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _autoSyncTimer?.cancel();
+    _autoSyncDebounce?.cancel();
+    super.dispose();
+  }
+
+  void _queueImmediateSync() {
+    if (user == null) return;
+    _autoSyncDebounce?.cancel();
+    _autoSyncDebounce = Timer(const Duration(milliseconds: 350), () {
+      if (user != null && !syncing) unawaited(syncNow(silent: true));
+    });
   }
 
   ApiService get api => _api;
@@ -224,6 +247,7 @@ class AppController extends ChangeNotifier {
     await LocalDb.saveMovement(movement);
     pendingCount = LocalDb.pendingCountFor(user?.id);
     notifyListeners();
+    _queueImmediateSync();
     return null;
   }
 
@@ -231,6 +255,7 @@ class AppController extends ChangeNotifier {
     await LocalDb.savePendingWalletTransfer(transfer);
     pendingCount = LocalDb.pendingCountFor(user?.id);
     notifyListeners();
+    _queueImmediateSync();
   }
 
   void refreshPendingCount() {
@@ -377,6 +402,7 @@ class AppController extends ChangeNotifier {
     await LocalDb.setCurrentShiftUuid(shift.uuid);
     pendingCount = LocalDb.pendingCountFor(user?.id);
     notifyListeners();
+    _queueImmediateSync();
     return null;
   }
 
@@ -426,5 +452,6 @@ class AppController extends ChangeNotifier {
     await LocalDb.setCurrentShiftUuid(null);
     pendingCount = LocalDb.pendingCountFor(user?.id);
     notifyListeners();
+    _queueImmediateSync();
   }
 }

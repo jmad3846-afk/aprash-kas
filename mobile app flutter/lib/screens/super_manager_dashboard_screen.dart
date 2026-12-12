@@ -27,7 +27,7 @@ class _SuperManagerDashboardScreenState
   void initState() {
     super.initState();
     _load();
-    _timer = Timer.periodic(const Duration(seconds: 30), (_) => _load());
+    _timer = Timer.periodic(const Duration(seconds: 10), (_) => _load());
   }
 
   @override
@@ -108,6 +108,86 @@ class _SuperManagerDashboardScreenState
     Navigator.of(context).pushAndRemoveUntil(
       MaterialPageRoute(builder: (_) => const LoginScreen()),
       (_) => false,
+    );
+  }
+
+  Widget _cashTotalCard(String title, Object? amount, String currency, Color accent) => Card(
+        elevation: 0,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(19),
+          side: BorderSide(color: accent.withValues(alpha: .2)),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.all(14),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(title, style: const TextStyle(fontWeight: FontWeight.w800)),
+            const SizedBox(height: 10),
+            Directionality(
+              textDirection: TextDirection.ltr,
+              child: Text(
+                _money(amount, currency, signed: _n(amount) < 0),
+                style: TextStyle(fontSize: 22, fontWeight: FontWeight.w900, color: accent),
+              ),
+            ),
+          ]),
+        ),
+      );
+
+  Widget _totalsOnly(ColorScheme colors) {
+    final liveTotals = _data['live_totals'] as Map? ?? const {};
+    final fuelTotals = liveTotals['fuel_totals'] as Map? ?? const {};
+    final cashTotals = liveTotals['cashbox_totals'] as Map? ?? const {};
+    return Scaffold(
+      appBar: AppBar(
+        title: const Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('لوحة المدير الأعلى', style: TextStyle(fontWeight: FontWeight.w900, fontSize: 17)),
+            Text('إجماليات مباشرة', style: TextStyle(fontSize: 11)),
+          ],
+        ),
+        actions: [
+          IconButton.filledTonal(
+            onPressed: _loading ? null : _load,
+            tooltip: 'تحديث الإجماليات',
+            icon: const Icon(Icons.refresh_rounded),
+          ),
+          IconButton(onPressed: _logout, tooltip: 'تسجيل الخروج', icon: const Icon(Icons.logout_rounded)),
+        ],
+      ),
+      body: RefreshIndicator(
+        onRefresh: _load,
+        child: ListView(
+          padding: const EdgeInsets.all(16),
+          children: [
+            if (_error != null)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 10),
+                child: Text('تعذر تحديث الإجماليات: $_error', style: TextStyle(color: colors.error)),
+              ),
+            _sectionTitle('إجمالي المخزون', subtitle: 'حسب نوع الوقود • لتر'),
+            LayoutBuilder(builder: (context, constraints) {
+              final columns = constraints.maxWidth >= 500 ? 2 : 1;
+              final width = (constraints.maxWidth - 10 * (columns - 1)) / columns;
+              return Wrap(spacing: 10, runSpacing: 8, children: [
+                SizedBox(width: width, child: _fuelQuantityCard('إجمالي المازوت الكلي', fuelTotals['مازوت'] as Map? ?? const {}, Colors.teal.shade700)),
+                SizedBox(width: width, child: _fuelQuantityCard('إجمالي البنزين الكلي', fuelTotals['بنزين'] as Map? ?? const {}, Colors.deepOrange.shade700)),
+              ]);
+            }),
+            _sectionTitle('إجمالي أرصدة الصناديق', subtitle: 'مجموع جميع الحسابات حسب العملة'),
+            LayoutBuilder(builder: (context, constraints) {
+              final columns = constraints.maxWidth >= 500 ? 2 : 1;
+              final width = (constraints.maxWidth - 10 * (columns - 1)) / columns;
+              return Wrap(spacing: 10, runSpacing: 8, children: [
+                SizedBox(width: width, child: _cashTotalCard('إجمالي الصناديق • ليرة سورية', cashTotals['balance_syp'], 'SYP', Colors.teal.shade700)),
+                SizedBox(width: width, child: _cashTotalCard('إجمالي الصناديق • دولار أمريكي', cashTotals['balance_usd'], 'USD', Colors.indigo.shade700)),
+              ]);
+            }),
+            const SizedBox(height: 12),
+            Text('آخر تحديث: ${_data['updated_at'] ?? '—'}', style: TextStyle(color: colors.onSurfaceVariant, fontSize: 12)),
+          ],
+        ),
+      ),
     );
   }
 
@@ -277,6 +357,32 @@ class _SuperManagerDashboardScreenState
             textDirection: TextDirection.ltr,
             style: TextStyle(
                 color: accent, fontSize: 11, fontWeight: FontWeight.w800)),
+      );
+
+  Widget _fuelQuantityCard(String title, Map row, Color accent) => Card(
+        elevation: 0,
+        clipBehavior: Clip.antiAlias,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(19),
+          side: BorderSide(color: accent.withValues(alpha: .2)),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.all(14),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(title, style: const TextStyle(fontWeight: FontWeight.w800)),
+            const SizedBox(height: 10),
+            Directionality(
+              textDirection: TextDirection.ltr,
+              child: Text(
+                '${_n(row['quantity']).toStringAsFixed(2)} لتر',
+                style: TextStyle(fontSize: 22, fontWeight: FontWeight.w900, color: accent),
+              ),
+            ),
+            const SizedBox(height: 4),
+            Text('${row['warehouse_count'] ?? 0} مستودع',
+                style: TextStyle(fontSize: 12, color: Colors.blueGrey.shade600)),
+          ]),
+        ),
       );
 
   Widget _cashboxCard(Map box) {
@@ -472,10 +578,13 @@ class _SuperManagerDashboardScreenState
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
+    if (_data.containsKey('live_totals')) return _totalsOnly(colors);
     final boxes = (_data['cashboxes'] as List? ?? const [])
         .whereType<Map>()
         .toList();
     final totals = _data['totals'] as Map? ?? const {};
+    final unified = _data['unified_balances'] as Map? ?? const {};
+    final fuelTotals = unified['fuel_totals'] as Map? ?? const {};
     final groups = (_data['groups'] as List? ?? const [])
         .whereType<Map>()
         .toList();
@@ -586,6 +695,32 @@ class _SuperManagerDashboardScreenState
                               'دولار أمريكي',
                               totals['USD'] as Map? ?? const {},
                               Colors.indigo.shade700,
+                            ),
+                          ),
+                        ]);
+                      }),
+                      _sectionTitle('إجمالي المخزون حسب نوع الوقود',
+                          subtitle: 'الكميات الحالية من مستودعات الديسكتوب والحركات المعتمدة'),
+                      LayoutBuilder(builder: (context, constraints) {
+                        final isWide = constraints.maxWidth >= 500;
+                        final width = isWide
+                            ? (constraints.maxWidth - 10) / 2
+                            : constraints.maxWidth;
+                        return Wrap(spacing: 10, runSpacing: 8, children: [
+                          SizedBox(
+                            width: width,
+                            child: _fuelQuantityCard(
+                              'إجمالي المازوت الكلي',
+                              fuelTotals['مازوت'] as Map? ?? const {},
+                              Colors.teal.shade700,
+                            ),
+                          ),
+                          SizedBox(
+                            width: width,
+                            child: _fuelQuantityCard(
+                              'إجمالي البنزين الكلي',
+                              fuelTotals['بنزين'] as Map? ?? const {},
+                              Colors.deepOrange.shade700,
                             ),
                           ),
                         ]);

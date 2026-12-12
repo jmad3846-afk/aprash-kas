@@ -790,7 +790,7 @@ class SyncService {
           ((row['balance'] as num?)?.toDouble() ?? 0);
     }
     final walletRows = await db.rows(
-      "SELECT cashbox_code,currency,SUM(amount) balance FROM worker_wallet_ledger WHERE approval_status='approved' GROUP BY cashbox_code,currency",
+      "SELECT cashbox_code,currency,SUM(amount) balance FROM worker_wallet_ledger WHERE approval_status!='rejected' GROUP BY cashbox_code,currency",
     );
     for (final row in walletRows) {
       final code = '${row['cashbox_code']}';

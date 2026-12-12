@@ -89,6 +89,12 @@ class _StatisticsScreenState extends ConsumerState<StatisticsScreen> {
             final v = s.data!;
             final sale = v[0].first;
             final stock = v[1].first;
+            final mazoutQuantity = v[5]
+                .where((warehouse) => '${warehouse['type'] ?? 'مازوت'}' != 'بنزين')
+                .fold<double>(0, (sum, warehouse) => sum + _num(warehouse['quantity']));
+            final benzineQuantity = v[5]
+                .where((warehouse) => '${warehouse['type'] ?? 'مازوت'}' == 'بنزين')
+                .fold<double>(0, (sum, warehouse) => sum + _num(warehouse['quantity']));
             return ListView(
               padding: const EdgeInsets.all(16),
               children: [
@@ -104,6 +110,10 @@ class _StatisticsScreenState extends ConsumerState<StatisticsScreen> {
                   'قيمة المخزون بالتكلفة: ${stock['cost']}',
                   'قيمة المخزون بسعر البيع: ${stock['sale']}',
                   'منخفضة الكمية: ${stock['low']} • معدومة: ${stock['empty']}',
+                ]),
+                _buildCard('إجمالي المخزون حسب نوع المستودع', [
+                  'إجمالي المازوت الكلي: ${_fmt(mazoutQuantity)} لتر',
+                  'إجمالي البنزين الكلي: ${_fmt(benzineQuantity)} لتر',
                 ]),
                 _buildCard(
                   'المصروفات حسب النوع والعملة',

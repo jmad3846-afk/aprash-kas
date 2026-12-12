@@ -135,7 +135,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     setState(() => _role = role);
     if (role == 'admin') {
       _syncUnifiedSnapshot();
-      _unifiedSyncTimer = Timer.periodic(const Duration(seconds: 60), (_) => _syncUnifiedSnapshot());
+      _unifiedSyncTimer = Timer.periodic(const Duration(seconds: 15), (_) => _syncUnifiedSnapshot());
     }
   }
 

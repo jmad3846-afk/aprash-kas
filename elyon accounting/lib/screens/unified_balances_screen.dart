@@ -71,6 +71,7 @@ class _UnifiedBalancesScreenState extends ConsumerState<UnifiedBalancesScreen> {
     final warehouses = (data?['warehouses'] as List? ?? []).cast<Map>();
     final cashTotals = data?['cashbox_totals'] as Map? ?? const {};
     final stockTotals = data?['warehouse_totals'] as Map? ?? const {};
+    final fuelTotals = data?['fuel_totals'] as Map? ?? const {};
     final pending = data?['pending_mobile'] as Map? ?? const {};
     final pendingCount = _num(pending['invoices']) + _num(pending['vouchers']) +
         _num(pending['shifts']) + _num(pending['transfers']);
@@ -119,6 +120,13 @@ class _UnifiedBalancesScreenState extends ConsumerState<UnifiedBalancesScreen> {
               ('SYP', stockTotals['sale_syp']), ('USD', stockTotals['sale_usd']),
             ], width: wide ? 300 : (constraints.maxWidth - 50) / 2),
           ]),
+          const SizedBox(height: 18),
+          _sectionTitle(context, 'إجمالي المخزون حسب نوع الوقود', 'الكميات الحالية من جميع المستودعات'),
+          const SizedBox(height: 10),
+          Wrap(spacing: 14, runSpacing: 14, children: [
+            _fuelTotalCard(context, 'إجمالي المازوت الكلي', fuelTotals['مازوت'] as Map? ?? const {}, const Color(0xff087f83), wide ? 300 : (constraints.maxWidth - 50) / 2),
+            _fuelTotalCard(context, 'إجمالي البنزين الكلي', fuelTotals['بنزين'] as Map? ?? const {}, const Color(0xffa56518), wide ? 300 : (constraints.maxWidth - 50) / 2),
+          ]),
           const SizedBox(height: 28),
           _sectionTitle(context, 'الصناديق النقدية', '${cashboxes.length} صندوق'),
           const SizedBox(height: 10),
@@ -158,6 +166,27 @@ class _UnifiedBalancesScreenState extends ConsumerState<UnifiedBalancesScreen> {
       ]),
     );
   }
+
+  Widget _fuelTotalCard(BuildContext context, String title, Map total, Color color, double width) => SizedBox(
+        width: width.clamp(250, 380).toDouble(),
+        child: Card(
+          elevation: 0,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18), side: BorderSide(color: color.withValues(alpha: .24))),
+          child: Padding(
+            padding: const EdgeInsets.all(18),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(title, style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w800)),
+              const SizedBox(height: 9),
+              Directionality(
+                textDirection: TextDirection.ltr,
+                child: Text('${_fmt(total['quantity'])} لتر', style: TextStyle(color: color, fontSize: 24, fontWeight: FontWeight.w900, fontFeatures: const [FontFeature.tabularFigures()])),
+              ),
+              const SizedBox(height: 4),
+              Text('${total['warehouse_count'] ?? 0} مستودع', style: Theme.of(context).textTheme.bodySmall?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant)),
+            ]),
+          ),
+        ),
+      );
 
   Widget _sectionTitle(BuildContext context, String title, String detail) => Row(children: [
         Expanded(child: Text(title, style: Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800))),

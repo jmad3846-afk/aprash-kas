@@ -25,14 +25,15 @@ class UnifiedBalanceService
         );
     }
 
-    public function calculate(): array
+    public function calculate(bool $includeUnapproved = false): array
     {
         $snapshot = $this->snapshotPayload() ?? [];
         $applied = collect($snapshot['applied_movement_ids'] ?? [])
             ->mapWithKeys(fn ($row) => [($row['type'] ?? '') . ':' . ($row['id'] ?? '') => true]);
 
-        // Desktop totals already include movements imported through its approval flow.
-        // Add only approved server records whose IDs are not in that local import ledger.
+        // Desktop totals already include movements imported through its ledger.
+        // The applied-ID set prevents adding those records again, whether the
+        // server record is pending or approved.
         $cash = [];
         foreach ($snapshot['cashboxes'] ?? [] as $row) {
             $code = (string) ($row['code'] ?? '');
@@ -55,8 +56,11 @@ class UnifiedBalanceService
             $cash[$code][$column] += $amount;
         };
 
-        $invoices = DB::table('pending_invoices as i')->join('users as u', 'u.id', '=', 'i.account_id')
-            ->where('i.approval_status', 'approved')->select('i.*', 'u.role as account_role')->get();
+        $invoiceQuery = DB::table('pending_invoices as i')->join('users as u', 'u.id', '=', 'i.account_id');
+        $includeUnapproved
+            ? $invoiceQuery->where('i.approval_status', '!=', 'rejected')
+            : $invoiceQuery->where('i.approval_status', 'approved');
+        $invoices = $invoiceQuery->select('i.*', 'u.role as account_role')->get();
         foreach ($invoices as $invoice) {
             // Mobile worker/station receipts stay in their account wallet until the shift settles.
             if (in_array($invoice->account_role, ['worker', 'station'], true)) continue;
@@ -74,8 +78,11 @@ class UnifiedBalanceService
             }
         }
 
-        foreach (DB::table('pending_vouchers as v')->join('users as u', 'u.id', '=', 'v.account_id')
-            ->where('v.approval_status', 'approved')->whereNotIn('u.role', ['worker', 'station'])->select('v.*')->get() as $voucher) {
+        $voucherQuery = DB::table('pending_vouchers as v')->join('users as u', 'u.id', '=', 'v.account_id');
+        $includeUnapproved
+            ? $voucherQuery->where('v.approval_status', '!=', 'rejected')
+            : $voucherQuery->where('v.approval_status', 'approved');
+        foreach ($voucherQuery->whereNotIn('u.role', ['worker', 'station'])->select('v.*')->get() as $voucher) {
             if ($applied->has('voucher:' . $voucher->id)) continue;
             $sign = match ($voucher->type) {
                 'income', 'receipt' => 1.0,
@@ -85,7 +92,11 @@ class UnifiedBalanceService
             $addCash($voucher->cashbox, $voucher->currency, $sign * (float) $voucher->amount);
         }
 
-        foreach (DB::table('cashbox_transfers')->where('status', 'approved')->get() as $transfer) {
+        $transferQuery = DB::table('cashbox_transfers');
+        $includeUnapproved
+            ? $transferQuery->where('status', '!=', 'rejected')
+            : $transferQuery->where('status', 'approved');
+        foreach ($transferQuery->get() as $transfer) {
             if ($applied->has('transfer:' . $transfer->id)) continue;
             $amount = (float) $transfer->amount;
             $addCash($transfer->from_cashbox_code, $transfer->currency, -$amount);
@@ -93,15 +104,27 @@ class UnifiedBalanceService
         }
 
         // Account wallet balances remain separate from Desktop cashboxes until final shift settlement.
-        $walletEntries = DB::table('worker_wallet_entries as e')
+        $walletQuery = DB::table('worker_wallet_entries as e')
             ->leftJoin('shifts as s', 's.id', '=', 'e.shift_id')
-            ->where(function ($query) {
+            ->where('e.kind', '!=', 'shift_settlement');
+        if ($includeUnapproved) {
+            $walletQuery->where(function ($query) {
+                $query->whereNull('e.shift_id')->orWhere(function ($shiftQuery) {
+                    $shiftQuery->where('s.approval_status', '!=', 'rejected')
+                        ->where('s.start_approval_status', '!=', 'rejected');
+                });
+            });
+        } else {
+            $walletQuery->where(function ($query) {
                 $query->whereNull('e.shift_id')->orWhere('s.approval_status', '!=', 'approved');
-            })
-            ->where('e.kind', '!=', 'shift_settlement')
-            ->select('e.cashbox_code', 'e.currency', 'e.amount')
+            });
+        }
+        $walletEntries = $walletQuery
+            ->select('e.cashbox_code', 'e.currency', 'e.amount', 'e.shift_id', 's.approval_status as shift_approval_status')
             ->get();
         foreach ($walletEntries as $entry) {
+            if ($entry->shift_approval_status === 'approved' &&
+                $applied->has('shift:' . $entry->shift_id)) continue;
             $addCash($entry->cashbox_code, $entry->currency, (float) $entry->amount);
         }
 
@@ -119,7 +142,7 @@ class UnifiedBalanceService
                 'legacy_sale_syp' => (float) ($row->sale_price_syp ?? 0),
                 'legacy_sale_usd' => (float) ($row->sale_price_usd ?? 0),
                 'desktop_item_count' => 0,
-                'opening_stock_approved' => (bool) ($row->approved ?? false),
+                'opening_stock_approved' => $includeUnapproved || (bool) ($row->approved ?? false),
             ];
         }
         foreach ($snapshot['warehouses'] ?? [] as $row) {
@@ -130,7 +153,7 @@ class UnifiedBalanceService
             $warehouses[$key]['type'] = (string) ($row['type'] ?? $warehouses[$key]['type']);
             $warehouses[$key]['legacy_quantity'] = (float) ($row['legacy_quantity'] ?? $warehouses[$key]['legacy_quantity']);
             if (array_key_exists('opening_stock_approved', $row)) {
-                $warehouses[$key]['opening_stock_approved'] = (bool) $row['opening_stock_approved'];
+                $warehouses[$key]['opening_stock_approved'] = $includeUnapproved || (bool) $row['opening_stock_approved'];
             }
             foreach (['legacy_cost_syp', 'legacy_cost_usd', 'legacy_sale_syp', 'legacy_sale_usd'] as $field) {
                 $warehouses[$key][$field] = (float) ($row[$field] ?? $warehouses[$key][$field]);
@@ -159,7 +182,8 @@ class UnifiedBalanceService
                     ->orOn('w.external_id', '=', 'ii.warehouse_external_id');
             })
             ->leftJoin('items as it', 'it.id', '=', 'ii.item_id')
-            ->where('pi.approval_status', 'approved')
+            ->where('pi.approval_status', '!=', 'rejected')
+            ->when(! $includeUnapproved, fn ($query) => $query->where('pi.approval_status', 'approved'))
             ->select('pi.id as invoice_id', 'pi.type', 'ii.quantity', 'ii.item_name', 'ii.item_id', 'ii.warehouse_external_id',
                 'w.id as warehouse_id', 'w.external_id as warehouse_external', 'w.name as warehouse_name',
                 'it.external_id as item_external', 'it.name as reference_item_name', 'it.unit as reference_unit',
@@ -220,6 +244,21 @@ class UnifiedBalanceService
             ];
         }
 
+        $fuelTotals = [
+            'مازوت' => ['quantity' => 0.0, 'warehouse_count' => 0, 'warehouses' => []],
+            'بنزين' => ['quantity' => 0.0, 'warehouse_count' => 0, 'warehouses' => []],
+        ];
+        foreach ($warehouseRows as $warehouse) {
+            $type = ($warehouse['type'] ?? 'مازوت') === 'بنزين' ? 'بنزين' : 'مازوت';
+            $fuelTotals[$type]['quantity'] += (float) $warehouse['quantity'];
+            $fuelTotals[$type]['warehouse_count']++;
+            $fuelTotals[$type]['warehouses'][] = [
+                'external_id' => $warehouse['external_id'],
+                'name' => $warehouse['name'],
+                'quantity' => (float) $warehouse['quantity'],
+            ];
+        }
+
         $cashRows = array_values($cash);
         $cashTotals = ['balance_syp' => 0.0, 'balance_usd' => 0.0];
         foreach ($cashRows as $row) {
@@ -246,6 +285,7 @@ class UnifiedBalanceService
             'cashbox_totals' => $cashTotals,
             'warehouses' => $warehouseRows,
             'warehouse_totals' => $warehouseTotals,
+            'fuel_totals' => $fuelTotals,
             'pending_mobile' => [
                 'invoices' => DB::table('pending_invoices')->where('approval_status', 'pending')->count(),
                 'vouchers' => DB::table('pending_vouchers')->where('approval_status', 'pending')->count(),
