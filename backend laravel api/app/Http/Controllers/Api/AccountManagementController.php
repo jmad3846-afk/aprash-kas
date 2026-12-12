@@ -5,6 +5,8 @@ namespace App\Http\Controllers\Api;
 use App\Http\Controllers\Controller;
 use App\Models\User;
 use Illuminate\Http\Request;
+use Illuminate\Database\QueryException;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 
 /**
@@ -155,8 +157,41 @@ class AccountManagementController extends Controller
             ], 422);
         }
 
-        $account->tokens()->delete();
-        $account->delete();
+        $linkedCounts = [
+            'فواتير' => DB::table('pending_invoices')->where('account_id', $account->id)->count(),
+            'سندات' => DB::table('pending_vouchers')->where('account_id', $account->id)->count(),
+            'ورديات' => DB::table('shifts')->where('account_id', $account->id)->count(),
+            'مناقلات' => DB::table('cashbox_transfers')->where('account_id', $account->id)->count(),
+            'حركات محفظة' => DB::table('worker_wallet_entries')->where('account_id', $account->id)->count(),
+        ];
+        $linkedCounts = array_filter($linkedCounts, fn ($count) => $count > 0);
+        if ($linkedCounts !== []) {
+            $details = collect($linkedCounts)
+                ->map(fn ($count, $label) => "{$count} {$label}")
+                ->implode('، ');
+            return response()->json([
+                'message' => "لا يمكن حذف الحساب لارتباطه بسجلات قائمة: {$details}. عطّل الحساب للحفاظ على السجلات المالية.",
+                'error' => 'account_has_linked_records',
+                'linked_records' => $linkedCounts,
+            ], 409);
+        }
+
+        try {
+            DB::transaction(function () use ($request, $account) {
+                // Keep the latest Desktop snapshot when its submitting admin is removed.
+                DB::table('desktop_balance_snapshots')
+                    ->where('submitted_by', $account->id)
+                    ->update(['submitted_by' => $request->user()->id, 'updated_at' => now()]);
+                $account->tokens()->delete();
+                $account->delete();
+            });
+        } catch (QueryException $exception) {
+            report($exception);
+            return response()->json([
+                'message' => 'تعذر حذف الحساب بسبب سجل مرتبط في النظام. عطّل الحساب للحفاظ على السجلات أو راجع المسؤول.',
+                'error' => 'account_delete_referenced',
+            ], 409);
+        }
 
         return response()->json(['message' => 'تم حذف الحساب بنجاح.']);
     }

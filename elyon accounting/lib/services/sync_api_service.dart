@@ -79,6 +79,9 @@ class SyncApiService {
               .patch(uri, headers: _headers, body: jsonEncode(body ?? {}))
               .timeout(_timeout);
           break;
+        case 'DELETE':
+          response = await http.delete(uri, headers: _headers).timeout(_timeout);
+          break;
         default:
           throw SyncApiException('طريقة HTTP غير مدعومة: $method');
       }

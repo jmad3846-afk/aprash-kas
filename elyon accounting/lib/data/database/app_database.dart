@@ -554,8 +554,13 @@ class AppDatabase extends _$AppDatabase {
           final p = (i['price'] as num).toDouble();
           final warehouseId = (i['warehouse'] as num?)?.toInt();
           if (warehouseId != null) {
-            final linked = await rows('SELECT id FROM warehouses WHERE id=? AND product_id=?', [Variable(warehouseId), Variable(i['product'])]);
-            if (linked.isEmpty) throw Exception('الصنف المحدد لم يعد مرتبطاً بمستودع موجود');
+            final linked = await rows(
+              'SELECT w.id FROM warehouses w WHERE w.id=? AND '
+              '(w.product_id=? OR EXISTS(SELECT 1 FROM warehouse_product_stock s WHERE s.warehouse_id=w.id AND s.product_id=?) '
+              'OR EXISTS(SELECT 1 FROM warehouse_product_prices p WHERE p.warehouse_id=w.id AND p.product_id=?))',
+              [Variable(warehouseId), Variable(i['product']), Variable(i['product']), Variable(i['product'])],
+            );
+            if (linked.isEmpty) throw Exception('الصنف المحدد غير مرتبط بالمستودع المختار. حدّث بيانات المستودعات ثم أعد الاعتماد.');
           }
           final stock = await rows('SELECT quantity FROM products WHERE id=?', [Variable(i['product'])]);
           if (stock.isEmpty) throw Exception('المستودع المحدد غير موجود');

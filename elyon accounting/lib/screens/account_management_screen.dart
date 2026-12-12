@@ -20,6 +20,14 @@ class _AccountManagementScreenState extends ConsumerState<AccountManagementScree
   List<String> _roles = const ['admin', 'station', 'worker', 'super_manager'];
   final Set<int> _busy = {};
 
+  int? _idOf(Object? value) => value is num
+      ? value.toInt()
+      : int.tryParse(value?.toString().trim() ?? '');
+
+  void _message(String text) {
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
+  }
+
   @override
   void initState() {
     super.initState();
@@ -108,7 +116,8 @@ class _AccountManagementScreenState extends ConsumerState<AccountManagementScree
   Future<void> _edit(Map<String, dynamic> account) async {
     final values = await _showForm(initial: account, warehouses: _warehouses);
     if (values == null) return;
-    final id = (account['id'] as num).toInt();
+    final id = _idOf(account['id']);
+    if (id == null) { _message('معرّف الحساب غير صالح. حدّث القائمة ثم أعد المحاولة.'); return; }
     setState(() => _busy.add(id));
     try {
       final msg = await _sync.updateAccount(
@@ -137,13 +146,14 @@ class _AccountManagementScreenState extends ConsumerState<AccountManagementScree
   }
 
   Future<void> _toggle(Map<String, dynamic> account) async {
-    final id = (account['id'] as num).toInt();
+    final id = _idOf(account['id']);
+    if (id == null) { _message('معرّف الحساب غير صالح. حدّث القائمة ثم أعد المحاولة.'); return; }
     setState(() => _busy.add(id));
     try {
       final updated = await _sync.toggleAccount(id);
       if (!mounted) return;
       setState(() {
-        final i = _accounts.indexWhere((a) => (a['id'] as num).toInt() == id);
+          final i = _accounts.indexWhere((a) => _idOf(a['id']) == id);
         if (i >= 0) _accounts[i] = {..._accounts[i], ...updated};
       });
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('تم تحديث حالة الحساب')));
@@ -159,13 +169,14 @@ class _AccountManagementScreenState extends ConsumerState<AccountManagementScree
   }
 
   Future<void> _delete(Map<String, dynamic> account) async {
-    final id = (account['id'] as num).toInt();
+    final id = _idOf(account['id']);
+    if (id == null) { _message('معرّف الحساب غير صالح. حدّث القائمة ثم أعد المحاولة.'); return; }
     final name = '${account['name'] ?? ''}';
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('حذف حساب'),
-        content: Text('سيتم حذف حساب "$name" نهائياً. متابعة؟'),
+        content: Text('سيتم حذف الحساب "$name" إذا لم تكن مرتبطة به حركات أو ورديات. تُحفظ الحسابات ذات السجلات المالية بتعطيلها بدلاً من حذفها. متابعة؟'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('إلغاء')),
           FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('حذف')),
@@ -266,7 +277,8 @@ class _AccountManagementScreenState extends ConsumerState<AccountManagementScree
                       child: SingleChildScrollView(
                         child: Column(
                           children: warehouses.map((w) {
-                            final id = (w['id'] as num).toInt();
+                              final id = _idOf(w['id']);
+                              if (id == null) return const SizedBox.shrink();
                             final ext = 'desktop_warehouse_$id';
                             final checked = selected.contains(ext);
                             return CheckboxListTile(
@@ -361,12 +373,13 @@ class _AccountManagementScreenState extends ConsumerState<AccountManagementScree
                       separatorBuilder: (_, __) => const SizedBox(height: 8),
                       itemBuilder: (context, i) {
                         final a = _accounts[i];
-                        final id = (a['id'] as num).toInt();
+                          final id = _idOf(a['id']);
+                          if (id == null) return const SizedBox.shrink();
                         final active = a['is_active'] == true;
                         final role = '${a['role'] ?? ''}';
                         final station = '${a['station_name'] ?? ''}';
                         final username = '${a['username'] ?? ''}';
-                        final pending = ((a['pending_invoices'] as num?)?.toInt() ?? 0) + ((a['pending_vouchers'] as num?)?.toInt() ?? 0);
+                          final pending = (_idOf(a['pending_invoices']) ?? 0) + (_idOf(a['pending_vouchers']) ?? 0);
                         final busy = _busy.contains(id);
                         return Card(
                           child: Padding(

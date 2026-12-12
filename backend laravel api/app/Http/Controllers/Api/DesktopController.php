@@ -25,10 +25,18 @@ class DesktopController extends Controller
      */
     public function pending()
     {
-        $invoices = PendingInvoice::with(['items.item', 'payments', 'party', 'account'])
+        $invoices = PendingInvoice::with(['items.item', 'items.warehouse', 'payments', 'party', 'account'])
             ->where('approval_status', PendingInvoice::STATUS_PENDING)
             ->orderBy('created_at')
             ->get();
+
+        foreach ($invoices as $invoice) {
+            foreach ($invoice->items as $line) {
+                $line->setAttribute('item_external_id', $line->item?->external_id);
+                $line->setAttribute('warehouse_external_key', $line->warehouse?->external_id);
+                $line->setAttribute('warehouse_name', $line->warehouse?->name);
+            }
+        }
 
         $vouchers = PendingVoucher::with(['party', 'account'])
             ->where('approval_status', PendingVoucher::STATUS_PENDING)
@@ -142,8 +150,28 @@ class DesktopController extends Controller
             $grouped[$accountId]['transfers'] = $accountTransfers->values();
         }
 
+        // Normalize decimal-cast model values after serialization: Laravel's
+        // decimal cast intentionally emits strings, while the desktop accepts both.
+        $numberFields = static function (array $row, array $fields): array {
+            foreach ($fields as $field) {
+                if (isset($row[$field]) && is_numeric($row[$field])) {
+                    $row[$field] = (float) $row[$field];
+                }
+            }
+            return $row;
+        };
+        $accounts = array_map(static function (array $group) use ($numberFields): array {
+            $group['invoices'] = $group['invoices']->map(static function ($model) use ($numberFields): array {
+                $invoice = $numberFields($model->toArray(), ['total_amount', 'discount']);
+                $invoice['items'] = array_map(static fn (array $item): array => $numberFields($item, ['quantity', 'unit_price', 'unit_price_usd', 'total', 'total_usd']), $invoice['items'] ?? []);
+                $invoice['payments'] = array_map(static fn (array $payment): array => $numberFields($payment, ['amount', 'invoice_amount', 'exchange_rate']), $invoice['payments'] ?? []);
+                return $invoice;
+            });
+            return $group;
+        }, array_values($grouped));
+
         return response()->json([
-            'accounts' => array_values($grouped),
+            'accounts' => $accounts,
             'summary' => [
                 'total_pending_invoices' => $invoices->count(),
                 'total_pending_vouchers' => $vouchers->count(),

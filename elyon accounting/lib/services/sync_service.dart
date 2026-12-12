@@ -31,6 +31,15 @@ class SyncService {
 
   SyncService({required this.db, required this.api});
 
+  double? _number(Object? value) {
+    if (value is num) return value.toDouble();
+    final text = value?.toString().trim().replaceAll(',', '');
+    if (text == null || text.isEmpty) return null;
+    return double.tryParse(text);
+  }
+
+  int? _integer(Object? value) => _number(value)?.toInt();
+
   // ===== الإعدادات (app_settings) =====
 
   static const String keyServerUrl = 'sync_server_url';
@@ -147,7 +156,8 @@ class SyncService {
     final records = await db.unconfirmedSyncRecords();
     for (final r in records) {
       final type = '${r['server_type']}';
-      final id = (r['server_id'] as num).toInt();
+      final id = _integer(r['server_id']);
+      if (id == null) continue;
       try {
         await api.approve(type: type, id: id, status: 'approved');
         await db.markSyncConfirmed(type, id);
@@ -162,7 +172,8 @@ class SyncService {
   /// يعتمد فاتورة واردة من الموبايل: إدخال محلي عبر saveInvoice ثم تأكيد السيرفر.
   /// يعيد رسالة نجاح أو يرمي استثناءً برسالة واضحة.
   Future<String> approveInvoice(Map<String, dynamic> invoice) async {
-    final serverId = (invoice['id'] as num).toInt();
+    final serverId = _integer(invoice['id']);
+    if (serverId == null) throw SyncApiException('معرّف الفاتورة غير صالح؛ حدّث قائمة الحركات وأعد المحاولة.');
     final serverType = 'invoice';
 
     // Idempotency: إن كانت مُدخلة محلياً سابقاً، نؤكد السيرفر فقط
@@ -176,11 +187,11 @@ class SyncService {
         _walletFor(currencyCode, '${invoice['cashbox'] ?? await cashbox()}');
     final personId = await _resolvePerson(invoice);
     final items = await _resolveInvoiceItems(invoice);
-    final total = (invoice['total_amount'] as num?)?.toDouble() ??
+    final total = _number(invoice['total_amount']) ??
         items.fold<double>(
             0,
             (s, i) =>
-                s + ((i['quantity'] as num) * (i['price'] as num)).toDouble());
+                s + ((_number(i['quantity']) ?? 0) * (_number(i['price']) ?? 0)));
     final paymentType = '${invoice['payment_type'] ?? 'cash'}';
     final accountInfo = invoice['account'] is Map
         ? Map<String, dynamic>.from(invoice['account'] as Map)
@@ -197,9 +208,9 @@ class SyncService {
             final code = '${p['cashbox_code']}';
             return <String, Object?>{
               'wallet': code,
-              'amount': (p['amount'] as num).toDouble(),
-              'invoice_amount': (p['invoice_amount'] as num).toDouble(),
-              'exchange_rate': (p['exchange_rate'] as num?)?.toDouble(),
+              'amount': _number(p['amount']) ?? 0,
+              'invoice_amount': _number(p['invoice_amount']) ?? _number(p['amount']) ?? 0,
+              'exchange_rate': _number(p['exchange_rate']),
             };
           }).toList()
         : paymentType == 'cash'
@@ -569,16 +580,19 @@ class SyncService {
 
   /// يحل معرّف الطرف المحلي: بالمعرّف أولاً، ثم بالاسم، ثم طرف افتراضي للسندات بدون طرف.
   Future<int> _resolvePerson(Map<String, dynamic> movement) async {
-    final partyId = movement['party_id'];
-    if (partyId != null) {
+    final partyId = _integer(movement['party_id']);
+    if (movement['party_id'] != null) {
+      if (partyId == null) {
+        throw SyncApiException('معرّف الحساب المرتبط بالفاتورة غير صالح. حدّث قائمة الحركات وأعد المحاولة.');
+      }
       final rows =
-          await db.rows('SELECT id FROM persons WHERE id=?', [partyId]);
-      if (rows.isNotEmpty) return (rows.first['id'] as num).toInt();
+          await db.rows('SELECT id FROM persons WHERE id=?', [Variable(partyId)]);
+      if (rows.isNotEmpty) return _integer(rows.first['id'])!;
       // fallback بالاسم من علاقة party
       final name = _partyName(movement);
       if (name != null) {
         final byName = await db.findPersonByName(name);
-        if (byName != null) return (byName['id'] as num).toInt();
+        if (byName != null) return _integer(byName['id'])!;
       }
       throw SyncApiException(
         'الطرف (id=$partyId${name != null ? ' — $name' : ''}) غير موجود محلياً. قم بمزامنة البيانات المرجعية أولاً.',
@@ -596,38 +610,79 @@ class SyncService {
     if (rawItems is! List || rawItems.isEmpty) {
       throw SyncApiException('الفاتورة بدون بنود — لا يمكن اعتمادها.');
     }
-    final currencyCode = await currency();
+    final currencyCode = '${invoice['currency'] ?? await currency()}';
     final costColumn = currencyCode == 'USD' ? 'cost_usd' : 'cost_syp';
     final result = <Map<String, Object?>>[];
 
     for (final raw in rawItems) {
       if (raw is! Map) continue;
       final item = raw.cast<String, dynamic>();
-      final itemId = item['item_id'];
+      final itemId = _integer(item['item_id']);
       final itemName = '${item['item_name'] ?? 'مادة'}';
+      final itemExternalId = '${item['item_external_id'] ?? ''}';
 
       Map<String, Object?>? product;
-      if (itemId != null) {
-        final rows =
-            await db.rows('SELECT * FROM products WHERE id=?', [itemId]);
-        if (rows.isNotEmpty) product = rows.first;
+      const itemPrefix = 'desktop_item_';
+      if (itemExternalId.startsWith(itemPrefix)) {
+        final localId = int.tryParse(itemExternalId.substring(itemPrefix.length));
+        if (localId != null) {
+          final rows = await db.rows('SELECT * FROM products WHERE id=?', [Variable(localId)]);
+          if (rows.isNotEmpty) product = rows.first;
+        }
       }
       product ??= await db.findProductByName(itemName);
+      if (product == null && itemId != null) {
+        final rows =
+            await db.rows('SELECT * FROM products WHERE id=?', [Variable(itemId as Object)]);
+        if (rows.isNotEmpty) product = rows.first;
+      }
 
       if (product == null) {
         throw SyncApiException(
           'المادة "$itemName" غير موجودة محلياً. قم بمزامنة البيانات المرجعية أولاً.',
         );
       }
+      final localProductId = _integer(product['id']);
+      if (localProductId == null) throw SyncApiException('معرّف المادة "$itemName" غير صالح محلياً.');
 
-      final quantity = (item['quantity'] as num?)?.toDouble() ?? 1;
-      final unitPrice = (item['unit_price'] as num?)?.toDouble() ?? 0;
-      final cost = ((product[costColumn] as num?)?.toDouble() ?? 0) > 0
-          ? (product[costColumn] as num).toDouble()
+      final quantity = _number(item['quantity']) ?? 1;
+      final unitPrice = (currencyCode == 'USD' ? _number(item['unit_price_usd']) : null)
+              ?? _number(item['unit_price'])
+              ?? 0;
+      final productCost = _number(product[costColumn]) ?? 0;
+      final cost = productCost > 0
+          ? productCost
           : unitPrice;
 
+      int? warehouseId;
+      final warehouseExternalKey = '${item['warehouse_external_key'] ?? ''}';
+      const warehousePrefix = 'desktop_warehouse_';
+      if (warehouseExternalKey.startsWith(warehousePrefix)) {
+        warehouseId = int.tryParse(warehouseExternalKey.substring(warehousePrefix.length));
+      }
+      if (warehouseId == null && '${item['warehouse_name'] ?? ''}'.trim().isNotEmpty) {
+        final matches = await db.rows('SELECT id FROM warehouses WHERE name=?', [Variable('${item['warehouse_name']}')]);
+        if (matches.isNotEmpty) warehouseId = (matches.first['id'] as num).toInt();
+      }
+      if (warehouseId == null) {
+        final matches = await db.rows('SELECT id FROM warehouses WHERE product_id=? ORDER BY id LIMIT 1', [Variable(localProductId)]);
+        if (matches.isNotEmpty) warehouseId = (matches.first['id'] as num).toInt();
+      }
+      if (warehouseId == null) {
+        final matches = await db.rows('SELECT warehouse_id AS id FROM warehouse_product_stock WHERE product_id=? ORDER BY warehouse_id LIMIT 1', [Variable(localProductId)]);
+        if (matches.isNotEmpty) warehouseId = (matches.first['id'] as num).toInt();
+      }
+      if (warehouseId == null) {
+        final matches = await db.rows('SELECT warehouse_id AS id FROM warehouse_product_prices WHERE product_id=? ORDER BY warehouse_id LIMIT 1', [Variable(localProductId)]);
+        if (matches.isNotEmpty) warehouseId = (matches.first['id'] as num).toInt();
+      }
+      if (warehouseId == null) {
+        throw SyncApiException('لا يوجد مستودع محلي مرتبط بالصنف "$itemName". حدّث بيانات المستودعات ثم أعد الاعتماد.');
+      }
+
       result.add({
-        'product': (product['id'] as num).toInt(),
+        'product': localProductId,
+        'warehouse': warehouseId,
         'name': '${product['name']}',
         'quantity': quantity,
         'price': unitPrice,
