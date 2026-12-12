@@ -480,10 +480,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                     '${x['products'] ?? 0} مادة • ${x['persons'] ?? 0} شخص',
                     Icons.inventory_2_outlined,
                   ),
-                  _stat('لنا • مستحقات بالليرة', '${_safeNum(x['receivable_syp']).toStringAsFixed(2)} ل.س', Icons.call_received_rounded),
-                  _stat('علينا • مطلوبات بالليرة', '${_safeNum(x['payable_syp']).toStringAsFixed(2)} ل.س', Icons.call_made_rounded),
-                  _stat('لنا • مستحقات بالدولار', '${_safeNum(x['receivable_usd']).toStringAsFixed(2)} USD', Icons.call_received_rounded),
-                  _stat('علينا • مطلوبات بالدولار', '${_safeNum(x['payable_usd']).toStringAsFixed(2)} USD', Icons.call_made_rounded),
+                  _stat('لنا • المستحقات من الأشخاص', '${_safeNum(x['receivable_syp']).toStringAsFixed(2)} ل.س  •  ${_safeNum(x['receivable_usd']).toStringAsFixed(2)} USD', Icons.call_received_rounded, onTap: () => _showPeopleBalances(db, receivable: true)),
+                  _stat('علينا • المستحقات للأشخاص', '${_safeNum(x['payable_syp']).toStringAsFixed(2)} ل.س  •  ${_safeNum(x['payable_usd']).toStringAsFixed(2)} USD', Icons.call_made_rounded, onTap: () => _showPeopleBalances(db, receivable: false)),
                 ],
               ),
               const SizedBox(height: 28),
@@ -536,10 +534,56 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
           );
         },
       );
-  Widget _stat(String title, String value, IconData icon) => SizedBox(
+  Future<void> _showPeopleBalances(AppDatabase db, {required bool receivable}) async {
+    final people = await db.rows('SELECT id,name,balance_syp,balance_usd FROM persons ORDER BY name');
+    if (!mounted) return;
+    final rows = people.map((person) {
+      final syp = _safeNum(person['balance_syp']);
+      final usd = _safeNum(person['balance_usd']);
+      final showSyp = receivable ? syp > 0.000001 : syp < -0.000001;
+      final showUsd = receivable ? usd > 0.000001 : usd < -0.000001;
+      return (person: person, syp: showSyp ? syp.abs() : 0.0, usd: showUsd ? usd.abs() : 0.0);
+    }).where((row) => row.syp > 0 || row.usd > 0).toList();
+    final totalSyp = rows.fold<double>(0, (sum, row) => sum + row.syp);
+    final totalUsd = rows.fold<double>(0, (sum, row) => sum + row.usd);
+    await showDialog<void>(context: context, builder: (ctx) => AlertDialog(
+      title: Row(children: [Icon(receivable ? Icons.call_received_rounded : Icons.call_made_rounded, color: Theme.of(ctx).colorScheme.primary), const SizedBox(width: 10), Expanded(child: Text(receivable ? 'لنا • الأشخاص الذين عليهم رصيد لنا' : 'علينا • الأشخاص الذين لنا رصيد عليهم'))]),
+      content: SizedBox(width: 560, child: Column(mainAxisSize: MainAxisSize.min, children: [
+        Container(width: double.infinity, padding: const EdgeInsets.all(14), decoration: BoxDecoration(color: Theme.of(ctx).colorScheme.primaryContainer.withValues(alpha: .45), borderRadius: BorderRadius.circular(12)), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          const Text('إجمالي المتبقي', style: TextStyle(fontWeight: FontWeight.w700)),
+          const SizedBox(height: 5),
+          Text('${totalSyp.toStringAsFixed(2)} ل.س   •   ${totalUsd.toStringAsFixed(2)} USD', style: Theme.of(ctx).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w800)),
+        ])),
+        const SizedBox(height: 12),
+        if (rows.isEmpty) const Padding(padding: EdgeInsets.all(28), child: Text('لا توجد أرصدة متبقية ضمن هذه الفئة.'))
+        else SizedBox(height: 360, child: ListView.separated(
+          shrinkWrap: true,
+          itemCount: rows.length,
+          separatorBuilder: (_, __) => const SizedBox(height: 6),
+          itemBuilder: (context, index) {
+            final row = rows[index];
+            return Container(padding: const EdgeInsetsDirectional.fromSTEB(14, 11, 14, 11), decoration: BoxDecoration(border: Border.all(color: Theme.of(ctx).colorScheme.outlineVariant), borderRadius: BorderRadius.circular(12)), child: Row(children: [
+              CircleAvatar(radius: 17, child: Text('${index + 1}', style: const TextStyle(fontSize: 12))),
+              const SizedBox(width: 11),
+              Expanded(child: Text('${row.person['name'] ?? '—'}', maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w700))),
+              const SizedBox(width: 10),
+              Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
+                if (row.syp > 0) Text('${row.syp.toStringAsFixed(2)} ل.س', style: const TextStyle(fontWeight: FontWeight.w700)),
+                if (row.usd > 0) Text('${row.usd.toStringAsFixed(2)} USD', style: const TextStyle(fontWeight: FontWeight.w700)),
+              ]),
+            ]));
+          },
+        )),
+      ])),
+      actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('إغلاق'))],
+    ));
+  }
+
+  Widget _stat(String title, String value, IconData icon, {VoidCallback? onTap}) => SizedBox(
         width: 245,
         child: Card(
-          child: Padding(
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(onTap: onTap, borderRadius: BorderRadius.circular(12), child: Padding(
             padding: const EdgeInsets.all(18),
             child: Row(
               children: [
@@ -577,7 +621,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                 ),
               ],
             ),
-          ),
+          )),
         ),
       );
   Widget _moduleView(AppDatabase db) => Column(
