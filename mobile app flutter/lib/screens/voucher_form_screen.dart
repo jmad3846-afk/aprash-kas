@@ -6,6 +6,7 @@ import '../core/theme.dart';
 import '../models/movement.dart';
 import '../models/party.dart';
 import '../state/app_controller.dart';
+import '../services/local_db.dart';
 import 'widgets/party_picker.dart';
 
 /// شاشة إضافة سند (مصروف / إيراد / سند قبض / سند دفع).
@@ -13,7 +14,11 @@ class VoucherFormScreen extends StatefulWidget {
   final String type; // expense | income | receipt | payment
   final Movement? existingMovement;
 
-  const VoucherFormScreen({super.key, required this.type, this.existingMovement});
+  const VoucherFormScreen({
+    super.key,
+    required this.type,
+    this.existingMovement,
+  });
 
   @override
   State<VoucherFormScreen> createState() => _VoucherFormScreenState();
@@ -22,10 +27,13 @@ class VoucherFormScreen extends StatefulWidget {
 class _VoucherFormScreenState extends State<VoucherFormScreen> {
   final _formKey = GlobalKey<FormState>();
   final _amountController = TextEditingController();
+  final _quantityController = TextEditingController();
   final _notesController = TextEditingController();
 
   Party? _party;
   String _cashbox = 'GENERAL_SYP';
+  String _expenseMode = 'money';
+  int? _inventoryWarehouseId;
   DateTime _date = DateTime.now();
   bool _saving = false;
 
@@ -35,40 +43,49 @@ class _VoucherFormScreenState extends State<VoucherFormScreen> {
     final existing = widget.existingMovement;
     if (existing != null) {
       _amountController.text = existing.amount.toString();
+      _quantityController.text = existing.quantity > 0
+          ? existing.quantity.toString()
+          : '';
+      _expenseMode = existing.expenseMode ?? 'money';
+      _inventoryWarehouseId = existing.warehouseId;
       _notesController.text = existing.notes ?? '';
       _cashbox = existing.cashbox ?? 'GENERAL_SYP';
-      _date = DateTime.tryParse(existing.date) ??
+      _date =
+          DateTime.tryParse(existing.date) ??
           DateTime.tryParse(existing.createdAt) ??
           DateTime.now();
-      _party = context.read<AppController>().parties
+      _party = context
+          .read<AppController>()
+          .parties
           .where((party) => party.id == existing.partyId)
           .firstOrNull;
     }
   }
 
   String get _baseTitle => switch (widget.type) {
-        'expense' => 'إضافة مصروف',
-        'income' => 'إضافة إيراد',
-        'receipt' => 'إضافة سند قبض',
-        'payment' => 'إضافة سند دفع',
-        _ => 'إضافة سند',
-      };
+    'expense' => 'إضافة مصروف',
+    'income' => 'إضافة إيراد',
+    'receipt' => 'إضافة سند قبض',
+    'payment' => 'إضافة سند دفع',
+    _ => 'إضافة سند',
+  };
 
   String get _title => widget.existingMovement == null
       ? _baseTitle
       : 'تعديل ' + _baseTitle.replaceFirst('إضافة ', '');
 
   Color get _color => switch (widget.type) {
-        'expense' => AppColors.expense,
-        'income' => AppColors.income,
-        'receipt' => AppColors.receipt,
-        'payment' => AppColors.payment,
-        _ => AppColors.textSecondary,
-      };
+    'expense' => AppColors.expense,
+    'income' => AppColors.income,
+    'receipt' => AppColors.receipt,
+    'payment' => AppColors.payment,
+    _ => AppColors.textSecondary,
+  };
 
   @override
   void dispose() {
     _amountController.dispose();
+    _quantityController.dispose();
     _notesController.dispose();
     super.dispose();
   }
@@ -98,10 +115,19 @@ class _VoucherFormScreenState extends State<VoucherFormScreen> {
   Future<void> _save() async {
     if (!_formKey.currentState!.validate()) return;
 
-    setState(() => _saving = true);
-
-    final amount = double.tryParse(_amountController.text) ?? 0;
+    final controller = context.read<AppController>();
+    final inventoryExpense =
+        widget.type == 'expense' &&
+        controller.user?.isDistributionDriver == true &&
+        _expenseMode == 'inventory';
+    final amount = inventoryExpense
+        ? 0.0
+        : double.tryParse(_amountController.text.trim()) ?? 0;
+    final quantity = inventoryExpense
+        ? double.tryParse(_quantityController.text.trim()) ?? 0
+        : 0.0;
     final now = DateTime.now();
+    setState(() => _saving = true);
     final dateStr =
         '${_date.year}-${_date.month.toString().padLeft(2, '0')}-${_date.day.toString().padLeft(2, '0')}';
 
@@ -111,16 +137,20 @@ class _VoucherFormScreenState extends State<VoucherFormScreen> {
       type: widget.type,
       partyId: _party?.id,
       partyName: _party?.name,
-      cashbox: _cashbox,
+      cashbox: inventoryExpense ? null : _cashbox,
       currency: _cashbox.endsWith('_USD') ? 'USD' : 'SYP',
       amount: amount,
-      notes: _notesController.text.trim().isEmpty ? null : _notesController.text.trim(),
+      expenseMode: widget.type == 'expense' ? _expenseMode : null,
+      quantity: quantity,
+      warehouseId: inventoryExpense ? _inventoryWarehouseId : null,
+      notes: _notesController.text.trim().isEmpty
+          ? null
+          : _notesController.text.trim(),
       date: dateStr,
       syncStatus: Movement.statusPending,
       createdAt: now.toIso8601String(),
     );
 
-    final controller = context.read<AppController>();
     final error = await controller.saveMovement(movement);
 
     if (!mounted) return;
@@ -128,7 +158,10 @@ class _VoucherFormScreenState extends State<VoucherFormScreen> {
 
     if (error == null) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('تم حفظ السند محلياً وهو بانتظار المزامنة'), backgroundColor: Colors.green),
+        const SnackBar(
+          content: Text('تم حفظ السند محلياً وهو بانتظار المزامنة'),
+          backgroundColor: Colors.green,
+        ),
       );
       Navigator.of(context).pop(true);
     } else {
@@ -141,6 +174,26 @@ class _VoucherFormScreenState extends State<VoucherFormScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final appController = context.watch<AppController>();
+    final driverExpense =
+        widget.type == 'expense' &&
+        appController.user?.isDistributionDriver == true;
+    final inventoryExpense = driverExpense && _expenseMode == 'inventory';
+    final assigned =
+        appController.user?.assignedWarehouseIds ?? const <String>[];
+    final assignedWarehouses = appController.warehouses
+        .where(
+          (warehouse) =>
+              warehouse.isActive &&
+              (assigned.contains(warehouse.id.toString()) ||
+                  assigned.contains(warehouse.uniqueKey) ||
+                  (warehouse.externalId != null &&
+                      assigned.contains(warehouse.externalId))),
+        )
+        .toList();
+    final selectedWarehouse = assignedWarehouses
+        .where((warehouse) => warehouse.id == _inventoryWarehouseId)
+        .firstOrNull;
     return Scaffold(
       appBar: AppBar(title: Text(_title)),
       body: Form(
@@ -155,17 +208,27 @@ class _VoucherFormScreenState extends State<VoucherFormScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Text('الطرف (اختياري)', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
+                    const Text(
+                      'الطرف (اختياري)',
+                      style: TextStyle(
+                        fontWeight: FontWeight.bold,
+                        fontSize: 14,
+                      ),
+                    ),
                     const SizedBox(height: 10),
                     InkWell(
                       onTap: _pickParty,
                       borderRadius: BorderRadius.circular(12),
                       child: InputDecorator(
-                        decoration: const InputDecoration(suffixIcon: Icon(Icons.arrow_drop_down)),
+                        decoration: const InputDecoration(
+                          suffixIcon: Icon(Icons.arrow_drop_down),
+                        ),
                         child: Text(
                           _party?.name ?? 'اضغط لاختيار طرف أو تخطَّ',
                           style: TextStyle(
-                            color: _party == null ? Colors.grey : Colors.black87,
+                            color: _party == null
+                                ? Colors.grey
+                                : Colors.black87,
                           ),
                         ),
                       ),
@@ -176,13 +239,111 @@ class _VoucherFormScreenState extends State<VoucherFormScreen> {
             ),
             const SizedBox(height: 12),
 
-            if (widget.type == 'expense') Card(child: Padding(padding: const EdgeInsets.all(14), child: DropdownButtonFormField<String>(
-              value: _cashbox,
-              decoration: const InputDecoration(labelText: 'الصندوق الذي دُفع منه المصروف'),
-              items: const [DropdownMenuItem(value:'GENERAL_SYP',child:Text('عام سوري')),DropdownMenuItem(value:'GENERAL_USD',child:Text('عام دولار')),DropdownMenuItem(value:'SHAM_SYP',child:Text('شام كاش سوري')),DropdownMenuItem(value:'SHAM_USD',child:Text('شام كاش دولار'))],
-              onChanged: (v) { if (v != null) setState(() => _cashbox = v); },
-            ))),
-            if (widget.type == 'expense') const SizedBox(height: 12),
+            if (driverExpense) ...[
+              Card(
+                child: Column(
+                  children: [
+                    RadioListTile<String>(
+                      value: 'money',
+                      groupValue: _expenseMode,
+                      title: const Text('مصروف عام (مصروف مصاري)'),
+                      onChanged: _saving
+                          ? null
+                          : (value) =>
+                                setState(() => _expenseMode = value ?? 'money'),
+                    ),
+                    RadioListTile<String>(
+                      value: 'inventory',
+                      groupValue: _expenseMode,
+                      title: const Text('مصروف من المخزون (مصروف لترات)'),
+                      onChanged: _saving
+                          ? null
+                          : (value) => setState(
+                              () => _expenseMode = value ?? 'inventory',
+                            ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 12),
+            ],
+
+            if (inventoryExpense)
+              Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(14),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      DropdownButtonFormField<int>(
+                        value: _inventoryWarehouseId,
+                        decoration: const InputDecoration(
+                          labelText: 'المستودع / الخزان المخصص للعامل',
+                        ),
+                        items: assignedWarehouses
+                            .map(
+                              (warehouse) => DropdownMenuItem(
+                                value: warehouse.id,
+                                child: Text(
+                                  '${warehouse.name} • ${warehouse.type}',
+                                ),
+                              ),
+                            )
+                            .toList(),
+                        onChanged: _saving
+                            ? null
+                            : (value) =>
+                                  setState(() => _inventoryWarehouseId = value),
+                        validator: (value) =>
+                            value == null ? 'اختر المستودع المخصص' : null,
+                      ),
+                      if (selectedWarehouse != null) ...[
+                        const SizedBox(height: 8),
+                        Text(
+                          'المتاح: ${LocalDb.availableWarehouseQuantity(selectedWarehouse).toStringAsFixed(3)} لتر',
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+            if (inventoryExpense) const SizedBox(height: 12),
+
+            if (widget.type == 'expense' && !inventoryExpense)
+              Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(14),
+                  child: DropdownButtonFormField<String>(
+                    value: _cashbox,
+                    decoration: const InputDecoration(
+                      labelText: 'الصندوق الذي دُفع منه المصروف',
+                    ),
+                    items: const [
+                      DropdownMenuItem(
+                        value: 'GENERAL_SYP',
+                        child: Text('عام سوري'),
+                      ),
+                      DropdownMenuItem(
+                        value: 'GENERAL_USD',
+                        child: Text('عام دولار'),
+                      ),
+                      DropdownMenuItem(
+                        value: 'SHAM_SYP',
+                        child: Text('شام كاش سوري'),
+                      ),
+                      DropdownMenuItem(
+                        value: 'SHAM_USD',
+                        child: Text('شام كاش دولار'),
+                      ),
+                    ],
+                    onChanged: (v) {
+                      if (v != null) setState(() => _cashbox = v);
+                    },
+                  ),
+                ),
+              ),
+            if (widget.type == 'expense' && !inventoryExpense)
+              const SizedBox(height: 12),
 
             // المبلغ + التاريخ
             Row(
@@ -195,18 +356,31 @@ class _VoucherFormScreenState extends State<VoucherFormScreen> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          const Text('المبلغ', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
+                          Text(
+                            inventoryExpense ? 'كمية الليترات' : 'المبلغ',
+                            style: const TextStyle(
+                              fontWeight: FontWeight.bold,
+                              fontSize: 14,
+                            ),
+                          ),
                           const SizedBox(height: 10),
                           TextFormField(
-                            controller: _amountController,
-                            decoration: const InputDecoration(
+                            controller: inventoryExpense
+                                ? _quantityController
+                                : _amountController,
+                            decoration: InputDecoration(
                               hintText: '0.00',
-                              suffixText: 'ج.م',
+                              suffixText: inventoryExpense ? 'لتر' : null,
                             ),
-                            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                            keyboardType: const TextInputType.numberWithOptions(
+                              decimal: true,
+                            ),
                             validator: (v) {
                               final n = double.tryParse(v ?? '');
-                              if (n == null || n <= 0) return 'أدخل مبلغاً صحيحاً';
+                              if (n == null || !n.isFinite || n <= 0)
+                                return inventoryExpense
+                                    ? 'أدخل كمية لترات صحيحة'
+                                    : 'أدخل مبلغاً صحيحاً';
                               return null;
                             },
                           ),
@@ -223,14 +397,23 @@ class _VoucherFormScreenState extends State<VoucherFormScreen> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          const Text('التاريخ', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
+                          const Text(
+                            'التاريخ',
+                            style: TextStyle(
+                              fontWeight: FontWeight.bold,
+                              fontSize: 14,
+                            ),
+                          ),
                           const SizedBox(height: 10),
                           InkWell(
                             onTap: _pickDate,
                             borderRadius: BorderRadius.circular(12),
                             child: InputDecorator(
                               decoration: const InputDecoration(
-                                suffixIcon: Icon(Icons.calendar_today, size: 18),
+                                suffixIcon: Icon(
+                                  Icons.calendar_today,
+                                  size: 18,
+                                ),
                               ),
                               child: Text(
                                 '${_date.year}-${_date.month.toString().padLeft(2, '0')}-${_date.day.toString().padLeft(2, '0')}',
@@ -253,11 +436,19 @@ class _VoucherFormScreenState extends State<VoucherFormScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Text('ملاحظات (اختياري)', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
+                    const Text(
+                      'ملاحظات (اختياري)',
+                      style: TextStyle(
+                        fontWeight: FontWeight.bold,
+                        fontSize: 14,
+                      ),
+                    ),
                     const SizedBox(height: 10),
                     TextFormField(
                       controller: _notesController,
-                      decoration: const InputDecoration(hintText: 'وصف السند...'),
+                      decoration: const InputDecoration(
+                        hintText: 'وصف السند...',
+                      ),
                       maxLines: 2,
                     ),
                   ],
@@ -272,7 +463,10 @@ class _VoucherFormScreenState extends State<VoucherFormScreen> {
                   ? const SizedBox(
                       width: 20,
                       height: 20,
-                      child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: Colors.white,
+                      ),
                     )
                   : const Icon(Icons.save),
               label: Text(_saving ? 'جارٍ الحفظ...' : 'حفظ السند'),

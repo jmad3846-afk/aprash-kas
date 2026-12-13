@@ -22,15 +22,18 @@ class AppUser {
 
   bool get isStation => role == 'station';
 
-  bool get isWorker => role == 'worker';
+  bool get isWorker => role == 'worker' || role == 'distribution_driver';
 
   bool get isSuperManager => role == 'super_manager';
 
   /// الاسم العربي للدور (للعرض).
+  bool get isDistributionDriver => role == 'distribution_driver';
+
   String get roleLabel => switch (role) {
         'admin' => 'مدير',
         'station' => 'محطة / كازية',
         'worker' => 'عامل',
+        'distribution_driver' => 'سائق توزيع',
         'super_manager' => 'المدير الأعلى',
         _ => role,
       };
@@ -80,6 +83,9 @@ class AppUser {
       case 'worker':
       case 'employee':
         return 'worker';
+      case 'distribution_driver':
+      case 'سائق توزيع':
+        return 'distribution_driver';
       default:
         return raw == null || raw.isEmpty ? 'station' : raw;
     }

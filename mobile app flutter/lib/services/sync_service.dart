@@ -7,6 +7,10 @@ import '../models/warehouse_transfer.dart';
 import 'api_service.dart';
 import 'local_db.dart';
 
+num? _syncNum(Object? value) => value is num
+    ? value
+    : (value == null ? null : num.tryParse('$value'.trim()));
+
 /// نتيجة عملية المزامنة.
 class SyncResult {
   final int partiesCount;
@@ -92,24 +96,30 @@ class SyncService {
 
     final pendingShifts =
         LocalDb.getShifts()
-            .where((s) =>
-                s.syncStatus == Movement.statusPending &&
-                (s.ownerAccountId == null || s.ownerAccountId == accountId))
+            .where(
+              (s) =>
+                  s.syncStatus == Movement.statusPending &&
+                  (s.ownerAccountId == null || s.ownerAccountId == accountId),
+            )
             .toList()
           ..sort((a, b) => a.startedAt.compareTo(b.startedAt));
     final pending = LocalDb.getMovements()
-        .where((m) =>
-            m.syncStatus == Movement.statusPending &&
-            (m.ownerAccountId == null || m.ownerAccountId == accountId))
+        .where(
+          (m) =>
+              m.syncStatus == Movement.statusPending &&
+              (m.ownerAccountId == null || m.ownerAccountId == accountId),
+        )
         .toList();
     final pendingWalletTransfers = LocalDb.getPendingWalletTransfers()
         .where((transfer) => transfer['account_id'] == accountId)
         .toList();
     final pendingWarehouseTransfers = LocalDb.getWarehouseTransfers()
-        .where((transfer) =>
-            transfer.syncStatus == WarehouseTransfer.statusPending &&
-            (transfer.ownerAccountId == null ||
-                transfer.ownerAccountId == accountId))
+        .where(
+          (transfer) =>
+              transfer.syncStatus == WarehouseTransfer.statusPending &&
+              (transfer.ownerAccountId == null ||
+                  transfer.ownerAccountId == accountId),
+        )
         .toList();
     final syncedMovementUuids = <String>{};
     final syncedWalletTransferUuids = <String>{};
@@ -151,7 +161,8 @@ class SyncService {
     }
 
     Future<void> pushWarehouseTransferBatch(
-        List<WarehouseTransfer> batch) async {
+      List<WarehouseTransfer> batch,
+    ) async {
       for (final transfer in batch) {
         if (syncedWarehouseTransferUuids.contains(transfer.uuid)) continue;
         await api.pushWarehouseTransfers([transfer.toSyncJson()]);
@@ -191,9 +202,11 @@ class SyncService {
             .toList(),
       );
       await pushWalletBatch(walletTransfersForShift(shift.uuid));
-      await pushWarehouseTransferBatch(pendingWarehouseTransfers
-          .where((transfer) => transfer.shiftUuid == shift.uuid)
-          .toList());
+      await pushWarehouseTransferBatch(
+        pendingWarehouseTransfers
+            .where((transfer) => transfer.shiftUuid == shift.uuid)
+            .toList(),
+      );
       await api.pushShifts([shift.toSyncJson()]);
       await LocalDb.saveShift(
         shift.copyWith(syncStatus: Movement.statusSynced),
@@ -221,10 +234,13 @@ class SyncService {
           )
           .toList(),
     );
-    await pushWarehouseTransferBatch(pendingWarehouseTransfers
-        .where((transfer) =>
-            !syncedWarehouseTransferUuids.contains(transfer.uuid))
-        .toList());
+    await pushWarehouseTransferBatch(
+      pendingWarehouseTransfers
+          .where(
+            (transfer) => !syncedWarehouseTransferUuids.contains(transfer.uuid),
+          )
+          .toList(),
+    );
 
     // 3) جلب حالات الاعتماد
     final status = await api.syncStatus();
@@ -277,6 +293,12 @@ class SyncService {
     }
     final shiftStatuses = <String, String>{};
     final finalShiftStatuses = <String, String>{};
+    final warehouseTransferRows = <String, Map<String, dynamic>>{};
+    for (final e in (status['warehouse_transfers'] as List? ?? const [])) {
+      final row = Map<String, dynamic>.from(e as Map);
+      final uuid = row['uuid']?.toString();
+      if (uuid != null) warehouseTransferRows[uuid] = row;
+    }
     final shiftRows = status['shifts'] as List? ?? [];
     for (final e in shiftRows) {
       final m = Map<String, dynamic>.from(e as Map);
@@ -327,6 +349,28 @@ class SyncService {
             finalStatus == Movement.statusRejected)
           rejected++;
       }
+    }
+    for (final transfer in LocalDb.getWarehouseTransfers()) {
+      final row = warehouseTransferRows[transfer.uuid];
+      if (row == null) continue;
+      final from = row['from_warehouse'] is Map
+          ? Map<String, dynamic>.from(row['from_warehouse'] as Map)
+          : <String, dynamic>{};
+      final to = row['to_warehouse'] is Map
+          ? Map<String, dynamic>.from(row['to_warehouse'] as Map)
+          : <String, dynamic>{};
+      await LocalDb.saveWarehouseTransfer(
+        transfer.copyWith(
+          fromWarehouseId: _syncNum(row['from_warehouse_id'])?.toInt(),
+          fromWarehouseName: from['name']?.toString(),
+          toWarehouseId: _syncNum(row['to_warehouse_id'])?.toInt(),
+          toWarehouseName: to['name']?.toString(),
+          quantity: _syncNum(row['quantity'])?.toDouble(),
+          notes: row['notes']?.toString(),
+          createdAt: row['occurred_at']?.toString(),
+          syncStatus: WarehouseTransfer.statusSynced,
+        ),
+      );
     }
     return (approved, rejected);
   }

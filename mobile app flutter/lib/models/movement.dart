@@ -38,16 +38,16 @@ class MovementItem {
   }
 
   Map<String, dynamic> toJson() => {
-        'item_id': itemId,
-        'item_name': itemName,
-        'quantity': quantity,
-        'unit': unit,
-        'unit_price': unitPrice,
-        'total': total,
-        'warehouse_external_id': warehouseExternalId,
-        'unit_price_usd': unitPriceUsd,
-        'total_usd': totalUsd,
-      };
+    'item_id': itemId,
+    'item_name': itemName,
+    'quantity': quantity,
+    'unit': unit,
+    'unit_price': unitPrice,
+    'total': total,
+    'warehouse_external_id': warehouseExternalId,
+    'unit_price_usd': unitPriceUsd,
+    'total_usd': totalUsd,
+  };
 }
 
 class Movement {
@@ -67,6 +67,8 @@ class Movement {
   final String? partyName;
   final List<MovementItem> items;
   final double amount; // للسندات
+  final String? expenseMode; // money | inventory
+  final double quantity; // liters for inventory expenses
   final double totalAmount; // للفواتير
   final String currency; // SYP | USD
   final String? cashbox;
@@ -77,7 +79,8 @@ class Movement {
   final String date; // yyyy-MM-dd
   final String syncStatus;
   final String createdAt;
-  final int? ownerAccountId; // local-only account scope; omitted from API payloads
+  final int?
+  ownerAccountId; // local-only account scope; omitted from API payloads
 
   const Movement({
     required this.uuid,
@@ -88,6 +91,8 @@ class Movement {
     this.partyName,
     this.items = const [],
     this.amount = 0,
+    this.expenseMode,
+    this.quantity = 0,
     this.totalAmount = 0,
     this.currency = 'SYP',
     this.cashbox,
@@ -103,25 +108,27 @@ class Movement {
 
   bool get isInvoice => kind == kindInvoice;
 
-  String get typeLabel => switch (type) {
-        'sale' => 'فاتورة بيع',
-        'purchase' => 'فاتورة شراء',
-        'sale_return' => 'مرتجع مبيعات',
-        'purchase_return' => 'مرتجع مشتريات',
-        'expense' => 'مصروف',
-        'income' => 'إيراد',
-        'receipt' => 'سند قبض',
-        'payment' => 'سند دفع',
-        _ => type,
-      };
+  String get typeLabel => type == 'expense' && expenseMode == 'inventory'
+      ? 'مصروف من المخزون'
+      : switch (type) {
+          'sale' => 'فاتورة بيع',
+          'purchase' => 'فاتورة شراء',
+          'sale_return' => 'مرتجع مبيعات',
+          'purchase_return' => 'مرتجع مشتريات',
+          'expense' => 'مصروف',
+          'income' => 'إيراد',
+          'receipt' => 'سند قبض',
+          'payment' => 'سند دفع',
+          _ => type,
+        };
 
   String get statusLabel => switch (syncStatus) {
-        statusPending => 'بانتظار المزامنة',
-        statusSynced => 'تمت المزامنة — بانتظار الاعتماد',
-        statusApproved => 'معتمدة',
-        statusRejected => 'مرفوضة',
-        _ => syncStatus,
-      };
+    statusPending => 'بانتظار المزامنة',
+    statusSynced => 'تمت المزامنة — بانتظار الاعتماد',
+    statusApproved => 'معتمدة',
+    statusRejected => 'مرفوضة',
+    _ => syncStatus,
+  };
 
   Movement copyWith({
     String? syncStatus,
@@ -129,6 +136,8 @@ class Movement {
     String? cashbox,
     List<Map<String, dynamic>>? payments,
     int? warehouseId,
+    String? expenseMode,
+    double? quantity,
     String? shiftUuid,
     int? ownerAccountId,
   }) {
@@ -141,6 +150,8 @@ class Movement {
       partyName: partyName,
       items: items,
       amount: amount,
+      expenseMode: expenseMode ?? this.expenseMode,
+      quantity: quantity ?? this.quantity,
       totalAmount: totalAmount,
       currency: currency ?? this.currency,
       cashbox: cashbox ?? this.cashbox,
@@ -166,14 +177,22 @@ class Movement {
       partyName: json['party_name'] as String?,
       items: rawItems is List
           ? rawItems
-              .map((e) => MovementItem.fromJson(Map<String, dynamic>.from(e as Map)))
-              .toList()
+                .map(
+                  (e) => MovementItem.fromJson(
+                    Map<String, dynamic>.from(e as Map),
+                  ),
+                )
+                .toList()
           : const [],
       amount: (json['amount'] as num?)?.toDouble() ?? 0,
+      expenseMode: json['expense_mode'] as String?,
+      quantity: (json['quantity'] as num?)?.toDouble() ?? 0,
       totalAmount: (json['total_amount'] as num?)?.toDouble() ?? 0,
       currency: json['currency'] as String? ?? 'SYP',
       cashbox: json['cashbox'] as String?,
-      payments: (json['payments'] as List? ?? []).map((e) => Map<String, dynamic>.from(e as Map)).toList(),
+      payments: (json['payments'] as List? ?? [])
+          .map((e) => Map<String, dynamic>.from(e as Map))
+          .toList(),
       warehouseId: (json['warehouse_id'] as num?)?.toInt(),
       shiftUuid: json['shift_uuid'] as String?,
       notes: json['notes'] as String?,
@@ -185,54 +204,59 @@ class Movement {
   }
 
   Map<String, dynamic> toJson() => {
-        'uuid': uuid,
-        'kind': kind,
-        'type': type,
-        'payment_type': paymentType,
-        'party_id': partyId,
-        'party_name': partyName,
-        'items': items.map((e) => e.toJson()).toList(),
-        'amount': amount,
-        'total_amount': totalAmount,
-        'currency': currency,
-        'cashbox': cashbox,
-        'payments': payments,
-        'warehouse_id': warehouseId,
-        'shift_uuid': shiftUuid,
-        'notes': notes,
-        'date': date,
-        'sync_status': syncStatus,
-        'created_at': createdAt,
-        'owner_account_id': ownerAccountId,
-      };
+    'uuid': uuid,
+    'kind': kind,
+    'type': type,
+    'payment_type': paymentType,
+    'party_id': partyId,
+    'party_name': partyName,
+    'items': items.map((e) => e.toJson()).toList(),
+    'amount': amount,
+    'expense_mode': expenseMode,
+    'quantity': quantity,
+    'total_amount': totalAmount,
+    'currency': currency,
+    'cashbox': cashbox,
+    'payments': payments,
+    'warehouse_id': warehouseId,
+    'shift_uuid': shiftUuid,
+    'notes': notes,
+    'date': date,
+    'sync_status': syncStatus,
+    'created_at': createdAt,
+    'owner_account_id': ownerAccountId,
+  };
 
   Map<String, dynamic> toInvoicePayload() => {
-        'uuid': uuid,
-        'type': type,
-        'payment_type': paymentType,
-        'party_id': partyId,
-        'currency': currency,
-        'cashbox': cashbox,
-        'payments': payments,
-        'warehouse_external_id': warehouseId,
-        'shift_uuid': shiftUuid,
-        'invoice_date': date,
-        'source_created_at': createdAt,
-        'total_amount': totalAmount,
-        'notes': notes,
-        'items': items.map((e) => e.toJson()).toList(),
-      };
+    'uuid': uuid,
+    'type': type,
+    'payment_type': paymentType,
+    'party_id': partyId,
+    'currency': currency,
+    'cashbox': cashbox,
+    'payments': payments,
+    'warehouse_external_id': warehouseId,
+    'shift_uuid': shiftUuid,
+    'invoice_date': date,
+    'source_created_at': createdAt,
+    'total_amount': totalAmount,
+    'notes': notes,
+    'items': items.map((e) => e.toJson()).toList(),
+  };
 
   Map<String, dynamic> toVoucherPayload() => {
-        'uuid': uuid,
-        'type': type,
-        'party_id': partyId,
-        'currency': currency,
-        'cashbox': cashbox,
-        'amount': amount,
-        'shift_uuid': shiftUuid,
-        'voucher_date': date,
-        'source_created_at': createdAt,
-        'notes': notes,
-      };
+    'uuid': uuid,
+    'type': type,
+    'party_id': partyId,
+    'currency': currency,
+    'cashbox': cashbox,
+    'amount': amount,
+    'expense_mode': expenseMode,
+    'quantity': quantity,
+    if (expenseMode == 'inventory') 'warehouse_id': warehouseId,
+    'shift_uuid': shiftUuid,
+    'voucher_date': date,
+    'source_created_at': createdAt,
+    'notes': notes,
+  };
 }

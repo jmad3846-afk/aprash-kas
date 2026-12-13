@@ -80,7 +80,8 @@ class SyncApiService {
               .timeout(_timeout);
           break;
         case 'DELETE':
-          response = await http.delete(uri, headers: _headers).timeout(_timeout);
+          response =
+              await http.delete(uri, headers: _headers).timeout(_timeout);
           break;
         default:
           throw SyncApiException('طريقة HTTP غير مدعومة: $method');
@@ -88,7 +89,8 @@ class SyncApiService {
     } on SyncApiException {
       rethrow;
     } catch (e) {
-      throw SyncApiException('تعذر الاتصال بالسيرفر. تحقق من الرابط والإنترنت. ($e)');
+      throw SyncApiException(
+          'تعذر الاتصال بالسيرفر. تحقق من الرابط والإنترنت. ($e)');
     }
 
     Map<String, dynamic> data;
@@ -122,7 +124,11 @@ class SyncApiService {
     final data = await _request(
       'POST',
       '/auth/login',
-      body: {'username': username, 'password': password, 'device_name': 'elyon-desktop'},
+      body: {
+        'username': username,
+        'password': password,
+        'device_name': 'elyon-desktop'
+      },
       auth: false,
     );
     final token = data['token'] as String?;
@@ -154,10 +160,23 @@ class SyncApiService {
     required int id,
     required String status, // approved | rejected
   }) =>
-      _request('POST', '/desktop/approve', body: {'type': type, 'id': id, 'status': status});
+      _request('POST', '/desktop/approve',
+          body: {'type': type, 'id': id, 'status': status});
 
-  Future<Map<String, dynamic>> updatePendingInvoice(int id, Map<String, dynamic> body) =>
+  Future<Map<String, dynamic>> updatePendingInvoice(
+          int id, Map<String, dynamic> body) =>
       _request('PATCH', '/desktop/invoices/$id', body: body);
+
+  Future<Map<String, dynamic>> updatePendingVoucher(
+          int id, Map<String, dynamic> body) =>
+      _request('PATCH', '/desktop/vouchers/$id', body: body);
+
+  Future<Map<String, dynamic>> fetchDesktopWarehouses() =>
+      _request('GET', '/desktop/warehouses');
+
+  Future<Map<String, dynamic>> updateWarehouseTransfer(
+          int id, Map<String, dynamic> body) =>
+      _request('PATCH', '/desktop/warehouse-transfers/$id', body: body);
 
   /// اعتماد/رفض مجموعة حركات.
   Future<Map<String, dynamic>> approveBatch({
@@ -165,7 +184,8 @@ class SyncApiService {
     required List<int> ids,
     required String status,
   }) =>
-      _request('POST', '/desktop/approve-batch', body: {'type': type, 'ids': ids, 'status': status});
+      _request('POST', '/desktop/approve-batch',
+          body: {'type': type, 'ids': ids, 'status': status});
 
   // ===== Desktop: accounts =====
 
@@ -183,18 +203,22 @@ class SyncApiService {
   Future<Map<String, dynamic>> fetchManagedAccounts() =>
       _request('GET', '/admin/accounts');
 
-  Future<Map<String, dynamic>> fetchSuperManagerActivity({String? sourceAccount}) {
+  Future<Map<String, dynamic>> fetchSuperManagerActivity(
+      {String? sourceAccount}) {
     final filter = sourceAccount == null || sourceAccount.isEmpty
         ? ''
         : '?source_account=${Uri.encodeQueryComponent(sourceAccount)}';
     return _request('GET', '/admin/super-manager/activity$filter');
   }
 
-  Future<Map<String, dynamic>> pushDesktopActivity(List<Map<String, Object?>> entries) =>
-      _request('POST', '/admin/super-manager/desktop-activities', body: {'entries': entries});
+  Future<Map<String, dynamic>> pushDesktopActivity(
+          List<Map<String, Object?>> entries) =>
+      _request('POST', '/admin/super-manager/desktop-activities',
+          body: {'entries': entries});
 
   Future<Map<String, dynamic>> clearSuperManagerActivity() =>
-      _request('POST', '/admin/super-manager/clear', body: {'confirmation': 'تفريغ'});
+      _request('POST', '/admin/super-manager/clear',
+          body: {'confirmation': 'تفريغ'});
 
   /// إنشاء حساب جديد.
   Future<Map<String, dynamic>> createManagedAccount({
@@ -252,7 +276,8 @@ class SyncApiService {
 
   Future<Map<String, dynamic>> publishDesktopBalances(
     Map<String, dynamic> snapshot,
-  ) => _request('POST', '/admin/balances/desktop-snapshot', body: snapshot);
+  ) =>
+      _request('POST', '/admin/balances/desktop-snapshot', body: snapshot);
 
   // ===== Reference data push =====
 

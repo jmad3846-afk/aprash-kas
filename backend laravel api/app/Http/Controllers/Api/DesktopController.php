@@ -9,8 +9,10 @@ use App\Models\PendingVoucher;
 use App\Models\Shift;
 use App\Models\User;
 use App\Models\Warehouse;
+use App\Models\WarehouseTransfer;
 use App\Models\WorkerWalletEntry;
 use App\Services\SuperManagerActivityService;
+use App\Services\UnifiedBalanceService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
@@ -42,13 +44,21 @@ class DesktopController extends Controller
         return DB::transaction(function () use ($data, $invoice) {
             $model = PendingInvoice::whereKey($invoice)->lockForUpdate()->firstOrFail();
             if ($model->approval_status !== PendingInvoice::STATUS_PENDING) abort(422, 'لا يمكن تعديل فاتورة تمت معالجتها.');
+            $oldPaymentCount = $model->payments()->count();
+            $oldActivityUuids = [];
+            for ($index = 0; $index < $oldPaymentCount; $index++) {
+                $oldActivityUuids[] = Uuid::uuid5(Uuid::NAMESPACE_URL, $model->uuid . ':super-manager-payment:' . $index)->toString();
+            }
+            $oldActivityUuids[] = Uuid::uuid5(Uuid::NAMESPACE_URL, $model->uuid . ':super-manager-unpaid')->toString();
+            DB::table('super_manager_activities')->whereIn('uuid', $oldActivityUuids)->delete();
+            WorkerWalletEntry::where('account_id', $model->account_id)->where('reference', $model->uuid)->delete();
             $total = 0.0;
             $model->items()->delete();
             foreach ($data['items'] as $line) {
                 $unitPrice = $data['currency'] === 'USD' ? (float) ($line['unit_price_usd'] ?? $line['unit_price']) : (float) $line['unit_price'];
                 $lineTotal = round((float) $line['quantity'] * $unitPrice, 2);
                 $total += $lineTotal;
-                $model->items()->create($line + ['total' => $lineTotal, 'unit' => 'لتر']);
+                $model->items()->create(array_merge($line, ['total' => $lineTotal, 'unit' => 'لتر']));
             }
             $model->update([
                 'payment_type' => $data['payment_type'], 'party_id' => $data['party_id'] ?? null,
@@ -59,9 +69,240 @@ class DesktopController extends Controller
             $model->payments()->delete();
             if ($data['payment_type'] === 'cash') {
                 $code = $data['cashbox'] ?? 'GENERAL_' . $data['currency'];
-                $model->payments()->create(['cashbox_code' => $code, 'currency' => str_ends_with($code, '_USD') ? 'USD' : 'SYP', 'amount' => $total, 'invoice_amount' => $total, 'exchange_rate' => null]);
+                $paymentCurrency = str_ends_with($code, '_USD') ? 'USD' : 'SYP';
+                if ($paymentCurrency !== $data['currency']) abort(422, 'عملة الصندوق لا تطابق عملة الفاتورة.');
+                $model->payments()->create(['cashbox_code' => $code, 'currency' => $paymentCurrency, 'amount' => $total, 'invoice_amount' => $total, 'exchange_rate' => null]);
+            }
+            $model->refresh();
+            $account = $model->account;
+            $activity = app(SuperManagerActivityService::class);
+            $sourceName = $activity->sourceName($account);
+            $cashboxSign = match ($model->type) {
+                PendingInvoice::TYPE_SALE, PendingInvoice::TYPE_PURCHASE_RETURN => 1.0,
+                PendingInvoice::TYPE_PURCHASE, PendingInvoice::TYPE_SALE_RETURN => -1.0,
+                default => 0.0,
+            };
+            foreach ($model->payments as $index => $payment) {
+                $activity->record(
+                    Uuid::uuid5(Uuid::NAMESPACE_URL, $model->uuid . ':super-manager-payment:' . $index)->toString(),
+                    $sourceName, $model->account_id, 'mobile', $model->type,
+                    $payment->cashbox_code, $payment->currency,
+                    (float) $payment->amount * $cashboxSign,
+                    $model->invoice_date ?? now(), $model->created_at,
+                );
+                if ($account?->isWorker()) {
+                    $walletDirection = $cashboxSign;
+                    $ledgerUuid = Uuid::uuid5(Uuid::NAMESPACE_URL, $model->uuid . ':pay:' . $index . ':' . $model->account_id . ':' . ($model->shift_id ?? 'none'))->toString();
+                    WorkerWalletEntry::firstOrCreate(['uuid' => $ledgerUuid], [
+                        'account_id' => $model->account_id, 'shift_id' => $model->shift_id,
+                        'cashbox_code' => $payment->cashbox_code, 'currency' => $payment->currency,
+                        'amount' => (float) $payment->amount * $walletDirection,
+                        'kind' => 'invoice_' . $model->type, 'reference' => $model->uuid,
+                        'memo' => 'حركة محفظة مرتبطة بفاتورة ' . $model->type,
+                        'occurred_at' => $model->invoice_date ?? now(),
+                    ]);
+                }
+            }
+            if ($model->payments->isEmpty()) {
+                $cashbox = $model->cashbox ?: 'GENERAL_' . $model->currency;
+                $activity->record(
+                    Uuid::uuid5(Uuid::NAMESPACE_URL, $model->uuid . ':super-manager-unpaid')->toString(),
+                    $sourceName, $model->account_id, 'mobile', $model->type, $cashbox,
+                    str_ends_with($cashbox, '_USD') ? 'USD' : 'SYP', 0.0,
+                    $model->invoice_date ?? now(), $model->created_at,
+                );
             }
             return response()->json(['invoice' => $model->fresh(['items.item', 'items.warehouse', 'payments', 'party', 'account'])]);
+        });
+    }
+
+    public function updatePendingVoucher(Request $request, int $voucher, UnifiedBalanceService $balances)
+    {
+        $data = $request->validate([
+            'amount' => ['required', 'numeric', 'min:0'],
+            'currency' => ['required', Rule::in(['SYP', 'USD'])],
+            'cashbox' => ['nullable', 'string', Rule::in(['GENERAL_SYP','GENERAL_USD','SHAM_SYP','SHAM_USD'])],
+            'party_id' => ['nullable', 'integer', 'exists:parties,id'],
+            'notes' => ['nullable', 'string', 'max:2000'],
+            'voucher_date' => ['nullable', 'date'],
+            'expense_mode' => ['nullable', Rule::in(['money', 'inventory'])],
+            'quantity' => ['nullable', 'numeric', 'gt:0'],
+            'warehouse_id' => ['nullable', 'integer', 'exists:warehouses,id'],
+        ]);
+
+        return DB::transaction(function () use ($request, $voucher, $data, $balances) {
+            $model = PendingVoucher::whereKey($voucher)->lockForUpdate()->firstOrFail();
+            if ($model->approval_status !== PendingVoucher::STATUS_PENDING) {
+                abort(422, 'لا يمكن تعديل سند تمت معالجته.');
+            }
+            $mode = $data['expense_mode'] ?? 'money';
+            $quantity = $mode === 'inventory' ? (float) ($data['quantity'] ?? 0) : null;
+            $warehouseId = $mode === 'inventory' ? ($data['warehouse_id'] ?? null) : null;
+            $amount = $mode === 'inventory' ? 0.0 : (float) $data['amount'];
+            if ($mode === 'inventory') {
+                $account = $model->account;
+                if (! $account?->isDistributionDriver() || $model->type !== 'expense' || ! $warehouseId || ! $quantity) {
+                    abort(422, 'مصروف المخزون متاح لسائق التوزيع ويتطلب مستودعاً وكمية صحيحة.');
+                }
+                $warehouse = Warehouse::whereKey($warehouseId)->where('is_active', true)->firstOrFail();
+                $assigned = array_map('strval', $account->assigned_warehouse_ids ?? []);
+                $warehouseKey = (string) ($warehouse->external_id ?: $warehouse->id);
+                if (! in_array($warehouseKey, $assigned, true)) {
+                    abort(422, 'المستودع غير محدد لهذا السائق.');
+                }
+                $current = collect($balances->calculate(includeUnapproved: true)['warehouses'] ?? [])
+                    ->first(static fn ($row) => (string) ($row['external_id'] ?? '') === $warehouseKey);
+                $previousQuantity = $model->expense_mode === 'inventory' &&
+                    (int) $model->warehouse_id === (int) $warehouseId
+                    ? (float) $model->quantity : 0.0;
+                if ((float) ($current['quantity'] ?? 0) + $previousQuantity + 0.000001 < $quantity) {
+                    abort(422, 'الكمية المتاحة في المستودع لا تكفي.');
+                }
+            }
+            $cashbox = $data['cashbox'] ?? ('GENERAL_' . $data['currency']);
+            if ($mode === 'money' && $model->account?->isWorker()) {
+                $expectedCurrency = str_ends_with($cashbox, '_USD') ? 'USD' : 'SYP';
+                if ($expectedCurrency !== $data['currency']) abort(422, 'عملة الصندوق لا تطابق عملة الحركة.');
+            }
+            $model->update([
+                'amount' => $amount,
+                'currency' => $data['currency'],
+                'cashbox' => $cashbox,
+                'party_id' => $data['party_id'] ?? null,
+                'notes' => $data['notes'] ?? null,
+                'voucher_date' => $data['voucher_date'] ?? null,
+                'expense_mode' => $mode,
+                'quantity' => $quantity,
+                'warehouse_id' => $warehouseId,
+            ]);
+
+            WorkerWalletEntry::where('account_id', $model->account_id)
+                ->where('reference', $model->uuid)->delete();
+            if ($mode === 'money' && $model->account?->isWorker() && $model->cashbox) {
+                $direction = in_array($model->type, ['income', 'receipt'], true) ? 1.0 : -1.0;
+                $ledgerUuid = Uuid::uuid5(Uuid::NAMESPACE_URL, $model->uuid . ':wallet:' . $model->account_id . ':' . ($model->shift_id ?? 'none'))->toString();
+                WorkerWalletEntry::create([
+                    'uuid' => $ledgerUuid,
+                    'account_id' => $model->account_id,
+                    'shift_id' => $model->shift_id,
+                    'cashbox_code' => $model->cashbox,
+                    'currency' => $model->currency,
+                    'amount' => abs((float) $model->amount) * $direction,
+                    'kind' => 'voucher_' . $model->type,
+                    'reference' => $model->uuid,
+                    'memo' => $model->notes,
+                    'occurred_at' => $model->voucher_date ?? now(),
+                ]);
+            }
+            DB::table('super_manager_activities')->where(
+                'uuid', Uuid::uuid5(Uuid::NAMESPACE_URL, $model->uuid . ':super-manager-voucher')->toString()
+            )->delete();
+            $cashCode = $model->cashbox ?: 'GENERAL_' . $model->currency;
+            app(SuperManagerActivityService::class)->record(
+                Uuid::uuid5(Uuid::NAMESPACE_URL, $model->uuid . ':super-manager-voucher')->toString(),
+                app(SuperManagerActivityService::class)->sourceName($model->account),
+                $model->account_id, 'mobile', $model->type, $cashCode,
+                $model->currency,
+                in_array($model->type, ['income', 'receipt'], true) ? (float) $model->amount : -(float) $model->amount,
+                $model->voucher_date ?? now(), $model->created_at,
+            );
+            return response()->json(['voucher' => $model->fresh(['party', 'account', 'warehouse'])]);
+        });
+    }
+
+    public function warehouses()
+    {
+        return response()->json([
+            'warehouses' => Warehouse::where('is_active', true)
+                ->orderBy('name')->get(['id', 'external_id', 'name', 'type']),
+        ]);
+    }
+
+    public function updateWarehouseTransfer(Request $request, int $transfer, UnifiedBalanceService $balances)
+    {
+        $data = $request->validate([
+            'from_warehouse_id' => ['required', 'integer', 'exists:warehouses,id'],
+            'to_warehouse_id' => ['required', 'integer', 'exists:warehouses,id'],
+            'quantity' => ['required', 'numeric', 'gt:0'],
+            'notes' => ['nullable', 'string', 'max:2000'],
+        ]);
+
+        return DB::transaction(function () use ($data, $transfer, $balances) {
+            $model = WarehouseTransfer::with(['fromWarehouse', 'toWarehouse', 'account', 'shift'])
+                ->whereKey($transfer)->lockForUpdate()->firstOrFail();
+            if ($model->approval_status !== 'auto-approved') {
+                abort(422, 'لا يمكن تعديل حركة نقل غير معتمدة تلقائياً.');
+            }
+            if ((int) $data['from_warehouse_id'] === (int) $data['to_warehouse_id']) {
+                abort(422, 'يجب اختيار مستودعين مختلفين.');
+            }
+            $from = Warehouse::whereKey($data['from_warehouse_id'])->where('is_active', true)->lockForUpdate()->firstOrFail();
+            $to = Warehouse::whereKey($data['to_warehouse_id'])->where('is_active', true)->lockForUpdate()->firstOrFail();
+            $quantity = (float) $data['quantity'];
+            if (! is_finite($quantity) || $quantity <= 0) {
+                abort(422, 'أدخل كمية لترات صحيحة أكبر من صفر.');
+            }
+            $fromKey = (string) ($from->external_id ?: $from->id);
+            $available = collect($balances->calculate(includeUnapproved: true)['warehouses'] ?? [])
+                ->first(static fn ($row) => (string) ($row['external_id'] ?? '') === $fromKey);
+            $previousSourceQuantity = (int) $model->from_warehouse_id === (int) $from->id
+                ? (float) $model->quantity : 0.0;
+            if ((float) ($available['quantity'] ?? 0) + $previousSourceQuantity + 0.000001 < $quantity) {
+                abort(422, 'الكمية المتاحة في المستودع المصدر لا تكفي.');
+            }
+
+            $oldFrom = $model->fromWarehouse;
+            $oldTo = $model->toWarehouse;
+            if (! $oldFrom || ! $oldTo) abort(422, 'تعذر العثور على مستودعات حركة النقل الأصلية.');
+            $oldQuantity = (float) $model->quantity;
+            $model->update([
+                'from_warehouse_id' => $from->id,
+                'to_warehouse_id' => $to->id,
+                'quantity' => $quantity,
+                'notes' => $data['notes'] ?? null,
+            ]);
+
+            // If this transfer was already represented in a Desktop snapshot,
+            // adjust that snapshot in place. The applied ID remains present so
+            // UnifiedBalanceService won't add the database movement a second time.
+            $snapshot = DB::table('desktop_balance_snapshots')
+                ->where('source_key', 'elyon-desktop-main')->lockForUpdate()->first();
+            if ($snapshot) {
+                $payload = json_decode($snapshot->payload, true) ?: [];
+                $wasApplied = collect($payload['applied_movement_ids'] ?? [])->contains(
+                    static fn ($row) => ($row['type'] ?? '') === 'warehouse_transfer' && (string) ($row['id'] ?? '') === (string) $model->id
+                );
+                if ($wasApplied) {
+                    $adjust = static function (Warehouse $warehouse, float $delta) use (&$payload): void {
+                        $key = (string) ($warehouse->external_id ?: $warehouse->id);
+                        $found = false;
+                        $payload['warehouses'] ??= [];
+                        foreach ($payload['warehouses'] as &$row) {
+                            if ((string) ($row['external_id'] ?? '') !== $key) continue;
+                            $row['transfer_quantity'] = (float) ($row['transfer_quantity'] ?? 0) + $delta;
+                            $found = true;
+                            break;
+                        }
+                        unset($row);
+                        if (! $found) {
+                            $payload['warehouses'][] = [
+                                'external_id' => $key, 'name' => $warehouse->name,
+                                'type' => $warehouse->type ?? 'مازوت', 'items' => [],
+                                'transfer_quantity' => $delta,
+                            ];
+                        }
+                    };
+                    $adjust($oldFrom, $oldQuantity);
+                    $adjust($oldTo, -$oldQuantity);
+                    $adjust($from, -$quantity);
+                    $adjust($to, $quantity);
+                    DB::table('desktop_balance_snapshots')->where('source_key', 'elyon-desktop-main')->update([
+                        'payload' => json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR),
+                        'updated_at' => now(),
+                    ]);
+                }
+            }
+            return response()->json(['transfer' => $model->fresh(['fromWarehouse', 'toWarehouse', 'account', 'shift'])]);
         });
     }
 
@@ -85,7 +326,7 @@ class DesktopController extends Controller
             }
         }
 
-        $vouchers = PendingVoucher::with(['party', 'account'])
+        $vouchers = PendingVoucher::with(['party', 'account', 'warehouse'])
             ->where('approval_status', PendingVoucher::STATUS_PENDING)
             ->orderBy('created_at')
             ->get();
@@ -174,6 +415,7 @@ class DesktopController extends Controller
                         'name' => $account->name,
                         'username' => $account->username,
                         'station_name' => $account->station_name,
+                        'role' => $account->role,
                     ] : null,
                     'invoices' => collect(),
                     'vouchers' => collect(),

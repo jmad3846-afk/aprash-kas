@@ -159,20 +159,29 @@ class SyncService {
   Future<void> _importAutoApprovedWarehouseTransfers(
     List<Map<String, dynamic>> accounts,
   ) async {
-    final transfers = <Map<String, dynamic>>[];
+    final transfers =
+        <({Map<String, dynamic> transfer, Map<String, dynamic> account})>[];
     for (final account in accounts) {
-      for (final shift in (account['shifts'] as List? ?? const [])
-          .whereType<Map>()) {
-        for (final transfer in (shift['warehouse_transfers'] as List? ?? const [])
-            .whereType<Map>()) {
-          transfers.add(Map<String, dynamic>.from(transfer));
+      for (final shift
+          in (account['shifts'] as List? ?? const []).whereType<Map>()) {
+        for (final transfer
+            in (shift['warehouse_transfers'] as List? ?? const [])
+                .whereType<Map>()) {
+          transfers.add((
+            transfer: Map<String, dynamic>.from(transfer),
+            account: account['account'] is Map
+                ? Map<String, dynamic>.from(account['account'] as Map)
+                : <String, dynamic>{},
+          ));
         }
       }
     }
     if (transfers.isEmpty) return;
 
     await db.transaction(() async {
-      for (final transfer in transfers) {
+      for (final transferRow in transfers) {
+        final transfer = transferRow.transfer;
+        final driver = transferRow.account;
         final transferId = _integer(transfer['id']);
         final quantity = _number(transfer['quantity']);
         final fromWarehouse = transfer['from_warehouse'] is Map
@@ -183,30 +192,54 @@ class SyncService {
             : <String, dynamic>{};
         final fromId = await _localWarehouseIdForTransfer(fromWarehouse);
         final toId = await _localWarehouseIdForTransfer(toWarehouse);
-        if (transferId == null || quantity == null || quantity <= 0 ||
-            fromId == null || toId == null || fromId == toId) {
-          throw StateError('تعذر مطابقة حركة نقل مستودع مع مستودعات الديسكتوب.');
+        if (transferId == null ||
+            quantity == null ||
+            quantity <= 0 ||
+            fromId == null ||
+            toId == null ||
+            fromId == toId) {
+          throw StateError(
+              'تعذر مطابقة حركة نقل مستودع مع مستودعات الديسكتوب.');
         }
-        if (await db.syncRecordExists('warehouse_transfer', transferId)) {
-          await db.markSyncConfirmed('warehouse_transfer', transferId);
-          continue;
-        }
-        await db.exec(
-          'INSERT OR IGNORE INTO warehouse_transfer_deltas(server_id,warehouse_id,quantity_delta) VALUES(?,?,?)',
-          [Variable(transferId), Variable(fromId), Variable(-quantity)],
-        );
-        await db.exec(
-          'INSERT OR IGNORE INTO warehouse_transfer_deltas(server_id,warehouse_id,quantity_delta) VALUES(?,?,?)',
-          [Variable(transferId), Variable(toId), Variable(quantity)],
-        );
-        await db.recordSyncApproval(
-          serverType: 'warehouse_transfer',
+        await db.replaceWarehouseTransferDelta(
           serverId: transferId,
-          localKind: 'warehouse_transfer',
-          localId: transferId,
-          notes: '${fromWarehouse['name'] ?? ''} → ${toWarehouse['name'] ?? ''}',
+          fromWarehouseId: fromId,
+          toWarehouseId: toId,
+          quantity: quantity,
         );
+        if (!await db.syncRecordExists('warehouse_transfer', transferId)) {
+          await db.recordSyncApproval(
+            serverType: 'warehouse_transfer',
+            serverId: transferId,
+            localKind: 'warehouse_transfer',
+            localId: transferId,
+            notes:
+                '${fromWarehouse['name'] ?? ''} → ${toWarehouse['name'] ?? ''}',
+          );
+        }
         await db.markSyncConfirmed('warehouse_transfer', transferId);
+        if (driver['role'] == 'distribution_driver') {
+          await db.recordDistributionDriverOperation(
+            serverType: 'warehouse_transfer',
+            serverId: transferId,
+            accountId: _integer(driver['id']) ?? 0,
+            driverName: '${driver['name'] ?? 'سائق التوزيع'}',
+            vehicleName: driver['station_name'] as String?,
+            operationType: 'نقل بين المستودعات',
+            occurredAt: transfer['occurred_at']?.toString(),
+            reference: 'نقل #$transferId',
+            quantity: quantity,
+            warehouseName:
+                '${fromWarehouse['name'] ?? ''} → ${toWarehouse['name'] ?? ''}',
+            notes: '${transfer['notes'] ?? ''}',
+            detailsJson: jsonEncode({
+              'summary':
+                  'نقل ${quantity.toStringAsFixed(3)} لتر: ${fromWarehouse['name'] ?? ''} → ${toWarehouse['name'] ?? ''}',
+              'from_warehouse': fromWarehouse['name'],
+              'to_warehouse': toWarehouse['name'],
+            }),
+          );
+        }
       }
     });
     if (transfers.isNotEmpty) {
@@ -215,7 +248,8 @@ class SyncService {
       } catch (error) {
         // The movement is already saved locally and on the server. Keep the
         // incoming shift review usable; the next refresh republishes the ID.
-        print('Failed to publish auto-approved warehouse transfer snapshot: $error');
+        print(
+            'Failed to publish auto-approved warehouse transfer snapshot: $error');
       }
     }
   }
@@ -250,6 +284,7 @@ class SyncService {
     // Idempotency: إن كانت مُدخلة محلياً سابقاً، نؤكد السيرفر فقط
     if (await db.syncRecordExists(serverType, serverId)) {
       await _confirmWithServer(serverType, serverId);
+      await db.clearPendingServerEdit(serverType, serverId);
       return 'الفاتورة مُدخلة مسبقاً — تم تأكيد السيرفر.';
     }
     final kind = _mapInvoiceKind('${invoice['type']}');
@@ -273,7 +308,10 @@ class SyncService {
             accountInfo['station_name'] == accountInfo['name']
         ? '${accountInfo['name'] ?? 'حساب موبايل'}'
         : '${accountInfo['name'] ?? 'حساب موبايل'} — ${accountInfo['station_name']}';
-    final deferWalletCash = accountRole == 'worker' || accountRole == 'station';
+    final distributionDriver = accountRole == 'distribution_driver';
+    final deferWalletCash = accountRole == 'worker' ||
+        distributionDriver ||
+        accountRole == 'station';
 
     final serverPayments = (invoice['payments'] as List? ?? []).cast<Map>();
     final payments = serverPayments.isNotEmpty
@@ -320,9 +358,34 @@ class SyncService {
         localId: localId,
         notes: notes,
       );
+      if (accountRole == 'distribution_driver') {
+        await db.recordDistributionDriverOperation(
+          serverType: serverType,
+          serverId: serverId,
+          accountId: _integer(accountInfo['id']) ?? 0,
+          driverName: '${accountInfo['name'] ?? 'سائق التوزيع'}',
+          vehicleName: accountInfo['station_name'] as String?,
+          operationType:
+              invoice['type'] == 'sale' ? 'فاتورة بيع' : 'فاتورة شراء',
+          occurredAt:
+              '${invoice['invoice_date'] ?? invoice['created_at'] ?? ''}',
+          reference:
+              '${invoice['reference'] ?? invoice['invoice_number'] ?? 'فاتورة #$serverId'}',
+          amount: total,
+          currency: currencyCode,
+          notes: notes,
+          detailsJson: jsonEncode({
+            'summary':
+                '${kind == 'sale' ? 'فاتورة بيع' : 'فاتورة شراء'} • ${invoice['party'] is Map ? (invoice['party'] as Map)['name'] ?? '' : ''}',
+            'payment_type': paymentType,
+            'items': items,
+          }),
+        );
+      }
     });
 
     await _confirmWithServer(serverType, serverId);
+    await db.clearPendingServerEdit(serverType, serverId);
     await _publishPartyBalances();
     return 'تم اعتماد الفاتورة وإدخالها محلياً ($kind).';
   }
@@ -334,6 +397,7 @@ class SyncService {
 
     if (await db.syncRecordExists(serverType, serverId)) {
       await _confirmWithServer(serverType, serverId);
+      await db.clearPendingServerEdit(serverType, serverId);
       return 'السند مُدخل مسبقاً — تم تأكيد السيرفر.';
     }
 
@@ -345,11 +409,14 @@ class SyncService {
             accountInfo['station_name'] == accountInfo['name']
         ? '${accountInfo['name'] ?? 'حساب موبايل'}'
         : '${accountInfo['name'] ?? 'حساب موبايل'} — ${accountInfo['station_name']}';
-    final amount = (voucher['amount'] as num).toDouble();
+    final distributionDriver = accountInfo['role'] == 'distribution_driver';
+    final amount = _number(voucher['amount']) ?? 0;
     final currencyCode = '${voucher['currency'] ?? await currency()}';
     final wallet =
         _walletFor(currencyCode, '${voucher['cashbox'] ?? await cashbox()}');
     final notes = _movementNotes(voucher);
+    final inventoryExpense =
+        type == 'expense' && voucher['expense_mode'] == 'inventory';
 
     int? localId;
     String localKind;
@@ -359,14 +426,37 @@ class SyncService {
         case 'expense':
           final category =
               await db.ensureExpenseCategory(mobileExpenseCategory);
-          await db.saveExpense(
-            category: category,
-            amount: amount,
-            currency: currencyCode,
-            memo: notes,
-            cashbox: wallet,
-            sourceAccount: sourceAccount,
-          );
+          if (inventoryExpense) {
+            final candidates = await db.rows('SELECT id,name FROM warehouses');
+            final match = candidates.where((row) {
+              return '${row['name'] ?? ''}'.trim() ==
+                  '${voucher['warehouse'] is Map ? (voucher['warehouse'] as Map)['name'] ?? '' : ''}'
+                      .trim();
+            }).firstOrNull;
+            final localWarehouseId = (match?['id'] as num?)?.toInt();
+            final quantity = _number(voucher['quantity']);
+            if (localWarehouseId == null || quantity == null || quantity <= 0) {
+              throw SyncApiException(
+                  'تعذر مطابقة مستودع أو كمية مصروف المخزون.');
+            }
+            await db.saveInventoryExpense(
+              category: category,
+              warehouseId: localWarehouseId,
+              quantity: quantity,
+              currency: currencyCode,
+              memo: notes,
+            );
+          } else {
+            await db.saveExpense(
+              category: category,
+              amount: amount,
+              currency: currencyCode,
+              memo: notes,
+              cashbox: wallet,
+              sourceAccount: sourceAccount,
+              postCashMovement: !distributionDriver,
+            );
+          }
           localKind = 'expense';
           localId = await _latestId('expenses');
           break;
@@ -396,6 +486,7 @@ class SyncService {
             cashbox: wallet,
             accountCurrency: type == 'receipt' ? currencyCode : null,
             sourceAccount: sourceAccount,
+            cash: !distributionDriver,
           );
           localKind = 'voucher';
           localId = await _latestId('vouchers');
@@ -410,9 +501,50 @@ class SyncService {
         localId: localId,
         notes: notes,
       );
+      if (accountInfo['role'] == 'distribution_driver') {
+        final warehouse = voucher['warehouse'] is Map
+            ? Map<String, dynamic>.from(voucher['warehouse'] as Map)
+            : <String, dynamic>{};
+        await db.recordDistributionDriverOperation(
+          serverType: serverType,
+          serverId: serverId,
+          accountId: _integer(accountInfo['id']) ?? 0,
+          driverName: '${accountInfo['name'] ?? 'سائق التوزيع'}',
+          vehicleName: accountInfo['station_name'] as String?,
+          operationType: switch (type) {
+            'expense' => inventoryExpense ? 'مصروف لترات' : 'مصروف عام',
+            'receipt' => 'سند قبض',
+            'payment' => 'سند دفع',
+            _ => type,
+          },
+          occurredAt:
+              '${voucher['voucher_date'] ?? voucher['created_at'] ?? ''}',
+          reference: 'سند #$serverId',
+          amount: amount,
+          currency: currencyCode,
+          quantity: inventoryExpense ? (_number(voucher['quantity']) ?? 0) : 0,
+          warehouseName: warehouse['name']?.toString(),
+          notes: notes,
+          detailsJson: jsonEncode({
+            'summary': inventoryExpense
+                ? 'مصروف مخزون • ${_number(voucher['quantity']) ?? 0} لتر'
+                : '${type == 'expense' ? 'مصروف' : type == 'receipt' ? 'سند قبض' : 'سند دفع'} • $amount $currencyCode',
+            'expense_mode': voucher['expense_mode'] ?? 'money',
+            'warehouse': warehouse['name'],
+          }),
+        );
+      }
     });
 
     await _confirmWithServer(serverType, serverId);
+    await db.clearPendingServerEdit(serverType, serverId);
+    if (inventoryExpense) {
+      try {
+        await syncUnifiedBalances();
+      } catch (error) {
+        print('Failed to publish inventory expense snapshot: $error');
+      }
+    }
     await _publishPartyBalances();
     final label = switch (type) {
       'expense' => 'مصروف',
@@ -435,7 +567,9 @@ class SyncService {
     final serverId = (shift['id'] as num).toInt();
     final serverType = 'shift';
     await _importAutoApprovedWarehouseTransfers([
-      {'shifts': [shift]},
+      {
+        'shifts': [shift]
+      },
     ]);
     if (await db.syncRecordExists(serverType, serverId)) {
       await _confirmWithServer(serverType, serverId);
@@ -467,10 +601,11 @@ class SyncService {
     final salesSyp = _number(shift['sales_syp']) ?? 0;
     final salesUsd = _number(shift['sales_usd']) ?? 0;
     final notes = '${shift['notes'] ?? ''}';
-    final warehouseTransfers = (shift['warehouse_transfers'] as List? ?? const [])
-        .whereType<Map>()
-        .map((row) => Map<String, dynamic>.from(row))
-        .toList();
+    final warehouseTransfers =
+        (shift['warehouse_transfers'] as List? ?? const [])
+            .whereType<Map>()
+            .map((row) => Map<String, dynamic>.from(row))
+            .toList();
     final summaryJson = jsonEncode({
       'invoice_count': shift['invoice_count'] ?? 0,
       'sales_totals': shift['sales_totals'] ?? const {},
@@ -558,25 +693,29 @@ class SyncService {
             : <String, dynamic>{};
         final fromId = await _localWarehouseIdForTransfer(fromWarehouse);
         final toId = await _localWarehouseIdForTransfer(toWarehouse);
-        if (transferId == null || quantity == null || quantity <= 0 ||
-            fromId == null || toId == null || fromId == toId) {
-          throw StateError('تعذر مطابقة حركة نقل مستودع مع مستودعات الديسكتوب.');
+        if (transferId == null ||
+            quantity == null ||
+            quantity <= 0 ||
+            fromId == null ||
+            toId == null ||
+            fromId == toId) {
+          throw StateError(
+              'تعذر مطابقة حركة نقل مستودع مع مستودعات الديسكتوب.');
         }
+        await db.replaceWarehouseTransferDelta(
+          serverId: transferId,
+          fromWarehouseId: fromId,
+          toWarehouseId: toId,
+          quantity: quantity,
+        );
         if (!await db.syncRecordExists('warehouse_transfer', transferId)) {
-          await db.exec(
-            'INSERT OR IGNORE INTO warehouse_transfer_deltas(server_id,warehouse_id,quantity_delta) VALUES(?,?,?)',
-            [Variable(transferId), Variable(fromId), Variable(-quantity)],
-          );
-          await db.exec(
-            'INSERT OR IGNORE INTO warehouse_transfer_deltas(server_id,warehouse_id,quantity_delta) VALUES(?,?,?)',
-            [Variable(transferId), Variable(toId), Variable(quantity)],
-          );
           await db.recordSyncApproval(
             serverType: 'warehouse_transfer',
             serverId: transferId,
             localKind: 'warehouse_transfer',
             localId: transferId,
-            notes: '${fromWarehouse['name'] ?? ''} → ${toWarehouse['name'] ?? ''}',
+            notes:
+                '${fromWarehouse['name'] ?? ''} → ${toWarehouse['name'] ?? ''}',
           );
         }
         await db.markSyncConfirmed('warehouse_transfer', transferId);
@@ -619,15 +758,93 @@ class SyncService {
   Future<int?> _localWarehouseIdForTransfer(
     Map<String, dynamic> warehouse,
   ) async {
-    final directId = _desktopWarehouseId(warehouse);
-    if (directId != null) return directId;
     final name = '${warehouse['name'] ?? ''}'.trim();
-    if (name.isEmpty) return null;
-    final rows = await db.rows(
-      'SELECT id FROM warehouses WHERE name=? LIMIT 1',
-      [Variable(name)],
+    if (name.isNotEmpty) {
+      final byName = await db.rows(
+        'SELECT id FROM warehouses WHERE name=? LIMIT 1',
+        [Variable(name)],
+      );
+      if (byName.isNotEmpty) return (byName.first['id'] as num).toInt();
+    }
+    final directId = _desktopWarehouseId(warehouse);
+    if (directId == null) return null;
+    final byId = await db.rows(
+      'SELECT id FROM warehouses WHERE id=? LIMIT 1',
+      [Variable(directId)],
     );
-    return rows.isEmpty ? null : (rows.first['id'] as num).toInt();
+    return byId.isEmpty ? null : (byId.first['id'] as num).toInt();
+  }
+
+  /// Reconcile the edited server transfer with the Desktop's two stock deltas.
+  /// Replacing the pair by server ID makes retries safe and removes stale IDs.
+  Future<void> reconcileWarehouseTransfer(
+    Map<String, dynamic> transfer,
+  ) async {
+    final serverId = _integer(transfer['id']);
+    final quantity = _number(transfer['quantity']);
+    final fromWarehouse = transfer['from_warehouse'] is Map
+        ? Map<String, dynamic>.from(transfer['from_warehouse'] as Map)
+        : <String, dynamic>{};
+    final toWarehouse = transfer['to_warehouse'] is Map
+        ? Map<String, dynamic>.from(transfer['to_warehouse'] as Map)
+        : <String, dynamic>{};
+    final fromId = await _localWarehouseIdForTransfer(fromWarehouse);
+    final toId = await _localWarehouseIdForTransfer(toWarehouse);
+    if (serverId == null ||
+        quantity == null ||
+        quantity <= 0 ||
+        fromId == null ||
+        toId == null ||
+        fromId == toId) {
+      throw SyncApiException('تعذر مطابقة المستودعين بعد تعديل حركة النقل.');
+    }
+    await db.transaction(() async {
+      await db.replaceWarehouseTransferDelta(
+        serverId: serverId,
+        fromWarehouseId: fromId,
+        toWarehouseId: toId,
+        quantity: quantity,
+      );
+      if (!await db.syncRecordExists('warehouse_transfer', serverId)) {
+        await db.recordSyncApproval(
+          serverType: 'warehouse_transfer',
+          serverId: serverId,
+          localKind: 'warehouse_transfer',
+          localId: serverId,
+        );
+      }
+      final account = transfer['account'] is Map
+          ? Map<String, dynamic>.from(transfer['account'] as Map)
+          : <String, dynamic>{};
+      if (account['role'] == 'distribution_driver') {
+        final shift = transfer['shift'] is Map
+            ? Map<String, dynamic>.from(transfer['shift'] as Map)
+            : <String, dynamic>{};
+        await db.recordDistributionDriverOperation(
+          serverType: 'warehouse_transfer',
+          serverId: serverId,
+          accountId: _integer(account['id']) ?? 0,
+          driverName:
+              '${account['name'] ?? shift['worker_name'] ?? 'سائق التوزيع'}',
+          vehicleName: account['station_name'] as String?,
+          operationType: 'نقل بين المستودعات',
+          occurredAt: transfer['occurred_at']?.toString(),
+          reference: 'نقل #$serverId',
+          quantity: quantity,
+          warehouseName:
+              '${fromWarehouse['name'] ?? ''} → ${toWarehouse['name'] ?? ''}',
+          notes: '${transfer['notes'] ?? ''}',
+          detailsJson: jsonEncode({
+            'summary':
+                'نقل ${quantity.toStringAsFixed(3)} لتر: ${fromWarehouse['name'] ?? ''} → ${toWarehouse['name'] ?? ''}',
+            'from_warehouse': fromWarehouse['name'],
+            'to_warehouse': toWarehouse['name'],
+          }),
+        );
+      }
+      await db.markSyncConfirmed('warehouse_transfer', serverId);
+    });
+    await syncUnifiedBalances();
   }
 
   /// يعتمد مناقلة/تسليم صندوق: إدخال في دفتر المحفظة ثم تأكيد السيرفر.
@@ -908,7 +1125,7 @@ class SyncService {
     final accounts =
         (data['accounts'] as List?)?.cast<Map<String, dynamic>>() ?? const [];
     final roles = (data['roles'] as List?)?.map((e) => '$e').toList() ??
-        const ['admin', 'station', 'worker'];
+        const ['admin', 'station', 'worker', 'distribution_driver'];
     return (accounts: accounts, roles: roles);
   }
 

@@ -288,6 +288,9 @@ class SyncController extends Controller
             'vouchers' => ['nullable', 'array'],
             'vouchers.*.uuid' => ['required', 'string', 'max:64'],
             'vouchers.*.type' => ['required', Rule::in(['expense', 'income', 'receipt', 'payment'])],
+            'vouchers.*.expense_mode' => ['nullable', Rule::in(['money', 'inventory'])],
+            'vouchers.*.quantity' => ['nullable', 'numeric', 'gt:0'],
+            'vouchers.*.warehouse_id' => ['nullable', 'integer', 'exists:warehouses,id'],
             'vouchers.*.party_id' => ['nullable', 'integer', 'exists:parties,id'],
             'vouchers.*.currency' => ['nullable', Rule::in(['SYP', 'USD'])],
             'vouchers.*.cashbox' => ['nullable', 'string', Rule::in(['GENERAL_SYP','GENERAL_USD','SHAM_SYP','SHAM_USD'])],
@@ -369,12 +372,32 @@ class SyncController extends Controller
         }
 
         if ($request->user()->isWorker()) {
+            if ($request->user()->isDistributionDriver()) {
+                foreach ($data['invoices'] ?? [] as $invoice) {
+                    if (! in_array($invoice['type'], ['sale', 'purchase'], true)) {
+                        throw ValidationException::withMessages([
+                            'invoices' => 'سائق التوزيع يمكنه تسجيل فواتير البيع والشراء فقط.',
+                        ]);
+                    }
+                }
+            }
             foreach ($data['vouchers'] ?? [] as $voucher) {
                 if (! in_array($voucher['type'], ['expense', 'receipt', 'payment'], true)) {
                     throw ValidationException::withMessages([
                         'vouchers' => 'حساب العامل لا يملك صلاحية تسجيل هذا النوع من السندات.',
                     ]);
                 }
+            }
+        }
+        foreach ($data['vouchers'] ?? [] as $voucher) {
+            if (($voucher['expense_mode'] ?? 'money') === 'inventory' &&
+                (! $request->user()->isDistributionDriver() ||
+                    $voucher['type'] !== 'expense' ||
+                    empty($voucher['warehouse_id']) ||
+                    empty($voucher['quantity']))) {
+                throw ValidationException::withMessages([
+                    'vouchers' => 'مصروف المخزون متاح لسائق التوزيع ويتطلب مستودعاً وكمية صحيحة.',
+                ]);
             }
         }
 
@@ -614,6 +637,32 @@ class SyncController extends Controller
                 }
 
                 $voucherData['account_id'] = $accountId;
+                $voucherData['expense_mode'] = $voucherData['expense_mode'] ?? 'money';
+                if ($voucherData['expense_mode'] === 'inventory') {
+                    $warehouse = Warehouse::whereKey($voucherData['warehouse_id'] ?? null)
+                        ->where('is_active', true)->first();
+                    $quantity = (float) ($voucherData['quantity'] ?? 0);
+                    $assigned = array_map('strval', $user->assigned_warehouse_ids ?? []);
+                    $warehouseKey = $warehouse ? (string) ($warehouse->external_id ?: $warehouse->id) : '';
+                    if (! $user->isDistributionDriver() || $voucherData['type'] !== 'expense' ||
+                        ! $warehouse || $quantity <= 0 || ! is_finite($quantity) ||
+                        ! in_array($warehouseKey, $assigned, true)) {
+                        throw ValidationException::withMessages([
+                            'vouchers' => 'مصروف المخزون يتطلب مستودعاً مسنداً وكمية صحيحة لسائق التوزيع.',
+                        ]);
+                    }
+                    $stock = collect(app(\App\Services\UnifiedBalanceService::class)
+                        ->calculate(includeUnapproved: true)['warehouses'] ?? [])
+                        ->first(static fn ($row) => (string) ($row['external_id'] ?? '') === $warehouseKey);
+                    // calculate(includeUnapproved: true) already deducts pending
+                    // inventory expenses, so add back this UUID's prior quantity.
+                    $currentQuantity = $existingVoucher && $existingVoucher->expense_mode === 'inventory' &&
+                        (int) $existingVoucher->warehouse_id === (int) $warehouse->id
+                        ? (float) $existingVoucher->quantity : 0.0;
+                    if ((float) ($stock['quantity'] ?? 0) + $currentQuantity + 0.000001 < $quantity) {
+                        throw ValidationException::withMessages(['vouchers' => 'الكمية المتاحة في المستودع لا تكفي.']);
+                    }
+                }
                 $sourceCreatedAt = $voucherData['source_created_at'] ?? $voucherData['created_at'] ?? $voucherData['voucher_date'] ?? now();
                 unset($voucherData['source_created_at']);
                 $activeShiftId($voucherData);
@@ -644,7 +693,7 @@ class SyncController extends Controller
                     $sourceAccountName, $accountId, 'mobile', $voucher->type, $voucherCashbox, $voucher->currency,
                     abs((float) $voucher->amount) * $voucherSign, $voucher->voucher_date ?? now(), $sourceCreatedAt,
                 );
-                if (($user->isWorker() || $user->isStation()) && $voucher->cashbox) {
+                if (($user->isWorker() || $user->isStation()) && $voucher->cashbox && $voucher->expense_mode !== 'inventory') {
                     $walletDirection = in_array($voucher->type, ['income', 'receipt'], true) ? 1.0 : -1.0;
                     $ledgerUuid = Uuid::uuid5(Uuid::NAMESPACE_URL, $voucher->uuid . ':wallet:' . $accountId . ':' . ($voucher->shift_id ?? 'none'))->toString();
                     WorkerWalletEntry::firstOrCreate(['uuid' => $ledgerUuid], [
@@ -933,8 +982,12 @@ class SyncController extends Controller
 
         $transfers = CashboxTransfer::where('account_id', $accountId)
             ->get(['uuid', 'transfer_type', 'status', 'approved_at']);
-        $warehouseTransfers = WarehouseTransfer::where('account_id', $accountId)
-            ->get(['uuid', 'approval_status']);
+        $warehouseTransfers = WarehouseTransfer::with(['fromWarehouse', 'toWarehouse'])
+            ->where('account_id', $accountId)
+            ->get([
+                'id', 'uuid', 'shift_id', 'from_warehouse_id', 'to_warehouse_id',
+                'quantity', 'notes', 'occurred_at', 'approval_status',
+            ]);
 
         return response()->json([
             'invoices' => $invoices,

@@ -265,7 +265,9 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
 
   Future<void> _save() async {
     final currentUser = context.read<AppController>().user;
-    if (widget.type == 'sale' &&
+    final driverPurchase = currentUser?.isDistributionDriver == true &&
+        widget.type == 'purchase';
+    if ((widget.type == 'sale' || driverPurchase) &&
         !(currentUser?.isAdmin ?? false) &&
         (currentUser?.assignedWarehouseIds.isEmpty ?? true)) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -382,7 +384,11 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
         .where((w) => seenWarehouseKeys.add(w.uniqueKey))
         .toList();
     final noAssigned =
-        widget.type == 'sale' && !isAdminUser && assignedIds.isEmpty;
+        (widget.type == 'sale' ||
+            (currentUser?.isDistributionDriver == true &&
+                widget.type == 'purchase')) &&
+        !isAdminUser &&
+        assignedIds.isEmpty;
     // مزامنة _warehouse مع نسخة القائمة الحالية (للحفاظ على الأسعار/الهوية)
     if (_warehouse != null) {
       final match = warehouses

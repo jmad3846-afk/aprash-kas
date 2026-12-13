@@ -19,12 +19,15 @@ class PendingVoucher extends Model
     protected $fillable = [
         'uuid',
         'type',
+        'expense_mode',
         'account_id',
         'party_id',
         'currency',
         'cashbox',
         'shift_id',
         'amount',
+        'quantity',
+        'warehouse_id',
         'notes',
         'voucher_date',
         'approval_status',
@@ -36,6 +39,7 @@ class PendingVoucher extends Model
     {
         return [
             'amount' => 'decimal:2',
+            'quantity' => 'decimal:3',
             'voucher_date' => 'date',
             'approved_at' => 'datetime',
         ];
@@ -54,5 +58,10 @@ class PendingVoucher extends Model
     public function approver(): BelongsTo
     {
         return $this->belongsTo(User::class, 'approved_by');
+    }
+
+    public function warehouse(): BelongsTo
+    {
+        return $this->belongsTo(Warehouse::class);
     }
 }

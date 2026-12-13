@@ -229,6 +229,31 @@ class AppController extends ChangeNotifier {
     if (accountBlocked) {
       return 'هذا الحساب معطّل. لا يمكن رفع حركات جديدة.';
     }
+    if (movement.expenseMode == 'inventory') {
+      if (user?.isDistributionDriver != true || movement.type != 'expense') {
+        return 'مصروف المخزون متاح لسائق التوزيع فقط.';
+      }
+      final warehouse = LocalDb.getWarehouses()
+          .where((row) => row.id == movement.warehouseId)
+          .firstOrNull;
+      if (warehouse == null || !warehouse.isActive) {
+        return 'اختر مستودعاً فعالاً للمصروف.';
+      }
+      final assigned = user?.assignedWarehouseIds ?? const <String>[];
+      final allowed =
+          assigned.contains(warehouse.id.toString()) ||
+          assigned.contains(warehouse.uniqueKey) ||
+          (warehouse.externalId != null &&
+              assigned.contains(warehouse.externalId));
+      if (!allowed) return 'المستودع غير محدد لهذا السائق.';
+      if (!movement.quantity.isFinite || movement.quantity <= 0) {
+        return 'أدخل كمية لترات صحيحة.';
+      }
+      final available = LocalDb.availableWarehouseQuantity(warehouse);
+      if (available + 0.000001 < movement.quantity) {
+        return 'الكمية المتاحة ${available.toStringAsFixed(3)} لتر فقط.';
+      }
+    }
     if (user?.isWorker == true) {
       final shift = currentShift;
       if (shift == null ||
@@ -258,7 +283,8 @@ class AppController extends ChangeNotifier {
     }
     if (accountBlocked) return 'هذا الحساب معطّل. لا يمكن رفع حركات جديدة.';
     final shift = currentShift;
-    if (shift == null || shift.status != 'open' ||
+    if (shift == null ||
+        shift.status != 'open' ||
         shift.startApprovalStatus != 'approved') {
       return 'يجب بدء وردية معتمدة قبل نقل كمية بين المستودعات.';
     }
@@ -279,7 +305,8 @@ class AppController extends ChangeNotifier {
       return 'المستودع الوجهة غير متاح.';
     }
     final assigned = user!.assignedWarehouseIds ?? const <String>[];
-    final sourceAssigned = assigned.contains(source.id.toString()) ||
+    final sourceAssigned =
+        assigned.contains(source.id.toString()) ||
         assigned.contains(source.uniqueKey) ||
         (source.externalId != null && assigned.contains(source.externalId));
     if (!source.isActive || !sourceAssigned) {
@@ -289,9 +316,7 @@ class AppController extends ChangeNotifier {
     if (available + 0.000001 < transfer.quantity) {
       return 'الكمية المتاحة في المستودع المصدر ${available.toStringAsFixed(3)} لتر فقط.';
     }
-    transfer = transfer.copyWith(
-      ownerAccountId: user!.id,
-    );
+    transfer = transfer.copyWith(ownerAccountId: user!.id);
     // Keep the transfer attached to the approved open shift.
     transfer = WarehouseTransfer(
       uuid: transfer.uuid,
@@ -340,7 +365,8 @@ class AppController extends ChangeNotifier {
   }
 
   List<Map<String, dynamic>> _calculateWalletBalances(
-      List<Map<String, dynamic>> snapshot) {
+    List<Map<String, dynamic>> snapshot,
+  ) {
     final totals = <String, double>{
       'GENERAL_SYP': 0,
       'GENERAL_USD': 0,
@@ -357,7 +383,8 @@ class AppController extends ChangeNotifier {
     }
     if (user?.isWorker == true || user?.isStation == true) {
       for (final movement in LocalDb.getMovements().where(
-        (m) => m.syncStatus == Movement.statusPending &&
+        (m) =>
+            m.syncStatus == Movement.statusPending &&
             (m.ownerAccountId == null || m.ownerAccountId == user?.id),
       )) {
         if (movement.isInvoice) {
@@ -382,7 +409,8 @@ class AppController extends ChangeNotifier {
             final code = '${entry['cashbox_code'] ?? ''}';
             if (totals.containsKey(code))
               totals[code] =
-                  totals[code]! + direction * ((entry['amount'] as num?)?.toDouble() ?? 0);
+                  totals[code]! +
+                  direction * ((entry['amount'] as num?)?.toDouble() ?? 0);
           }
         } else {
           final code = movement.cashbox ?? '';
@@ -429,7 +457,8 @@ class AppController extends ChangeNotifier {
   List<Party> get parties => LocalDb.getParties();
   List<Item> get items => LocalDb.getItems();
   List<Warehouse> get warehouses => LocalDb.getWarehouses();
-  List<WarehouseTransfer> get warehouseTransfers => LocalDb.getWarehouseTransfers();
+  List<WarehouseTransfer> get warehouseTransfers =>
+      LocalDb.getWarehouseTransfers();
   List<Cashbox> get cashboxes => LocalDb.getCashboxes();
   List<Shift> get shifts => LocalDb.getShifts();
   Shift? get currentShift => LocalDb.getCurrentShift();
@@ -442,7 +471,8 @@ class AppController extends ChangeNotifier {
     final hasUnclosedShift = LocalDb.getShifts().any(
       (shift) =>
           (shift.ownerAccountId == null || shift.ownerAccountId == user?.id) &&
-          shift.status == 'open' && shift.startApprovalStatus != 'rejected',
+          shift.status == 'open' &&
+          shift.startApprovalStatus != 'rejected',
     );
     if (hasUnclosedShift) {
       return 'لديك وردية مفتوحة أو بانتظار الموافقة. أكملها وأغلقها قبل تقديم طلب وردية جديد.';
@@ -492,11 +522,16 @@ class AppController extends ChangeNotifier {
     final fuelByType = <String, double>{'مازوت': 0, 'بنزين': 0};
     for (final invoice in sales) {
       for (final line in invoice.items) {
-        final externalId = (line.warehouseExternalId ?? invoice.warehouseId)?.toString();
-        final warehouse = warehouses.where((w) =>
-            w.uniqueKey == externalId || w.id.toString() == externalId).firstOrNull;
+        final externalId = (line.warehouseExternalId ?? invoice.warehouseId)
+            ?.toString();
+        final warehouse = warehouses
+            .where(
+              (w) => w.uniqueKey == externalId || w.id.toString() == externalId,
+            )
+            .firstOrNull;
         final type = warehouse?.type ?? 'مازوت';
-        if (fuelByType.containsKey(type)) fuelByType[type] = fuelByType[type]! + line.quantity;
+        if (fuelByType.containsKey(type))
+          fuelByType[type] = fuelByType[type]! + line.quantity;
       }
     }
     final endMeter = closingReadings.fold<double>(

@@ -17,6 +17,7 @@ import 'statistics_screen.dart';
 import 'warehouses_screen.dart';
 import 'unified_balances_screen.dart';
 import 'super_manager_activity_screen.dart';
+import 'distribution_vehicles_screen.dart';
 
 enum Module {
   overview,
@@ -40,6 +41,7 @@ enum Module {
   warehouses,
   shiftArchive,
   superManagerActivity,
+  distributionVehicles,
 }
 
 const moduleNames = <Module, String>{
@@ -64,6 +66,7 @@ const moduleNames = <Module, String>{
   Module.warehouses: 'المستودعات',
   Module.shiftArchive: 'أرشيف الورديات',
   Module.superManagerActivity: 'المدير الأعلى — صندوق الكازية',
+  Module.distributionVehicles: 'سيارات التوزيع',
 };
 const moduleIcons = <Module, IconData>{
   Module.overview: Icons.space_dashboard_rounded,
@@ -87,6 +90,7 @@ const moduleIcons = <Module, IconData>{
   Module.warehouses: Icons.warehouse_outlined,
   Module.shiftArchive: Icons.history,
   Module.superManagerActivity: Icons.account_balance_rounded,
+  Module.distributionVehicles: Icons.local_shipping_rounded,
 };
 const _walletIds = ['GENERAL_SYP', 'GENERAL_USD', 'SHAM_SYP', 'SHAM_USD'];
 const _walletItems = [
@@ -220,7 +224,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
         return db.rows('SELECT * FROM employees ORDER BY name');
       case Module.expenses:
         return db.rows(
-          'SELECT e.*,c.name AS category FROM expenses e JOIN expense_categories c ON c.id=e.category_id ORDER BY e.id DESC',
+          'SELECT e.*,c.name AS category, d.quantity AS inventory_quantity, w.name AS inventory_warehouse FROM expenses e JOIN expense_categories c ON c.id=e.category_id LEFT JOIN expense_inventory_details d ON d.expense_id=e.id LEFT JOIN warehouses w ON w.id=d.warehouse_id ORDER BY e.id DESC',
         );
       case Module.revenues:
         return db.rows(
@@ -436,7 +440,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                       for (final m in Module.values)
                         if (m != Module.products &&
                             ((m != Module.accounts &&
-                                    m != Module.superManagerActivity) ||
+                                    m != Module.superManagerActivity &&
+                                    m != Module.distributionVehicles) ||
                                 _role == 'admin'))
                           Padding(
                             padding: const EdgeInsets.symmetric(
@@ -608,7 +613,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                       e != Module.overview &&
                       e != Module.products &&
                       ((e != Module.accounts &&
-                              e != Module.superManagerActivity) ||
+                              e != Module.superManagerActivity &&
+                              e != Module.distributionVehicles) ||
                           _role == 'admin')))
                     SizedBox(
                       width: 190,
@@ -882,7 +888,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                     active != Module.warehouses &&
                     active != Module.shiftArchive &&
                     active != Module.accounts &&
-                    active != Module.superManagerActivity)
+                    active != Module.superManagerActivity &&
+                    active != Module.distributionVehicles)
                   FilledButton.icon(
                     onPressed: () => _addDialog(db),
                     icon: const Icon(Icons.add),
@@ -903,7 +910,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                 Module.warehouses,
                 Module.shiftArchive,
                 Module.accounts,
-                Module.superManagerActivity
+                Module.superManagerActivity,
+                Module.distributionVehicles,
               ].contains(active) &&
               !(active == Module.persons && selectedPerson != null) &&
               !(active == Module.employees && selectedEmployee != null))
@@ -942,58 +950,54 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                                                                 .superManagerActivity
                                                         ? const SuperManagerActivityScreen()
                                                         : active ==
-                                                                    Module
-                                                                        .persons &&
-                                                                selectedPerson !=
-                                                                    null
-                                                            ? _personDetails(db)
+                                                                Module
+                                                                    .distributionVehicles
+                                                            ? const DistributionVehiclesScreen()
                                                             : active ==
                                                                         Module
-                                                                            .employees &&
-                                                                    selectedEmployee !=
+                                                                            .persons &&
+                                                                    selectedPerson !=
                                                                         null
-                                                                ? _employeeDetails(
+                                                                ? _personDetails(
                                                                     db)
-                                                                : FutureBuilder<
-                                                                    List<
-                                                                        Map<String,
-                                                                            Object?>>>(
-                                                                    future:
-                                                                        query(
-                                                                            db),
-                                                                    builder:
-                                                                        (context,
-                                                                            s) {
-                                                                      if (s.connectionState ==
-                                                                          ConnectionState
-                                                                              .waiting)
-                                                                        return const Center(
-                                                                            child:
-                                                                                CircularProgressIndicator());
-                                                                      final rows = (s.data ??
-                                                                              [])
-                                                                          .where((r) => r
-                                                                              .values
-                                                                              .any((v) => '$v'.toLowerCase().contains(listSearch.toLowerCase())))
-                                                                          .toList();
-                                                                      if (rows
-                                                                          .isEmpty)
-                                                                        return _empty();
-                                                                      return Column(
-                                                                          children: [
-                                                                            Expanded(
-                                                                                child: ListView.separated(
-                                                                              padding: const EdgeInsets.symmetric(
-                                                                                horizontal: 18,
-                                                                                vertical: 8,
-                                                                              ),
-                                                                              itemCount: rows.length,
-                                                                              separatorBuilder: (_, __) => const SizedBox(height: 5),
-                                                                              itemBuilder: (context, i) => _row(db, rows[i]),
-                                                                            )),
-                                                                          ]);
-                                                                    },
-                                                                  ),
+                                                                : active == Module.employees &&
+                                                                        selectedEmployee !=
+                                                                            null
+                                                                    ? _employeeDetails(
+                                                                        db)
+                                                                    : FutureBuilder<
+                                                                        List<
+                                                                            Map<String,
+                                                                                Object?>>>(
+                                                                        future:
+                                                                            query(db),
+                                                                        builder:
+                                                                            (context,
+                                                                                s) {
+                                                                          if (s.connectionState ==
+                                                                              ConnectionState.waiting)
+                                                                            return const Center(child: CircularProgressIndicator());
+                                                                          final rows = (s.data ?? [])
+                                                                              .where((r) => r.values.any((v) => '$v'.toLowerCase().contains(listSearch.toLowerCase())))
+                                                                              .toList();
+                                                                          if (rows
+                                                                              .isEmpty)
+                                                                            return _empty();
+                                                                          return Column(
+                                                                              children: [
+                                                                                Expanded(
+                                                                                    child: ListView.separated(
+                                                                                  padding: const EdgeInsets.symmetric(
+                                                                                    horizontal: 18,
+                                                                                    vertical: 8,
+                                                                                  ),
+                                                                                  itemCount: rows.length,
+                                                                                  separatorBuilder: (_, __) => const SizedBox(height: 5),
+                                                                                  itemBuilder: (context, i) => _row(db, rows[i]),
+                                                                                )),
+                                                                              ]);
+                                                                        },
+                                                                      ),
           ),
         ],
       );
@@ -1328,6 +1332,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
       if (r['cashbox'] != null && r['cashbox'] != 'MULTI')
         'الصندوق: ${_walletLabel('${r['cashbox']}')}',
       if (r['category'] != null) r['category'],
+      if (r['inventory_quantity'] != null)
+        '${r['inventory_quantity']} لتر من ${r['inventory_warehouse'] ?? 'المستودع'}',
       if (r['created_at'] != null) r['created_at'],
     ].join(' • ');
     final amount = r['total'] ??

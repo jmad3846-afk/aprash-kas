@@ -63,7 +63,7 @@ class UnifiedBalanceService
         $invoices = $invoiceQuery->select('i.*', 'u.role as account_role')->get();
         foreach ($invoices as $invoice) {
             // Mobile worker/station receipts stay in their account wallet until the shift settles.
-            if (in_array($invoice->account_role, ['worker', 'station'], true)) continue;
+            if (in_array($invoice->account_role, ['worker', 'distribution_driver', 'station'], true)) continue;
             if ($applied->has('invoice:' . $invoice->id)) continue;
             $sign = match ($invoice->type) {
                 'sale', 'purchase_return' => 1.0,
@@ -82,7 +82,7 @@ class UnifiedBalanceService
         $includeUnapproved
             ? $voucherQuery->where('v.approval_status', '!=', 'rejected')
             : $voucherQuery->where('v.approval_status', 'approved');
-        foreach ($voucherQuery->whereNotIn('u.role', ['worker', 'station'])->select('v.*')->get() as $voucher) {
+        foreach ($voucherQuery->whereNotIn('u.role', ['worker', 'distribution_driver', 'station'])->select('v.*')->get() as $voucher) {
             if ($applied->has('voucher:' . $voucher->id)) continue;
             $sign = match ($voucher->type) {
                 'income', 'receipt' => 1.0,
@@ -237,6 +237,28 @@ class UnifiedBalanceService
                 $warehouses[$key]['transfer_quantity'] =
                     ($warehouses[$key]['transfer_quantity'] ?? 0.0) + $sign * (float) $transfer->quantity;
             }
+        }
+
+        // Driver inventory expenses reduce fuel stock but never cash. Keep
+        // pending expenses visible to availability checks, and skip records
+        // already represented by a Desktop snapshot to avoid double counting.
+        $inventoryExpenses = DB::table('pending_vouchers as v')
+            ->join('users as u', 'u.id', '=', 'v.account_id')
+            ->join('warehouses as w', 'w.id', '=', 'v.warehouse_id')
+            ->where('u.role', 'distribution_driver')
+            ->where('v.type', 'expense')
+            ->where('v.expense_mode', 'inventory')
+            ->when($includeUnapproved,
+                fn ($query) => $query->where('v.approval_status', '!=', 'rejected'),
+                fn ($query) => $query->where('v.approval_status', 'approved'))
+            ->select('v.id', 'v.quantity', 'v.approval_status', 'w.id as warehouse_id', 'w.external_id', 'w.name')
+            ->get();
+        foreach ($inventoryExpenses as $expense) {
+            if ($applied->has('voucher:' . $expense->id)) continue;
+            $key = (string) ($expense->external_id ?: $expense->warehouse_id);
+            if (! isset($warehouses[$key])) continue;
+            $warehouses[$key]['transfer_quantity'] =
+                (float) ($warehouses[$key]['transfer_quantity'] ?? 0) - (float) $expense->quantity;
         }
 
         $warehouseRows = [];

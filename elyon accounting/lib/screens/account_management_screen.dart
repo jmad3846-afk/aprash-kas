@@ -17,7 +17,7 @@ class _AccountManagementScreenState extends ConsumerState<AccountManagementScree
   String? _error;
   List<Map<String, dynamic>> _accounts = [];
   List<Map<String, dynamic>> _warehouses = [];
-  List<String> _roles = const ['admin', 'station', 'worker', 'super_manager'];
+  List<String> _roles = const ['admin', 'station', 'worker', 'distribution_driver', 'super_manager'];
   final Set<int> _busy = {};
 
   int? _idOf(Object? value) => value is num
@@ -83,6 +83,7 @@ class _AccountManagementScreenState extends ConsumerState<AccountManagementScree
         'admin' => 'مدير',
         'station' => 'محطة / كازية',
         'worker' => 'عامل',
+        'distribution_driver' => 'سائق توزيع',
         'super_manager' => 'المدير الأعلى',
         _ => role,
       };

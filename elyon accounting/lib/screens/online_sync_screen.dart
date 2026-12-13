@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -189,14 +191,53 @@ class _OnlineSyncScreenState extends ConsumerState<OnlineSyncScreen> {
     setState(() => _busy.add('invoice-$id'));
     try {
       await _sync.api.updatePendingInvoice(id, edited);
+      await ref.read(databaseProvider).savePendingServerEdit(
+            serverType: 'invoice',
+            serverId: id,
+            payloadJson: jsonEncode(edited),
+          );
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('تم حفظ تعديلات الفاتورة على السيرفر.')));
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('تم حفظ تعديلات الفاتورة على السيرفر.')));
       await _loadPending();
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('تعذر حفظ التعديل: $e'), backgroundColor: Colors.red));
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text('تعذر حفظ التعديل: $e'), backgroundColor: Colors.red));
     } finally {
       if (mounted) setState(() => _busy.remove('invoice-$id'));
+    }
+  }
+
+  Future<void> _editVoucher(Map<String, dynamic> voucher) async {
+    final edited = await showDialog<Map<String, dynamic>>(
+      context: context,
+      builder: (_) => _EditPendingVoucherDialog(voucher: voucher),
+    );
+    if (edited == null || !mounted) return;
+    final id = _asInt(voucher['id']);
+    if (id == null) return;
+    setState(() => _busy.add('voucher-$id'));
+    try {
+      await _sync.api.updatePendingVoucher(id, edited);
+      await ref.read(databaseProvider).savePendingServerEdit(
+            serverType: 'voucher',
+            serverId: id,
+            payloadJson: jsonEncode(edited),
+          );
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('تم حفظ تعديلات السند على السيرفر.')),
+      );
+      await _loadPending();
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text('تعذر حفظ التعديل: $e'),
+        backgroundColor: Colors.red,
+      ));
+    } finally {
+      if (mounted) setState(() => _busy.remove('voucher-$id'));
     }
   }
 
@@ -302,6 +343,56 @@ class _OnlineSyncScreenState extends ConsumerState<OnlineSyncScreen> {
     }
   }
 
+  Future<void> _editWarehouseTransfer(Map<String, dynamic> transfer) async {
+    final id = _asInt(transfer['id']);
+    if (id == null) return;
+    setState(() => _busy.add('warehouse-transfer-$id'));
+    try {
+      final response = await _sync.api.fetchDesktopWarehouses();
+      final warehouses = (response['warehouses'] as List? ?? const [])
+          .whereType<Map>()
+          .map((row) => Map<String, dynamic>.from(row))
+          .toList();
+      for (final relationKey in ['from_warehouse', 'to_warehouse']) {
+        final relation = transfer[relationKey];
+        if (relation is! Map) continue;
+        final row = Map<String, dynamic>.from(relation);
+        final warehouseId = _asInt(row['id']);
+        if (warehouseId != null &&
+            !warehouses
+                .any((warehouse) => _asInt(warehouse['id']) == warehouseId)) {
+          warehouses.add(row);
+        }
+      }
+      if (!mounted) return;
+      final edited = await showDialog<Map<String, dynamic>>(
+        context: context,
+        builder: (_) => _EditWarehouseTransferDialog(
+          transfer: transfer,
+          warehouses: warehouses,
+        ),
+      );
+      if (edited == null || !mounted) return;
+      final updated = await _sync.api.updateWarehouseTransfer(id, edited);
+      final savedTransfer =
+          Map<String, dynamic>.from(updated['transfer'] as Map);
+      await _sync.reconcileWarehouseTransfer(savedTransfer);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text('تم تعديل النقل وتحديث رصيد المستودعين.'),
+      ));
+      await _loadPending();
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text('تعذر تعديل النقل: $e'),
+        backgroundColor: Colors.red,
+      ));
+    } finally {
+      if (mounted) setState(() => _busy.remove('warehouse-transfer-$id'));
+    }
+  }
+
   Future<void> _reject(String type, int id, String label) async {
     final confirmed = await _confirm(
       title: 'رفض $label',
@@ -310,6 +401,9 @@ class _OnlineSyncScreenState extends ConsumerState<OnlineSyncScreen> {
     if (confirmed != true) return;
     try {
       await _sync.rejectMovement(type, id);
+      if (type == 'invoice' || type == 'voucher') {
+        await ref.read(databaseProvider).clearPendingServerEdit(type, id);
+      }
       if (!mounted) return;
       ScaffoldMessenger.of(context)
           .showSnackBar(const SnackBar(content: Text('تم الرفض')));
@@ -660,9 +754,11 @@ class _OnlineSyncScreenState extends ConsumerState<OnlineSyncScreen> {
                     busy: _busy,
                     onApproveInvoice: _approveInvoice,
                     onEditInvoice: _editInvoice,
+                    onEditVoucher: _editVoucher,
                     onApproveVoucher: _approveVoucher,
                     onApproveShift: _approveShift,
                     onApproveTransfer: _approveTransfer,
+                    onEditWarehouseTransfer: _editWarehouseTransfer,
                     onReject: _reject,
                     onApproveAll: () => _approveAll(a),
                   ),
@@ -735,8 +831,10 @@ class _AccountPendingView extends StatelessWidget {
   final Future<void> Function(Map<String, dynamic>) onApproveInvoice;
   final Future<void> Function(Map<String, dynamic>) onEditInvoice;
   final Future<void> Function(Map<String, dynamic>) onApproveVoucher;
+  final Future<void> Function(Map<String, dynamic>) onEditVoucher;
   final Future<void> Function(Map<String, dynamic>) onApproveShift;
   final Future<void> Function(Map<String, dynamic>) onApproveTransfer;
+  final Future<void> Function(Map<String, dynamic>) onEditWarehouseTransfer;
   final Future<void> Function(String, int, String) onReject;
   final VoidCallback onApproveAll;
 
@@ -746,8 +844,10 @@ class _AccountPendingView extends StatelessWidget {
     required this.onApproveInvoice,
     required this.onEditInvoice,
     required this.onApproveVoucher,
+    required this.onEditVoucher,
     required this.onApproveShift,
     required this.onApproveTransfer,
+    required this.onEditWarehouseTransfer,
     required this.onReject,
     required this.onApproveAll,
   });
@@ -762,6 +862,10 @@ class _AccountPendingView extends StatelessWidget {
         (account['shifts'] as List? ?? []).cast<Map<String, dynamic>>();
     final transfers =
         (account['transfers'] as List? ?? []).cast<Map<String, dynamic>>();
+    final accountInfo = account['account'] is Map
+        ? Map<String, dynamic>.from(account['account'] as Map)
+        : const <String, dynamic>{};
+    final driverAccount = accountInfo['role'] == 'distribution_driver';
 
     final visibleShiftIds =
         shifts.map((shift) => _asInt(shift['id'])).whereType<int>().toSet();
@@ -829,6 +933,8 @@ class _AccountPendingView extends StatelessWidget {
                 _VoucherCard(
                   voucher: vou,
                   busy: busy.contains('voucher-${vou['id']}'),
+                  canEdit: driverAccount,
+                  onEdit: () => onEditVoucher(vou),
                   onApprove: () => onApproveVoucher(vou),
                   onReject: () =>
                       onReject('voucher', _asInt(vou['id']) ?? 0, 'السند'),
@@ -855,6 +961,8 @@ class _AccountPendingView extends StatelessWidget {
                       _VoucherCard(
                         voucher: vou,
                         busy: busy.contains('voucher-${vou['id']}'),
+                        canEdit: driverAccount,
+                        onEdit: () => onEditVoucher(vou),
                         onApprove: () => onApproveVoucher(vou),
                         onReject: () => onReject(
                             'voucher', _asInt(vou['id']) ?? 0, 'السند'),
@@ -872,7 +980,14 @@ class _AccountPendingView extends StatelessWidget {
                         in (sh['warehouse_transfers'] as List? ?? const [])
                             .whereType<Map>()
                             .map((row) => Map<String, dynamic>.from(row)))
-                      _WarehouseTransferCard(transfer: warehouseTransfer),
+                      _WarehouseTransferCard(
+                        transfer: warehouseTransfer,
+                        busy: busy.contains(
+                          'warehouse-transfer-${warehouseTransfer['id']}',
+                        ),
+                        onEdit: () =>
+                            onEditWarehouseTransfer(warehouseTransfer),
+                      ),
                   ],
                   accountInfo:
                       account['account'] as Map<String, dynamic>? ?? const {},
@@ -1108,8 +1223,16 @@ class _ShiftCard extends StatelessWidget {
                       '${_number(sales['USD'])} USD',
                       Icons.attach_money_rounded
                     ),
-                    ('إجمالي المباع مازوت', '${_number(shift['sold_mazout'], decimals: 3)} لتر', Icons.local_gas_station_outlined),
-                    ('إجمالي المباع بنزين', '${_number(shift['sold_benzine'], decimals: 3)} لتر', Icons.local_gas_station_rounded),
+                    (
+                      'إجمالي المباع مازوت',
+                      '${_number(shift['sold_mazout'], decimals: 3)} لتر',
+                      Icons.local_gas_station_outlined
+                    ),
+                    (
+                      'إجمالي المباع بنزين',
+                      '${_number(shift['sold_benzine'], decimals: 3)} لتر',
+                      Icons.local_gas_station_rounded
+                    ),
                   ];
                   return Wrap(
                     spacing: 8,
@@ -1459,9 +1582,149 @@ class _TransferCard extends StatelessWidget {
   }
 }
 
+class _EditWarehouseTransferDialog extends StatefulWidget {
+  final Map<String, dynamic> transfer;
+  final List<Map<String, dynamic>> warehouses;
+
+  const _EditWarehouseTransferDialog({
+    required this.transfer,
+    required this.warehouses,
+  });
+
+  @override
+  State<_EditWarehouseTransferDialog> createState() =>
+      _EditWarehouseTransferDialogState();
+}
+
+class _EditWarehouseTransferDialogState
+    extends State<_EditWarehouseTransferDialog> {
+  final _form = GlobalKey<FormState>();
+  late final TextEditingController _quantity;
+  late final TextEditingController _notes;
+  int? _fromId;
+  int? _toId;
+
+  @override
+  void initState() {
+    super.initState();
+    final transfer = widget.transfer;
+    final from = transfer['from_warehouse'] is Map
+        ? Map<String, dynamic>.from(transfer['from_warehouse'] as Map)
+        : <String, dynamic>{};
+    final to = transfer['to_warehouse'] is Map
+        ? Map<String, dynamic>.from(transfer['to_warehouse'] as Map)
+        : <String, dynamic>{};
+    _fromId = _asInt(transfer['from_warehouse_id'] ?? from['id']);
+    _toId = _asInt(transfer['to_warehouse_id'] ?? to['id']);
+    _quantity =
+        TextEditingController(text: '${_asNum(transfer['quantity']) ?? ''}');
+    _notes = TextEditingController(text: '${transfer['notes'] ?? ''}');
+  }
+
+  @override
+  void dispose() {
+    _quantity.dispose();
+    _notes.dispose();
+    super.dispose();
+  }
+
+  void _save() {
+    if (!_form.currentState!.validate()) return;
+    final quantity = _asNum(_quantity.text);
+    if (_fromId == null ||
+        _toId == null ||
+        _fromId == _toId ||
+        quantity == null ||
+        !quantity.isFinite ||
+        quantity <= 0) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text('اختر مستودعين مختلفين وأدخل كمية لترات صحيحة.'),
+      ));
+      return;
+    }
+    Navigator.pop(context, {
+      'from_warehouse_id': _fromId,
+      'to_warehouse_id': _toId,
+      'quantity': quantity,
+      'notes': _notes.text.trim(),
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+        title: const Text('تعديل نقل بين المستودعات'),
+        content: SizedBox(
+          width: 440,
+          child: Form(
+            key: _form,
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              DropdownButtonFormField<int>(
+                value: _fromId,
+                decoration: const InputDecoration(labelText: 'من مستودع'),
+                items: widget.warehouses
+                    .map((warehouse) => DropdownMenuItem(
+                          value: _asInt(warehouse['id']),
+                          child: Text('${warehouse['name'] ?? 'مستودع'}'),
+                        ))
+                    .toList(),
+                onChanged: (value) => setState(() => _fromId = value),
+                validator: (value) =>
+                    value == null ? 'اختر المستودع المصدر' : null,
+              ),
+              const SizedBox(height: 10),
+              DropdownButtonFormField<int>(
+                value: _toId,
+                decoration: const InputDecoration(labelText: 'إلى مستودع'),
+                items: widget.warehouses
+                    .map((warehouse) => DropdownMenuItem(
+                          value: _asInt(warehouse['id']),
+                          child: Text('${warehouse['name'] ?? 'مستودع'}'),
+                        ))
+                    .toList(),
+                onChanged: (value) => setState(() => _toId = value),
+                validator: (value) =>
+                    value == null ? 'اختر المستودع الوجهة' : null,
+              ),
+              const SizedBox(height: 10),
+              TextFormField(
+                controller: _quantity,
+                decoration: const InputDecoration(labelText: 'كمية الليترات'),
+                keyboardType:
+                    const TextInputType.numberWithOptions(decimal: true),
+                validator: (value) {
+                  final number = _asNum(value);
+                  return number == null || !number.isFinite || number <= 0
+                      ? 'أدخل كمية صحيحة أكبر من صفر'
+                      : null;
+                },
+              ),
+              const SizedBox(height: 10),
+              TextFormField(
+                controller: _notes,
+                decoration: const InputDecoration(labelText: 'ملاحظات'),
+                maxLines: 2,
+              ),
+            ]),
+          ),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('إلغاء')),
+          FilledButton(onPressed: _save, child: const Text('حفظ التعديل')),
+        ],
+      );
+}
+
 class _WarehouseTransferCard extends StatelessWidget {
   final Map<String, dynamic> transfer;
-  const _WarehouseTransferCard({required this.transfer});
+  final bool busy;
+  final VoidCallback onEdit;
+  const _WarehouseTransferCard({
+    required this.transfer,
+    required this.busy,
+    required this.onEdit,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -1474,7 +1737,10 @@ class _WarehouseTransferCard extends StatelessWidget {
     final quantity = _asNum(transfer['quantity']) ?? 0;
     return Card(
       margin: const EdgeInsets.symmetric(vertical: 5),
-      color: Theme.of(context).colorScheme.tertiaryContainer.withValues(alpha: .28),
+      color: Theme.of(context)
+          .colorScheme
+          .tertiaryContainer
+          .withValues(alpha: .28),
       child: ListTile(
         leading: const Icon(Icons.swap_horiz_rounded),
         title: const Text('نقل مخزون بين مستودعين',
@@ -1484,7 +1750,20 @@ class _WarehouseTransferCard extends StatelessWidget {
           ' • ${quantity.toStringAsFixed(3)} لتر'
           '${(transfer['notes'] ?? '').toString().trim().isEmpty ? '' : '\n${transfer['notes']}'}',
         ),
-        trailing: const Chip(label: Text('معتمد تلقائياً')),
+        trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+          const Chip(label: Text('معتمد تلقائياً')),
+          IconButton(
+            tooltip: 'تعديل النقل',
+            onPressed: busy ? null : onEdit,
+            icon: busy
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.edit_outlined),
+          ),
+        ]),
       ),
     );
   }
@@ -1519,7 +1798,8 @@ class _EditPendingInvoiceDialog extends StatefulWidget {
   const _EditPendingInvoiceDialog({required this.invoice});
 
   @override
-  State<_EditPendingInvoiceDialog> createState() => _EditPendingInvoiceDialogState();
+  State<_EditPendingInvoiceDialog> createState() =>
+      _EditPendingInvoiceDialogState();
 }
 
 class _EditPendingInvoiceDialogState extends State<_EditPendingInvoiceDialog> {
@@ -1535,20 +1815,41 @@ class _EditPendingInvoiceDialogState extends State<_EditPendingInvoiceDialog> {
   @override
   void initState() {
     super.initState();
-    _items = (widget.invoice['items'] as List? ?? []).whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
-    _quantities = _items.map((e) => TextEditingController(text: '${e['quantity'] ?? 0}')).toList();
-    final priceKey = '${widget.invoice['currency']}' == 'USD' ? 'unit_price_usd' : 'unit_price';
-    _prices = _items.map((e) => TextEditingController(text: '${e[priceKey] ?? e['unit_price'] ?? 0}')).toList();
+    _items = (widget.invoice['items'] as List? ?? [])
+        .whereType<Map>()
+        .map((e) => Map<String, dynamic>.from(e))
+        .toList();
+    _quantities = _items
+        .map((e) => TextEditingController(text: '${e['quantity'] ?? 0}'))
+        .toList();
+    final priceKey = '${widget.invoice['currency']}' == 'USD'
+        ? 'unit_price_usd'
+        : 'unit_price';
+    _prices = _items
+        .map((e) => TextEditingController(
+            text: '${e[priceKey] ?? e['unit_price'] ?? 0}'))
+        .toList();
     _notes = TextEditingController(text: '${widget.invoice['notes'] ?? ''}');
-    _warehouse = TextEditingController(text: '${widget.invoice['warehouse_external_id'] ?? ''}');
+    _warehouse = TextEditingController(
+        text: '${widget.invoice['warehouse_external_id'] ?? ''}');
     _party = TextEditingController(text: '${widget.invoice['party_id'] ?? ''}');
-    _cashbox = TextEditingController(text: '${widget.invoice['cashbox'] ?? ''}');
+    _cashbox =
+        TextEditingController(text: '${widget.invoice['cashbox'] ?? ''}');
     _payment = '${widget.invoice['payment_type'] ?? 'cash'}';
   }
 
   @override
   void dispose() {
-    for (final c in [..._quantities, ..._prices, _notes, _warehouse, _party, _cashbox]) { c.dispose(); }
+    for (final c in [
+      ..._quantities,
+      ..._prices,
+      _notes,
+      _warehouse,
+      _party,
+      _cashbox
+    ]) {
+      c.dispose();
+    }
     super.dispose();
   }
 
@@ -1558,10 +1859,21 @@ class _EditPendingInvoiceDialogState extends State<_EditPendingInvoiceDialog> {
       final qty = double.tryParse(_quantities[i].text.trim());
       final price = double.tryParse(_prices[i].text.trim());
       if (qty == null || qty <= 0 || price == null || price < 0) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('تحقق من الكمية وسعر الوحدة لكل بند.')));
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content: Text('تحقق من الكمية وسعر الوحدة لكل بند.')));
         return;
       }
-      lines.add({'item_id': _asInt(_items[i]['item_id']), 'item_name': _items[i]['item_name'] ?? '', 'quantity': qty, 'unit_price': price, 'unit_price_usd': '${widget.invoice['currency']}' == 'USD' ? price : _asNum(_items[i]['unit_price_usd']), 'warehouse_external_id': _asInt(_warehouse.text) ?? _asInt(_items[i]['warehouse_external_id'])});
+      lines.add({
+        'item_id': _asInt(_items[i]['item_id']),
+        'item_name': _items[i]['item_name'] ?? '',
+        'quantity': qty,
+        'unit_price': price,
+        'unit_price_usd': '${widget.invoice['currency']}' == 'USD'
+            ? price
+            : _asNum(_items[i]['unit_price_usd']),
+        'warehouse_external_id': _asInt(_warehouse.text) ??
+            _asInt(_items[i]['warehouse_external_id'])
+      });
     }
     final warehouseId = _asInt(_warehouse.text);
     Navigator.pop(context, {
@@ -1577,17 +1889,70 @@ class _EditPendingInvoiceDialogState extends State<_EditPendingInvoiceDialog> {
 
   @override
   Widget build(BuildContext context) => AlertDialog(
-    title: const Text('تعديل الفاتورة المعلقة'),
-    content: SizedBox(width: 520, child: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [
-      DropdownButtonFormField<String>(value: _payment, decoration: const InputDecoration(labelText: 'نوع الدفع'), items: const [DropdownMenuItem(value: 'cash', child: Text('نقدي')), DropdownMenuItem(value: 'credit', child: Text('آجل'))], onChanged: (v) => setState(() => _payment = v ?? 'cash')),
-      TextField(controller: _warehouse, decoration: const InputDecoration(labelText: 'رقم المستودع (المعرّف الخارجي)'), keyboardType: TextInputType.number),
-      TextField(controller: _party, decoration: const InputDecoration(labelText: 'رقم العميل/المورد'), keyboardType: TextInputType.number),
-      TextField(controller: _cashbox, decoration: const InputDecoration(labelText: 'رمز الصندوق'),),
-      TextField(controller: _notes, decoration: const InputDecoration(labelText: 'ملاحظات')),
-      for (var i = 0; i < _items.length; i++) Card(child: Padding(padding: const EdgeInsets.all(8), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text('${_items[i]['item_name'] ?? 'بند'}'), Row(children: [Expanded(child: TextField(controller: _quantities[i], decoration: const InputDecoration(labelText: 'الكمية'), keyboardType: const TextInputType.numberWithOptions(decimal: true))), const SizedBox(width: 12), Expanded(child: TextField(controller: _prices[i], decoration: const InputDecoration(labelText: 'سعر الوحدة'), keyboardType: const TextInputType.numberWithOptions(decimal: true)))] )]))),
-    ]))),
-    actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('إلغاء')), FilledButton(onPressed: _save, child: const Text('حفظ التعديلات'))],
-  );
+        title: const Text('تعديل الفاتورة المعلقة'),
+        content: SizedBox(
+            width: 520,
+            child: SingleChildScrollView(
+                child: Column(mainAxisSize: MainAxisSize.min, children: [
+              DropdownButtonFormField<String>(
+                  value: _payment,
+                  decoration: const InputDecoration(labelText: 'نوع الدفع'),
+                  items: const [
+                    DropdownMenuItem(value: 'cash', child: Text('نقدي')),
+                    DropdownMenuItem(value: 'credit', child: Text('آجل'))
+                  ],
+                  onChanged: (v) => setState(() => _payment = v ?? 'cash')),
+              TextField(
+                  controller: _warehouse,
+                  decoration: const InputDecoration(
+                      labelText: 'رقم المستودع (المعرّف الخارجي)'),
+                  keyboardType: TextInputType.number),
+              TextField(
+                  controller: _party,
+                  decoration:
+                      const InputDecoration(labelText: 'رقم العميل/المورد'),
+                  keyboardType: TextInputType.number),
+              TextField(
+                controller: _cashbox,
+                decoration: const InputDecoration(labelText: 'رمز الصندوق'),
+              ),
+              TextField(
+                  controller: _notes,
+                  decoration: const InputDecoration(labelText: 'ملاحظات')),
+              for (var i = 0; i < _items.length; i++)
+                Card(
+                    child: Padding(
+                        padding: const EdgeInsets.all(8),
+                        child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text('${_items[i]['item_name'] ?? 'بند'}'),
+                              Row(children: [
+                                Expanded(
+                                    child: TextField(
+                                        controller: _quantities[i],
+                                        decoration: const InputDecoration(
+                                            labelText: 'الكمية'),
+                                        keyboardType: const TextInputType
+                                            .numberWithOptions(decimal: true))),
+                                const SizedBox(width: 12),
+                                Expanded(
+                                    child: TextField(
+                                        controller: _prices[i],
+                                        decoration: const InputDecoration(
+                                            labelText: 'سعر الوحدة'),
+                                        keyboardType: const TextInputType
+                                            .numberWithOptions(decimal: true)))
+                              ])
+                            ]))),
+            ]))),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('إلغاء')),
+          FilledButton(onPressed: _save, child: const Text('حفظ التعديلات'))
+        ],
+      );
 }
 
 class _InvoiceCard extends StatelessWidget {
@@ -1636,7 +2001,12 @@ class _InvoiceCard extends StatelessWidget {
     final credit = paymentType == 'credit';
     return Card(
       color: credit ? Colors.deepOrange.withValues(alpha: .045) : null,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12), side: BorderSide(color: credit ? Colors.deepOrange.withValues(alpha: .32) : Theme.of(context).colorScheme.outlineVariant)),
+      shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(12),
+          side: BorderSide(
+              color: credit
+                  ? Colors.deepOrange.withValues(alpha: .32)
+                  : Theme.of(context).colorScheme.outlineVariant)),
       margin: const EdgeInsets.only(bottom: 10),
       child: Padding(
         padding: const EdgeInsets.all(12),
@@ -1712,7 +2082,10 @@ class _InvoiceCard extends StatelessWidget {
             const SizedBox(height: 10),
             Row(
               children: [
-                OutlinedButton.icon(onPressed: busy ? null : onEdit, icon: const Icon(Icons.edit_outlined, size: 18), label: const Text('تعديل')),
+                OutlinedButton.icon(
+                    onPressed: busy ? null : onEdit,
+                    icon: const Icon(Icons.edit_outlined, size: 18),
+                    label: const Text('تعديل')),
                 const SizedBox(width: 8),
                 Expanded(
                   child: FilledButton.icon(
@@ -1746,15 +2119,199 @@ class _InvoiceCard extends StatelessWidget {
 
 // ===== بطاقة سند =====
 
+class _EditPendingVoucherDialog extends StatefulWidget {
+  final Map<String, dynamic> voucher;
+  const _EditPendingVoucherDialog({required this.voucher});
+
+  @override
+  State<_EditPendingVoucherDialog> createState() =>
+      _EditPendingVoucherDialogState();
+}
+
+class _EditPendingVoucherDialogState extends State<_EditPendingVoucherDialog> {
+  final _form = GlobalKey<FormState>();
+  late final TextEditingController _amount;
+  late final TextEditingController _quantity;
+  late final TextEditingController _warehouse;
+  late final TextEditingController _party;
+  late final TextEditingController _notes;
+  late final TextEditingController _date;
+  late final TextEditingController _cashbox;
+  late String _currency;
+  late String _mode;
+
+  @override
+  void initState() {
+    super.initState();
+    final voucher = widget.voucher;
+    _amount = TextEditingController(text: '${_asNum(voucher['amount']) ?? 0}');
+    _quantity =
+        TextEditingController(text: '${_asNum(voucher['quantity']) ?? ''}');
+    _warehouse =
+        TextEditingController(text: '${voucher['warehouse_id'] ?? ''}');
+    _party = TextEditingController(text: '${voucher['party_id'] ?? ''}');
+    _notes = TextEditingController(text: '${voucher['notes'] ?? ''}');
+    final rawDate = '${voucher['voucher_date'] ?? ''}';
+    _date = TextEditingController(
+        text: rawDate.length >= 10 ? rawDate.substring(0, 10) : rawDate);
+    _currency = '${voucher['currency'] ?? 'SYP'}';
+    _cashbox =
+        TextEditingController(text: '${voucher['cashbox'] ?? 'GENERAL_SYP'}');
+    _mode = '${voucher['expense_mode'] ?? 'money'}';
+  }
+
+  @override
+  void dispose() {
+    for (final controller in [
+      _amount,
+      _quantity,
+      _warehouse,
+      _party,
+      _notes,
+      _date,
+      _cashbox
+    ]) {
+      controller.dispose();
+    }
+    super.dispose();
+  }
+
+  void _save() {
+    if (!_form.currentState!.validate()) return;
+    final inventory = _mode == 'inventory';
+    final amount = inventory ? 0.0 : double.tryParse(_amount.text.trim());
+    final quantity = inventory ? double.tryParse(_quantity.text.trim()) : null;
+    if ((!inventory && (amount == null || !amount.isFinite || amount <= 0)) ||
+        (inventory &&
+            (quantity == null ||
+                !quantity.isFinite ||
+                quantity <= 0 ||
+                _asInt(_warehouse.text) == null))) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('تحقق من المبلغ أو كمية المخزون والمستودع.')));
+      return;
+    }
+    Navigator.pop(context, {
+      'amount': amount ?? 0,
+      'currency': _currency,
+      'cashbox': _cashbox.text.trim(),
+      'party_id': _asInt(_party.text),
+      'notes': _notes.text.trim(),
+      'voucher_date': _date.text.trim().isEmpty ? null : _date.text.trim(),
+      'expense_mode': _mode,
+      'quantity': quantity,
+      'warehouse_id': inventory ? _asInt(_warehouse.text) : null,
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+        title: const Text('تعديل سند سائق التوزيع قبل الاعتماد'),
+        content: SizedBox(
+          width: 500,
+          child: Form(
+            key: _form,
+            child: SingleChildScrollView(
+              child: Column(mainAxisSize: MainAxisSize.min, children: [
+                if (widget.voucher['type'] == 'expense')
+                  DropdownButtonFormField<String>(
+                    value: _mode,
+                    decoration: const InputDecoration(labelText: 'نوع المصروف'),
+                    items: const [
+                      DropdownMenuItem(
+                          value: 'money', child: Text('مصروف عام (مصاري)')),
+                      DropdownMenuItem(
+                          value: 'inventory',
+                          child: Text('مصروف من المخزون (لترات)')),
+                    ],
+                    onChanged: (value) =>
+                        setState(() => _mode = value ?? 'money'),
+                  ),
+                if (_mode == 'inventory') ...[
+                  TextFormField(
+                      controller: _quantity,
+                      decoration:
+                          const InputDecoration(labelText: 'الكمية باللتر'),
+                      keyboardType:
+                          const TextInputType.numberWithOptions(decimal: true),
+                      validator: (value) {
+                        final number = double.tryParse((value ?? '').trim());
+                        return number == null || !number.isFinite || number <= 0
+                            ? 'أدخل كمية صحيحة'
+                            : null;
+                      }),
+                  TextFormField(
+                      controller: _warehouse,
+                      decoration:
+                          const InputDecoration(labelText: 'معرّف المستودع'),
+                      keyboardType: TextInputType.number,
+                      validator: (value) =>
+                          _asInt(value) == null ? 'أدخل معرّف المستودع' : null),
+                ] else
+                  TextFormField(
+                      controller: _amount,
+                      decoration: const InputDecoration(labelText: 'المبلغ'),
+                      keyboardType:
+                          const TextInputType.numberWithOptions(decimal: true),
+                      validator: (value) {
+                        final number = double.tryParse((value ?? '').trim());
+                        return number == null || !number.isFinite || number <= 0
+                            ? 'أدخل مبلغاً صحيحاً'
+                            : null;
+                      }),
+                DropdownButtonFormField<String>(
+                  value: _currency,
+                  decoration: const InputDecoration(labelText: 'العملة'),
+                  items: const [
+                    DropdownMenuItem(value: 'SYP', child: Text('SYP')),
+                    DropdownMenuItem(value: 'USD', child: Text('USD'))
+                  ],
+                  onChanged: (value) =>
+                      setState(() => _currency = value ?? 'SYP'),
+                ),
+                TextFormField(
+                    controller: _cashbox,
+                    decoration:
+                        const InputDecoration(labelText: 'رمز الصندوق')),
+                TextFormField(
+                    controller: _party,
+                    decoration: const InputDecoration(
+                        labelText: 'معرّف الطرف (اختياري)'),
+                    keyboardType: TextInputType.number),
+                TextFormField(
+                    controller: _date,
+                    decoration: const InputDecoration(
+                        labelText: 'التاريخ (YYYY-MM-DD)')),
+                TextFormField(
+                    controller: _notes,
+                    decoration: const InputDecoration(labelText: 'ملاحظات'),
+                    maxLines: 2),
+              ]),
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('إلغاء')),
+          FilledButton(onPressed: _save, child: const Text('حفظ التعديلات')),
+        ],
+      );
+}
+
 class _VoucherCard extends StatelessWidget {
   final Map<String, dynamic> voucher;
   final bool busy;
+  final bool canEdit;
+  final VoidCallback onEdit;
   final VoidCallback onApprove;
   final VoidCallback onReject;
 
   const _VoucherCard({
     required this.voucher,
     required this.busy,
+    required this.canEdit,
+    required this.onEdit,
     required this.onApprove,
     required this.onReject,
   });
@@ -1783,6 +2340,7 @@ class _VoucherCard extends StatelessWidget {
     final amount = _asNum(voucher['amount'])?.toDouble() ?? 0;
     final date = '${voucher['voucher_date'] ?? voucher['created_at'] ?? ''}';
     final notes = '${voucher['notes'] ?? ''}'.trim();
+    final inventoryExpense = voucher['expense_mode'] == 'inventory';
 
     return Card(
       margin: const EdgeInsets.only(bottom: 10),
@@ -1824,6 +2382,12 @@ class _VoucherCard extends StatelessWidget {
                 _MetaChip(
                     icon: Icons.calendar_today,
                     label: date.length > 10 ? date.substring(0, 10) : date),
+                if (inventoryExpense)
+                  _MetaChip(
+                    icon: Icons.local_gas_station_outlined,
+                    label:
+                        '${_asNum(voucher['quantity'])?.toStringAsFixed(3) ?? '0.000'} لتر • ${((voucher['warehouse'] as Map?)?['name'] ?? 'مستودع')}',
+                  ),
               ],
             ),
             if (notes.isNotEmpty) ...[
@@ -1834,6 +2398,14 @@ class _VoucherCard extends StatelessWidget {
             const SizedBox(height: 10),
             Row(
               children: [
+                if (canEdit) ...[
+                  OutlinedButton.icon(
+                    onPressed: busy ? null : onEdit,
+                    icon: const Icon(Icons.edit_outlined, size: 18),
+                    label: const Text('تعديل'),
+                  ),
+                  const SizedBox(width: 8),
+                ],
                 Expanded(
                   child: FilledButton.icon(
                     onPressed: busy ? null : onApprove,

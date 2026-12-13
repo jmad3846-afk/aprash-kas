@@ -87,7 +87,9 @@ class LocalDb {
   }
 
   static Future<void> saveWalletSnapshot(
-      int? accountId, List<Map<String, dynamic>> rows) async {
+    int? accountId,
+    List<Map<String, dynamic>> rows,
+  ) async {
     if (accountId == null) return;
     await _settings.put('wallet_snapshot_$accountId', jsonEncode(rows));
   }
@@ -143,37 +145,46 @@ class LocalDb {
       _movements.put(movement.uuid, movement.toJson());
 
   static Future<void> claimUnownedRecords(int accountId) async {
-    for (final movement in getMovements().where((row) => row.ownerAccountId == null)) {
+    for (final movement in getMovements().where(
+      (row) => row.ownerAccountId == null,
+    )) {
       await saveMovement(movement.copyWith(ownerAccountId: accountId));
     }
-    for (final shift in getShifts().where((row) => row.ownerAccountId == null)) {
+    for (final shift in getShifts().where(
+      (row) => row.ownerAccountId == null,
+    )) {
       await saveShift(shift.copyWith(ownerAccountId: accountId));
     }
-    for (final transfer in getWarehouseTransfers()
-        .where((row) => row.ownerAccountId == null)) {
+    for (final transfer in getWarehouseTransfers().where(
+      (row) => row.ownerAccountId == null,
+    )) {
       await saveWarehouseTransfer(transfer.copyWith(ownerAccountId: accountId));
     }
     final transfers = Hive.box(walletTransfersBox);
     for (final key in transfers.keys.toList()) {
       final raw = transfers.get(key);
       if (raw is Map && raw['account_id'] == null) {
-        await transfers.put(key, {...Map<String, dynamic>.from(raw), 'account_id': accountId});
+        await transfers.put(key, {
+          ...Map<String, dynamic>.from(raw),
+          'account_id': accountId,
+        });
       }
     }
   }
 
   static Future<void> deleteMovement(String uuid) => _movements.delete(uuid);
 
-  static int get pendingCount => _movements.values
-      .where((e) =>
-          (e as Map)['sync_status'] == Movement.statusPending)
-      .length +
+  static int get pendingCount =>
+      _movements.values
+          .where((e) => (e as Map)['sync_status'] == Movement.statusPending)
+          .length +
       Hive.box(warehouseTransfersBox).values
-          .where((e) => (e as Map)['sync_status'] == WarehouseTransfer.statusPending)
+          .where(
+            (e) => (e as Map)['sync_status'] == WarehouseTransfer.statusPending,
+          )
           .length +
       Hive.box(shiftsBox).values
-          .where((e) =>
-              (e as Map)['sync_status'] == Movement.statusPending)
+          .where((e) => (e as Map)['sync_status'] == Movement.statusPending)
           .length +
       Hive.box(walletTransfersBox).length;
 
@@ -195,9 +206,12 @@ class LocalDb {
       final row = value as Map;
       return row['account_id'] == accountId;
     }).length;
-    final warehouseTransfers = Hive.box(warehouseTransfersBox).values.where((value) {
+    final warehouseTransfers = Hive.box(warehouseTransfersBox).values.where((
+      value,
+    ) {
       final row = value as Map;
-      return belongsTo(row) && row['sync_status'] == WarehouseTransfer.statusPending;
+      return belongsTo(row) &&
+          row['sync_status'] == WarehouseTransfer.statusPending;
     }).length;
     return movements + shifts + transfers + warehouseTransfers;
   }
@@ -222,8 +236,11 @@ class LocalDb {
 
   static List<WarehouseTransfer> getWarehouseTransfers() =>
       Hive.box(warehouseTransfersBox).values
-          .map((row) => WarehouseTransfer.fromJson(
-              Map<String, dynamic>.from(row as Map)))
+          .map(
+            (row) => WarehouseTransfer.fromJson(
+              Map<String, dynamic>.from(row as Map),
+            ),
+          )
           .toList()
         ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
 
@@ -237,7 +254,9 @@ class LocalDb {
   /// such as prices and exact type. Pending local invoices remain deltas over
   /// this baseline when offline.
   static Future<void> saveWarehouseSnapshot(List<Map> snapshot) async {
-    final incoming = snapshot.map((row) => Map<String, dynamic>.from(row)).toList();
+    final incoming = snapshot
+        .map((row) => Map<String, dynamic>.from(row))
+        .toList();
     final next = <Warehouse>[];
     for (final warehouse in getWarehouses()) {
       Map<String, dynamic>? row;
@@ -258,12 +277,14 @@ class LocalDb {
         final quantity = rawQuantity is num
             ? rawQuantity.toDouble()
             : double.tryParse('$rawQuantity') ?? warehouse.quantity;
-        next.add(warehouse.copyWith(
-          quantity: quantity,
-          type: row['type']?.toString().trim().isNotEmpty == true
-              ? row['type'].toString().trim()
-              : warehouse.type,
-        ));
+        next.add(
+          warehouse.copyWith(
+            quantity: quantity,
+            type: row['type']?.toString().trim().isNotEmpty == true
+                ? row['type'].toString().trim()
+                : warehouse.type,
+          ),
+        );
       }
     }
     await saveWarehouses(next);
@@ -271,14 +292,23 @@ class LocalDb {
 
   /// المتاح محلياً = آخر كمية معتمدة من الخادم + تأثير الفواتير التي لم
   /// تُزامن بعد. الفواتير المتزامنة تبقى معلقة للموافقة ولا تخصم مبكراً.
-  static double availableWarehouseQuantity(Warehouse warehouse,
-      {String? excludingMovementUuid}) {
-    final cached = getWarehouses().where((row) => row.uniqueKey == warehouse.uniqueKey);
+  static double availableWarehouseQuantity(
+    Warehouse warehouse, {
+    String? excludingMovementUuid,
+  }) {
+    final cached = getWarehouses().where(
+      (row) => row.uniqueKey == warehouse.uniqueKey,
+    );
     var quantity = cached.isEmpty ? warehouse.quantity : cached.first.quantity;
     for (final movement in getMovements()) {
       if (movement.uuid == excludingMovementUuid ||
-          movement.syncStatus != Movement.statusPending ||
-          !movement.isInvoice) continue;
+          movement.syncStatus != Movement.statusPending)
+        continue;
+      if (movement.type == 'expense' && movement.expenseMode == 'inventory') {
+        if (movement.warehouseId == warehouse.id) quantity -= movement.quantity;
+        continue;
+      }
+      if (!movement.isInvoice) continue;
       final direction = switch (movement.type) {
         'sale' || 'purchase_return' => -1.0,
         'purchase' || 'sale_return' => 1.0,
@@ -352,14 +382,15 @@ class LocalDb {
     }
   }
 
-  static Future<void> savePendingWalletTransfer(Map<String, dynamic> transfer) async {
+  static Future<void> savePendingWalletTransfer(
+    Map<String, dynamic> transfer,
+  ) async {
     await Hive.box(walletTransfersBox).put(transfer['uuid'], transfer);
   }
 
-  static List<Map<String, dynamic>> getPendingWalletTransfers() =>
-      Hive.box(walletTransfersBox).values
-          .map((row) => Map<String, dynamic>.from(row as Map))
-          .toList();
+  static List<Map<String, dynamic>> getPendingWalletTransfers() => Hive.box(
+    walletTransfersBox,
+  ).values.map((row) => Map<String, dynamic>.from(row as Map)).toList();
 
   static Future<void> removePendingWalletTransfer(String uuid) async {
     await Hive.box(walletTransfersBox).delete(uuid);

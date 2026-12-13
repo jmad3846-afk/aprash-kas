@@ -32,9 +32,9 @@ class _HomeScreenState extends State<HomeScreen> {
     final result = await controller.syncNow();
     if (!mounted) return;
     if (result != null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(result.summary)),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(result.summary)));
     } else if (controller.error != null) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text(controller.error!), backgroundColor: Colors.red),
@@ -46,21 +46,21 @@ class _HomeScreenState extends State<HomeScreen> {
     final controller = context.read<AppController>();
     await controller.logout();
     if (!mounted) return;
-    Navigator.of(context).pushReplacement(
-      MaterialPageRoute(builder: (_) => const LoginScreen()),
-    );
+    Navigator.of(
+      context,
+    ).pushReplacement(MaterialPageRoute(builder: (_) => const LoginScreen()));
   }
 
   void _openInvoice(String type) {
-    Navigator.of(context).push(
-      MaterialPageRoute(builder: (_) => InvoiceFormScreen(type: type)),
-    );
+    Navigator.of(
+      context,
+    ).push(MaterialPageRoute(builder: (_) => InvoiceFormScreen(type: type)));
   }
 
   void _openVoucher(String type) {
-    Navigator.of(context).push(
-      MaterialPageRoute(builder: (_) => VoucherFormScreen(type: type)),
-    );
+    Navigator.of(
+      context,
+    ).push(MaterialPageRoute(builder: (_) => VoucherFormScreen(type: type)));
   }
 
   void _onButtonTap(VoidCallback action) {
@@ -81,11 +81,17 @@ class _HomeScreenState extends State<HomeScreen> {
     final controller = context.read<AppController>();
     final shift = controller.currentShift;
     if (controller.user?.isWorker == true &&
-        (shift == null || shift.status != 'open' || shift.startApprovalStatus != 'approved')) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-        content: Text('قدّم طلب بدء الوردية وانتظر موافقة المحاسب على سطح المكتب قبل تسجيل أي حركة.'),
-        backgroundColor: Colors.deepOrange,
-      ));
+        (shift == null ||
+            shift.status != 'open' ||
+            shift.startApprovalStatus != 'approved')) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'قدّم طلب بدء الوردية وانتظر موافقة المحاسب على سطح المكتب قبل تسجيل أي حركة.',
+          ),
+          backgroundColor: Colors.deepOrange,
+        ),
+      );
       return;
     }
     _onButtonTap(action);
@@ -104,7 +110,9 @@ class _HomeScreenState extends State<HomeScreen> {
 
     return Scaffold(
       appBar: AppBar(
-        title: Text(user?.isAdmin == true ? 'إيليون — المدير' : 'إيليون للمحاسبة'),
+        title: Text(
+          user?.isAdmin == true ? 'إيليون — المدير' : 'إيليون للمحاسبة',
+        ),
         actions: [
           IconButton(
             tooltip: 'مزامنة',
@@ -113,7 +121,10 @@ class _HomeScreenState extends State<HomeScreen> {
                 ? const SizedBox(
                     width: 20,
                     height: 20,
-                    child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: Colors.white,
+                    ),
                   )
                 : Badge(
                     isLabelVisible: controller.pendingCount > 0,
@@ -169,91 +180,121 @@ class _HomeScreenState extends State<HomeScreen> {
                     color: AppColors.sale,
                     onTap: () => _onWorkerOperation(() => _openInvoice('sale')),
                   ),
-                  if (full)
+                  if (full || user?.isDistributionDriver == true)
                     _ActionButton(
-                    label: 'فاتورة شراء',
-                    icon: Icons.shopping_cart_checkout,
-                    color: AppColors.purchase,
-                    onTap: () => _onButtonTap(() => _openInvoice('purchase')),
-                  ),
+                      label: 'فاتورة شراء',
+                      icon: Icons.shopping_cart_checkout,
+                      color: AppColors.purchase,
+                      onTap: () =>
+                          _onWorkerOperation(() => _openInvoice('purchase')),
+                    ),
                   if (full)
                     _ActionButton(
                       label: 'مرتجع مبيعات',
                       icon: Icons.assignment_return_outlined,
                       color: AppColors.purchase,
-                      onTap: () => _onButtonTap(() => _openInvoice('sale_return')),
+                      onTap: () =>
+                          _onButtonTap(() => _openInvoice('sale_return')),
                     ),
                   if (full)
                     _ActionButton(
                       label: 'مرتجع مشتريات',
                       icon: Icons.assignment_return_outlined,
                       color: AppColors.income,
-                      onTap: () => _onButtonTap(() => _openInvoice('purchase_return')),
+                      onTap: () =>
+                          _onButtonTap(() => _openInvoice('purchase_return')),
                     ),
                   if (user?.isWorker == true || full)
                     _ActionButton(
-                    label: 'إضافة مصروف',
-                    icon: Icons.money_off,
-                    color: AppColors.expense,
-                    onTap: () => _onWorkerOperation(() => _openVoucher('expense')),
-                  ),
+                      label: 'إضافة مصروف',
+                      icon: Icons.money_off,
+                      color: AppColors.expense,
+                      onTap: () =>
+                          _onWorkerOperation(() => _openVoucher('expense')),
+                    ),
                   if (full)
                     _ActionButton(
-                    label: 'إيراد',
-                    icon: Icons.attach_money,
-                    color: AppColors.income,
-                    onTap: () => _onButtonTap(() => _openVoucher('income')),
-                  ),
+                      label: 'إيراد',
+                      icon: Icons.attach_money,
+                      color: AppColors.income,
+                      onTap: () => _onButtonTap(() => _openVoucher('income')),
+                    ),
                   if (full || user?.isWorker == true)
                     _ActionButton(
-                    label: 'سند قبض',
-                    icon: Icons.south_west,
-                    color: AppColors.receipt,
-                    onTap: () => user?.isWorker == true
-                        ? _onWorkerOperation(() => _openVoucher('receipt'))
-                        : _onButtonTap(() => _openVoucher('receipt')),
-                  ),
+                      label: 'سند قبض',
+                      icon: Icons.south_west,
+                      color: AppColors.receipt,
+                      onTap: () => user?.isWorker == true
+                          ? _onWorkerOperation(() => _openVoucher('receipt'))
+                          : _onButtonTap(() => _openVoucher('receipt')),
+                    ),
                   if (full || user?.isWorker == true)
                     _ActionButton(
-                    label: 'سند دفع',
-                    icon: Icons.north_east,
-                    color: AppColors.payment,
-                    onTap: () => user?.isWorker == true
-                        ? _onWorkerOperation(() => _openVoucher('payment'))
-                        : _onButtonTap(() => _openVoucher('payment')),
-                  ),
+                      label: 'سند دفع',
+                      icon: Icons.north_east,
+                      color: AppColors.payment,
+                      onTap: () => user?.isWorker == true
+                          ? _onWorkerOperation(() => _openVoucher('payment'))
+                          : _onButtonTap(() => _openVoucher('payment')),
+                    ),
                   if (user?.isWorker == true)
                     _ActionButton(
                       label: 'نقل من مستودع لمستودع',
                       icon: Icons.swap_horiz_rounded,
                       color: AppColors.receipt,
-                      onTap: () => _onWorkerOperation(() => Navigator.of(context).push(
-                        MaterialPageRoute(builder: (_) => const WarehouseTransferScreen()),
-                      )),
+                      onTap: () => _onWorkerOperation(
+                        () => Navigator.of(context).push(
+                          MaterialPageRoute(
+                            builder: (_) => const WarehouseTransferScreen(),
+                          ),
+                        ),
+                      ),
                     ),
                   _ActionButton(
                     label: 'المحفوظات',
                     icon: Icons.folder_open_rounded,
                     color: AppColors.receipt,
-                    onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const SavedRecordsScreen())),
+                    onTap: () => Navigator.of(context).push(
+                      MaterialPageRoute(
+                        builder: (_) => const SavedRecordsScreen(),
+                      ),
+                    ),
                   ),
                   _ActionButton(
                     label: 'بدء وردية',
                     icon: Icons.play_arrow,
                     color: AppColors.income,
-                    onTap: () => _onButtonTap(() => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const ShiftStartScreen()))),
+                    onTap: () => _onButtonTap(
+                      () => Navigator.of(context).push(
+                        MaterialPageRoute(
+                          builder: (_) => const ShiftStartScreen(),
+                        ),
+                      ),
+                    ),
                   ),
                   _ActionButton(
                     label: 'إغلاق وردية',
                     icon: Icons.stop,
                     color: AppColors.expense,
-                    onTap: () => _onWorkerOperation(() => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const ShiftCloseScreen()))),
+                    onTap: () => _onWorkerOperation(
+                      () => Navigator.of(context).push(
+                        MaterialPageRoute(
+                          builder: (_) => const ShiftCloseScreen(),
+                        ),
+                      ),
+                    ),
                   ),
                   _ActionButton(
                     label: 'محفظة العامل',
                     icon: Icons.account_balance_wallet,
                     color: AppColors.receipt,
-                    onTap: () => _onWorkerOperation(() => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const WorkerWalletScreen()))),
+                    onTap: () => _onWorkerOperation(
+                      () => Navigator.of(context).push(
+                        MaterialPageRoute(
+                          builder: (_) => const WorkerWalletScreen(),
+                        ),
+                      ),
+                    ),
                   ),
                 ],
               ),
@@ -265,7 +306,9 @@ class _HomeScreenState extends State<HomeScreen> {
                   width: double.infinity,
                   child: ElevatedButton.icon(
                     onPressed: () => Navigator.of(context).push(
-                      MaterialPageRoute(builder: (_) => const AdminDashboardScreen()),
+                      MaterialPageRoute(
+                        builder: (_) => const AdminDashboardScreen(),
+                      ),
                     ),
                     icon: const Icon(Icons.dashboard_outlined),
                     label: const Text('لوحة متابعة المدير'),
@@ -321,13 +364,19 @@ class _StatusBar extends StatelessWidget {
               children: [
                 Text(
                   user?.name ?? '',
-                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+                  style: const TextStyle(
+                    fontWeight: FontWeight.bold,
+                    fontSize: 14,
+                  ),
                 ),
                 Text(
                   user?.stationName?.isNotEmpty == true
                       ? '${user!.roleLabel} • ${user.stationName}'
                       : (user?.roleLabel ?? 'كاشير'),
-                  style: const TextStyle(fontSize: 12, color: AppColors.textSecondary),
+                  style: const TextStyle(
+                    fontSize: 12,
+                    color: AppColors.textSecondary,
+                  ),
                 ),
               ],
             ),
@@ -337,13 +386,19 @@ class _StatusBar extends StatelessWidget {
             children: [
               Text(
                 'معلّق: ${controller.pendingCount}',
-                style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+                style: const TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.bold,
+                ),
               ),
               Text(
                 controller.lastSyncAt != null
                     ? 'آخر مزامنة: ${_formatTime(controller.lastSyncAt!)}'
                     : 'لم تتم المزامنة بعد',
-                style: const TextStyle(fontSize: 11, color: AppColors.textSecondary),
+                style: const TextStyle(
+                  fontSize: 11,
+                  color: AppColors.textSecondary,
+                ),
               ),
             ],
           ),

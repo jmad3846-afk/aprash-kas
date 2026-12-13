@@ -28,34 +28,43 @@ class WarehouseTransfer {
     this.ownerAccountId,
   });
 
-  WarehouseTransfer copyWith({String? syncStatus, int? ownerAccountId}) =>
-      WarehouseTransfer(
-        uuid: uuid,
-        fromWarehouseId: fromWarehouseId,
-        fromWarehouseName: fromWarehouseName,
-        toWarehouseId: toWarehouseId,
-        toWarehouseName: toWarehouseName,
-        quantity: quantity,
-        shiftUuid: shiftUuid,
-        notes: notes,
-        createdAt: createdAt,
-        syncStatus: syncStatus ?? this.syncStatus,
-        ownerAccountId: ownerAccountId ?? this.ownerAccountId,
-      );
+  WarehouseTransfer copyWith({
+    int? fromWarehouseId,
+    String? fromWarehouseName,
+    int? toWarehouseId,
+    String? toWarehouseName,
+    double? quantity,
+    String? notes,
+    String? createdAt,
+    String? syncStatus,
+    int? ownerAccountId,
+  }) => WarehouseTransfer(
+    uuid: uuid,
+    fromWarehouseId: fromWarehouseId ?? this.fromWarehouseId,
+    fromWarehouseName: fromWarehouseName ?? this.fromWarehouseName,
+    toWarehouseId: toWarehouseId ?? this.toWarehouseId,
+    toWarehouseName: toWarehouseName ?? this.toWarehouseName,
+    quantity: quantity ?? this.quantity,
+    shiftUuid: shiftUuid,
+    notes: notes ?? this.notes,
+    createdAt: createdAt ?? this.createdAt,
+    syncStatus: syncStatus ?? this.syncStatus,
+    ownerAccountId: ownerAccountId ?? this.ownerAccountId,
+  );
 
   Map<String, dynamic> toJson() => {
-        'uuid': uuid,
-        'from_warehouse_id': fromWarehouseId,
-        'from_warehouse_name': fromWarehouseName,
-        'to_warehouse_id': toWarehouseId,
-        'to_warehouse_name': toWarehouseName,
-        'quantity': quantity,
-        'shift_uuid': shiftUuid,
-        'notes': notes,
-        'created_at': createdAt,
-        'sync_status': syncStatus,
-        'owner_account_id': ownerAccountId,
-      };
+    'uuid': uuid,
+    'from_warehouse_id': fromWarehouseId,
+    'from_warehouse_name': fromWarehouseName,
+    'to_warehouse_id': toWarehouseId,
+    'to_warehouse_name': toWarehouseName,
+    'quantity': quantity,
+    'shift_uuid': shiftUuid,
+    'notes': notes,
+    'created_at': createdAt,
+    'sync_status': syncStatus,
+    'owner_account_id': ownerAccountId,
+  };
 
   factory WarehouseTransfer.fromJson(Map<String, dynamic> json) =>
       WarehouseTransfer(
@@ -73,14 +82,14 @@ class WarehouseTransfer {
       );
 
   Map<String, dynamic> toSyncJson() => {
-        'uuid': uuid,
-        'from_warehouse_id': fromWarehouseId,
-        'to_warehouse_id': toWarehouseId,
-        'quantity': quantity,
-        'shift_uuid': shiftUuid,
-        'notes': notes,
-        'occurred_at': createdAt,
-      };
+    'uuid': uuid,
+    'from_warehouse_id': fromWarehouseId,
+    'to_warehouse_id': toWarehouseId,
+    'quantity': quantity,
+    'shift_uuid': shiftUuid,
+    'notes': notes,
+    'occurred_at': createdAt,
+  };
 }
 
 int _transferInt(Object? value) =>
