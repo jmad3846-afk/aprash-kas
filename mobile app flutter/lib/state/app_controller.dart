@@ -334,6 +334,22 @@ class AppController extends ChangeNotifier {
     if (accountBlocked) {
       return 'هذا الحساب معطّل. لا يمكن رفع حركات جديدة.';
     }
+    final mtnDriver = user?.isMtnDriver == true;
+    if (mtnDriver &&
+        !((movement.isInvoice && movement.type == 'mtn_return') ||
+            (!movement.isInvoice && movement.type == 'mtn_expense'))) {
+      return 'سائق MTN يملك صلاحية فاتورة إرجاع MTN ومصاريف MTN فقط.';
+    }
+    if (movement.type == 'mtn_expense' &&
+        (!mtnDriver || movement.expenseMode != 'mtn_balance' ||
+            !movement.amount.isFinite || movement.amount <= 0)) {
+      return 'مصاريف MTN متاحة لسائق MTN فقط وتتطلب مبلغاً صحيحاً.';
+    }
+    if (movement.isInvoice &&
+        movement.type.startsWith('mtn_') &&
+        (user?.role != 'worker' && !mtnDriver)) {
+      return 'فواتير MTN متاحة للعامل وسائق MTN فقط.';
+    }
     if (movement.expenseMode == 'inventory') {
       if (user?.isDistributionDriver != true || movement.type != 'expense') {
         return 'مصروف المخزون متاح لسائق التوزيع فقط.';

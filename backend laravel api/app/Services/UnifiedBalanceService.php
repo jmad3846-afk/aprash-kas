@@ -82,7 +82,7 @@ class UnifiedBalanceService
         $includeUnapproved
             ? $voucherQuery->where('v.approval_status', '!=', 'rejected')
             : $voucherQuery->where('v.approval_status', 'approved');
-        foreach ($voucherQuery->whereNotIn('u.role', ['worker', 'distribution_driver', 'station'])->select('v.*')->get() as $voucher) {
+        foreach ($voucherQuery->whereNotIn('u.role', ['worker', 'distribution_driver', 'mtn_driver', 'station'])->select('v.*')->get() as $voucher) {
             if ($applied->has('voucher:' . $voucher->id)) continue;
             $sign = match ($voucher->type) {
                 'income', 'receipt' => 1.0,

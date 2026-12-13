@@ -290,7 +290,7 @@ class SyncController extends Controller
         $data = $request->validate([
             'invoices' => ['nullable', 'array'],
             'invoices.*.uuid' => ['required', 'string', 'max:64'],
-            'invoices.*.type' => ['required', Rule::in(['sale', 'purchase', 'sale_return', 'purchase_return'])],
+            'invoices.*.type' => ['required', Rule::in(['sale', 'purchase', 'sale_return', 'purchase_return', 'mtn_sale', 'mtn_return'])],
             'invoices.*.payment_type' => ['nullable', Rule::in(['cash', 'credit'])],
             'invoices.*.party_id' => ['nullable', 'integer', 'exists:parties,id'],
             'invoices.*.currency' => ['nullable', Rule::in(['SYP', 'USD'])],
@@ -322,8 +322,8 @@ class SyncController extends Controller
 
             'vouchers' => ['nullable', 'array'],
             'vouchers.*.uuid' => ['required', 'string', 'max:64'],
-            'vouchers.*.type' => ['required', Rule::in(['expense', 'income', 'receipt', 'payment'])],
-            'vouchers.*.expense_mode' => ['nullable', Rule::in(['money', 'inventory'])],
+            'vouchers.*.type' => ['required', Rule::in(['expense', 'income', 'receipt', 'payment', 'mtn_expense'])],
+            'vouchers.*.expense_mode' => ['nullable', Rule::in(['money', 'inventory', 'mtn_balance'])],
             'vouchers.*.quantity' => ['nullable', 'numeric', 'gt:0'],
             'vouchers.*.warehouse_id' => ['nullable', 'integer', 'exists:warehouses,id'],
             'vouchers.*.party_id' => ['nullable', 'integer', 'exists:parties,id'],
@@ -398,8 +398,15 @@ class SyncController extends Controller
 
         // الآجل يتطلب طرفاً؛ النقدي لا يتطلب طرفاً.
         foreach ($data['invoices'] ?? [] as $invoice) {
+            $isMtn = in_array($invoice['type'], ['mtn_sale', 'mtn_return'], true);
+            if ($isMtn && ! in_array($request->user()->role, [User::ROLE_WORKER, User::ROLE_MTN_DRIVER], true)) {
+                throw ValidationException::withMessages(['invoices' => 'فواتير MTN متاحة للعامل وسائق MTN فقط.']);
+            }
+            if ($isMtn && ! empty($invoice['payments'])) {
+                throw ValidationException::withMessages(['invoices' => 'حركات MTN لا تسجل دفعات صندوق إضافية.']);
+            }
             if (($invoice['payment_type'] ?? PendingInvoice::PAYMENT_CASH) === PendingInvoice::PAYMENT_CREDIT
-                && empty($invoice['party_id'])) {
+                && empty($invoice['party_id']) && ! $isMtn) {
                 throw ValidationException::withMessages([
                     'invoices' => 'فاتورة الآجل تتطلب اختيار عميل أو مورد.',
                 ]);
@@ -407,6 +414,21 @@ class SyncController extends Controller
         }
 
         if ($request->user()->isWorker()) {
+            if ($request->user()->isMtnDriver()) {
+                foreach ($data['invoices'] ?? [] as $invoice) {
+                    if ($invoice['type'] !== 'mtn_return') {
+                        throw ValidationException::withMessages(['invoices' => 'سائق MTN يملك صلاحية فاتورة إرجاع MTN فقط.']);
+                    }
+                }
+                foreach ($data['vouchers'] ?? [] as $voucher) {
+                    if ($voucher['type'] !== 'mtn_expense') {
+                        throw ValidationException::withMessages(['vouchers' => 'سائق MTN يملك صلاحية مصاريف MTN فقط.']);
+                    }
+                }
+                if (! empty($data['transfers']) || ! empty($data['warehouse_transfers']) || ! empty($data['wallet_entries'])) {
+                    throw ValidationException::withMessages(['role' => 'حساب سائق MTN لا يملك صلاحية نقل الأموال أو المستودعات.']);
+                }
+            }
             if ($request->user()->isDistributionDriver()) {
                 foreach ($data['invoices'] ?? [] as $invoice) {
                     if (! in_array($invoice['type'], ['sale', 'purchase'], true)) {
@@ -417,7 +439,7 @@ class SyncController extends Controller
                 }
             }
             foreach ($data['vouchers'] ?? [] as $voucher) {
-                if (! in_array($voucher['type'], ['expense', 'receipt', 'payment'], true)) {
+                if (! in_array($voucher['type'], ['expense', 'receipt', 'payment', 'mtn_expense'], true)) {
                     throw ValidationException::withMessages([
                         'vouchers' => 'حساب العامل لا يملك صلاحية تسجيل هذا النوع من السندات.',
                     ]);
@@ -425,6 +447,11 @@ class SyncController extends Controller
             }
         }
         foreach ($data['vouchers'] ?? [] as $voucher) {
+            if ($voucher['type'] === 'mtn_expense' &&
+                (! $request->user()->isMtnDriver() || (float) $voucher['amount'] <= 0 ||
+                    ($voucher['expense_mode'] ?? null) !== 'mtn_balance')) {
+                throw ValidationException::withMessages(['vouchers' => 'مصاريف MTN متاحة لسائق MTN فقط وتتطلب مبلغاً صحيحاً.']);
+            }
             if (($voucher['expense_mode'] ?? 'money') === 'inventory' &&
                 (! $request->user()->isDistributionDriver() ||
                     $voucher['type'] !== 'expense' ||
@@ -448,6 +475,7 @@ class SyncController extends Controller
         if (! $user->isAdmin()) {
             $assigned = $user->assigned_warehouse_ids ?? [];
             foreach ($data['invoices'] ?? [] as $invoice) {
+                if (in_array($invoice['type'], ['mtn_sale', 'mtn_return'], true)) continue;
                 $invoiceWh = $invoice['warehouse_external_id'] ?? null;
                 $items = $invoice['items'] ?? [];
                 $warehouseIds = [];
@@ -499,7 +527,7 @@ class SyncController extends Controller
 
         $user = $request->user();
         DB::transaction(function () use ($data, $accountId, $user, &$counts, $activityService, $sourceAccountName) {
-            if ($user->isWorker() || $user->isStation()) {
+                if ($user->isWorker() || $user->isStation()) {
                 // Serialize shift lifecycle updates per account, including first-start races.
                 User::whereKey($accountId)->lockForUpdate()->first();
             }
@@ -555,11 +583,16 @@ class SyncController extends Controller
                 $invoiceData['payment_type'] = $invoiceData['payment_type'] ?? PendingInvoice::PAYMENT_CASH;
                 $invoiceData['currency'] = $invoiceData['currency'] ?? 'SYP';
                 $invoiceData['approval_status'] = PendingInvoice::STATUS_PENDING;
+                $isMtnInvoice = in_array($invoiceData['type'], ['mtn_sale', 'mtn_return'], true);
                 $invoiceData['total_amount'] = $invoiceData['total_amount']
                     ?? collect($items)->sum(fn ($i) => (float) ($i['total'] ?? 0));
 
                 // Older Mobile versions sent a cash type and one cashbox without a split list.
-                if (empty($payments) && ($invoiceData['payment_type'] ?? 'cash') === 'cash') {
+                if ($isMtnInvoice) {
+                    $payments = [];
+                    $invoiceData['payment_type'] = PendingInvoice::PAYMENT_CASH;
+                    $invoiceData['cashbox'] = null;
+                } elseif (empty($payments) && ($invoiceData['payment_type'] ?? 'cash') === 'cash') {
                     $legacyCode = $invoiceData['cashbox'] ?? 'GENERAL_' . $invoiceData['currency'];
                     if (! in_array($legacyCode, ['GENERAL_SYP','GENERAL_USD','SHAM_SYP','SHAM_USD'], true)) {
                         $legacyCode = 'GENERAL_' . $invoiceData['currency'];
@@ -588,8 +621,10 @@ class SyncController extends Controller
                 if ($paid > (float) $invoiceData['total_amount'] + 0.000001) {
                     throw ValidationException::withMessages(['invoices' => 'مجموع دفعات الفاتورة يتجاوز إجماليها.']);
                 }
-                $invoiceData['payment_type'] = $paid + 0.000001 >= (float) $invoiceData['total_amount']
-                    ? PendingInvoice::PAYMENT_CASH : PendingInvoice::PAYMENT_CREDIT;
+                $invoiceData['payment_type'] = $isMtnInvoice
+                    ? PendingInvoice::PAYMENT_CASH
+                    : ($paid + 0.000001 >= (float) $invoiceData['total_amount']
+                        ? PendingInvoice::PAYMENT_CASH : PendingInvoice::PAYMENT_CREDIT);
 
                 if ($existingInvoice) {
                     $existingInvoice->update($invoiceData);
@@ -641,7 +676,7 @@ class SyncController extends Controller
                         ]);
                     }
                 }
-                if ($payments === []) {
+                if ($payments === [] && ! $isMtnInvoice) {
                     $cashbox = $invoice->cashbox ?: 'GENERAL_' . $invoice->currency;
                     if (! in_array($cashbox, ['GENERAL_SYP','GENERAL_USD','SHAM_SYP','SHAM_USD'], true)) $cashbox = 'GENERAL_' . $invoice->currency;
                     $mirrorUuid = Uuid::uuid5(Uuid::NAMESPACE_URL, $invoice->uuid . ':super-manager-unpaid')->toString();
@@ -702,7 +737,10 @@ class SyncController extends Controller
                 unset($voucherData['source_created_at']);
                 $activeShiftId($voucherData);
                 $voucherData['currency'] = $voucherData['currency'] ?? 'SYP';
-                if ($user->isWorker() || $user->isStation()) {
+                if ($voucherData['type'] === 'mtn_expense') {
+                    $voucherData['expense_mode'] = 'mtn_balance';
+                    $voucherData['cashbox'] = null;
+                } elseif (($user->isWorker() || $user->isStation()) && $voucherData['type'] !== 'mtn_expense') {
                     $walletCode = $voucherData['cashbox'] ?? 'GENERAL_' . $voucherData['currency'];
                     if (! in_array($walletCode, ['GENERAL_SYP', 'GENERAL_USD', 'SHAM_SYP', 'SHAM_USD'], true)) {
                         throw ValidationException::withMessages(['vouchers' => 'اختر صندوقاً صحيحاً من صناديق المحفظة الأربعة.']);
@@ -723,12 +761,15 @@ class SyncController extends Controller
                 }
                 $voucherCashbox = $voucher->cashbox ?: 'GENERAL_' . $voucher->currency;
                 $voucherSign = in_array($voucher->type, ['income', 'receipt'], true) ? 1.0 : -1.0;
-                $activityService->record(
-                    Uuid::uuid5(Uuid::NAMESPACE_URL, $voucher->uuid . ':super-manager-voucher')->toString(),
-                    $sourceAccountName, $accountId, 'mobile', $voucher->type, $voucherCashbox, $voucher->currency,
-                    abs((float) $voucher->amount) * $voucherSign, $voucher->voucher_date ?? now(), $sourceCreatedAt,
-                );
-                if (($user->isWorker() || $user->isStation()) && $voucher->cashbox && $voucher->expense_mode !== 'inventory') {
+                if ($voucher->type !== 'mtn_expense') {
+                    $activityService->record(
+                        Uuid::uuid5(Uuid::NAMESPACE_URL, $voucher->uuid . ':super-manager-voucher')->toString(),
+                        $sourceAccountName, $accountId, 'mobile', $voucher->type, $voucherCashbox, $voucher->currency,
+                        abs((float) $voucher->amount) * $voucherSign, $voucher->voucher_date ?? now(), $sourceCreatedAt,
+                    );
+                }
+                if (($user->isWorker() || $user->isStation()) && $voucher->cashbox &&
+                    ! in_array($voucher->expense_mode, ['inventory', 'mtn_balance'], true)) {
                     $walletDirection = in_array($voucher->type, ['income', 'receipt'], true) ? 1.0 : -1.0;
                     $ledgerUuid = Uuid::uuid5(Uuid::NAMESPACE_URL, $voucher->uuid . ':wallet:' . $accountId . ':' . ($voucher->shift_id ?? 'none'))->toString();
                     WorkerWalletEntry::firstOrCreate(['uuid' => $ledgerUuid], [

@@ -115,10 +115,13 @@ class Movement {
       ? 'مصروف من المخزون'
       : switch (type) {
           'sale' => 'فاتورة بيع',
+          'mtn_sale' => 'فاتورة ام تي ان',
+          'mtn_return' => 'فاتورة إرجاع ام تي ان',
           'purchase' => 'فاتورة شراء',
           'sale_return' => 'مرتجع مبيعات',
           'purchase_return' => 'مرتجع مشتريات',
           'expense' => 'مصروف',
+          'mtn_expense' => 'مصاريف ام تي ان',
           'income' => 'إيراد',
           'receipt' => 'سند قبض',
           'payment' => 'سند دفع',

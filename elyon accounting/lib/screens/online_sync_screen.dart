@@ -1854,6 +1854,7 @@ class _EditPendingInvoiceDialogState extends State<_EditPendingInvoiceDialog> {
   }
 
   void _save() {
+    final isMtn = '${widget.invoice['type']}'.startsWith('mtn_');
     final lines = <Map<String, dynamic>>[];
     for (var i = 0; i < _items.length; i++) {
       final qty = double.tryParse(_quantities[i].text.trim());
@@ -1877,24 +1878,26 @@ class _EditPendingInvoiceDialogState extends State<_EditPendingInvoiceDialog> {
     }
     final warehouseId = _asInt(_warehouse.text);
     Navigator.pop(context, {
-      'payment_type': _payment,
-      'party_id': _asInt(_party.text),
+      'payment_type': isMtn ? 'cash' : _payment,
+      'party_id': isMtn ? null : _asInt(_party.text),
       'currency': widget.invoice['currency'] ?? 'SYP',
-      'cashbox': _cashbox.text.trim().isEmpty ? null : _cashbox.text.trim(),
-      'warehouse_external_id': warehouseId,
+      'cashbox': isMtn || _cashbox.text.trim().isEmpty ? null : _cashbox.text.trim(),
+      'warehouse_external_id': isMtn ? null : warehouseId,
       'notes': _notes.text.trim(),
       'items': lines,
     });
   }
 
   @override
-  Widget build(BuildContext context) => AlertDialog(
+  Widget build(BuildContext context) {
+    final isMtn = '${widget.invoice['type']}'.startsWith('mtn_');
+    return AlertDialog(
         title: const Text('تعديل الفاتورة المعلقة'),
         content: SizedBox(
             width: 520,
             child: SingleChildScrollView(
                 child: Column(mainAxisSize: MainAxisSize.min, children: [
-              DropdownButtonFormField<String>(
+              if (!isMtn) DropdownButtonFormField<String>(
                   value: _payment,
                   decoration: const InputDecoration(labelText: 'نوع الدفع'),
                   items: const [
@@ -1902,17 +1905,17 @@ class _EditPendingInvoiceDialogState extends State<_EditPendingInvoiceDialog> {
                     DropdownMenuItem(value: 'credit', child: Text('آجل'))
                   ],
                   onChanged: (v) => setState(() => _payment = v ?? 'cash')),
-              TextField(
+              if (!isMtn) TextField(
                   controller: _warehouse,
                   decoration: const InputDecoration(
                       labelText: 'رقم المستودع (المعرّف الخارجي)'),
                   keyboardType: TextInputType.number),
-              TextField(
+              if (!isMtn) TextField(
                   controller: _party,
                   decoration:
                       const InputDecoration(labelText: 'رقم العميل/المورد'),
                   keyboardType: TextInputType.number),
-              TextField(
+              if (!isMtn) TextField(
                 controller: _cashbox,
                 decoration: const InputDecoration(labelText: 'رمز الصندوق'),
               ),
@@ -1939,8 +1942,8 @@ class _EditPendingInvoiceDialogState extends State<_EditPendingInvoiceDialog> {
                                 Expanded(
                                     child: TextField(
                                         controller: _prices[i],
-                                        decoration: const InputDecoration(
-                                            labelText: 'سعر الوحدة'),
+                                        decoration: InputDecoration(
+                                            labelText: isMtn ? 'سعر الليتر' : 'سعر الوحدة'),
                                         keyboardType: const TextInputType
                                             .numberWithOptions(decimal: true)))
                               ])
@@ -1951,8 +1954,9 @@ class _EditPendingInvoiceDialogState extends State<_EditPendingInvoiceDialog> {
               onPressed: () => Navigator.pop(context),
               child: const Text('إلغاء')),
           FilledButton(onPressed: _save, child: const Text('حفظ التعديلات'))
-        ],
+      ],
       );
+  }
 }
 
 class _InvoiceCard extends StatelessWidget {
@@ -1975,6 +1979,8 @@ class _InvoiceCard extends StatelessWidget {
         'purchase' => 'فاتورة شراء',
         'sale_return' => 'مرتجع مبيعات',
         'purchase_return' => 'مرتجع مشتريات',
+        'mtn_sale' => 'فاتورة ام تي ان',
+        'mtn_return' => 'فاتورة إرجاع ام تي ان',
         _ => type,
       };
 
@@ -1983,6 +1989,8 @@ class _InvoiceCard extends StatelessWidget {
         'purchase' => Colors.blue,
         'sale_return' => Colors.orange,
         'purchase_return' => Colors.purple,
+        'mtn_sale' => Colors.teal,
+        'mtn_return' => Colors.teal,
         _ => Colors.grey,
       };
 
@@ -2321,6 +2329,7 @@ class _VoucherCard extends StatelessWidget {
         'income' => 'إيراد',
         'receipt' => 'سند قبض',
         'payment' => 'سند دفع',
+        'mtn_expense' => 'مصاريف ام تي ان',
         _ => type,
       };
 
@@ -2329,6 +2338,7 @@ class _VoucherCard extends StatelessWidget {
         'income' => Colors.green,
         'receipt' => Colors.blue,
         'payment' => Colors.orange,
+        'mtn_expense' => Colors.deepOrange,
         _ => Colors.grey,
       };
 

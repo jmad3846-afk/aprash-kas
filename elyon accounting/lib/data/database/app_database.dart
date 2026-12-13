@@ -7,7 +7,7 @@ part 'app_database.g.dart';
 class AppDatabase extends _$AppDatabase {
   AppDatabase() : super(driftDatabase(name: 'elyon_accounting'));
   @override
-  int get schemaVersion => 27;
+  int get schemaVersion => 28;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -33,6 +33,8 @@ class AppDatabase extends _$AppDatabase {
               'CREATE TABLE IF NOT EXISTS pending_server_edits(server_type TEXT NOT NULL,server_id INTEGER NOT NULL,payload_json TEXT NOT NULL,updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,PRIMARY KEY(server_type,server_id))');
           await customStatement(
               'CREATE TABLE mtn_vehicle_refuels(id INTEGER PRIMARY KEY AUTOINCREMENT,vehicle_id INTEGER NOT NULL REFERENCES mtn_vehicles(id) ON DELETE CASCADE,quantity REAL NOT NULL,refuel_date TEXT NOT NULL,memo TEXT,job_id INTEGER REFERENCES mtn_driver_jobs(id) ON DELETE SET NULL)');
+          await customStatement(
+              'CREATE TABLE IF NOT EXISTS mtn_balance_movements(id INTEGER PRIMARY KEY AUTOINCREMENT,source_type TEXT NOT NULL,source_id TEXT NOT NULL,account_id INTEGER,driver_name TEXT,vehicle_name TEXT,movement_type TEXT NOT NULL,amount REAL NOT NULL,currency TEXT NOT NULL DEFAULT \'SYP\',quantity REAL NOT NULL DEFAULT 0,unit_price REAL NOT NULL DEFAULT 0,notes TEXT,occurred_at TEXT NOT NULL,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,UNIQUE(source_type,source_id))');
           await customStatement(
             "INSERT INTO units(name) VALUES ('لتر')",
           );
@@ -422,6 +424,10 @@ class AppDatabase extends _$AppDatabase {
               'UPDATE invoice_items SET warehouse_id=(SELECT id FROM warehouses WHERE product_id=invoice_items.product_id LIMIT 1) WHERE warehouse_id IS NULL',
             );
           }
+          if (from < 28) {
+            await customStatement(
+                'CREATE TABLE IF NOT EXISTS mtn_balance_movements(id INTEGER PRIMARY KEY AUTOINCREMENT,source_type TEXT NOT NULL,source_id TEXT NOT NULL,account_id INTEGER,driver_name TEXT,vehicle_name TEXT,movement_type TEXT NOT NULL,amount REAL NOT NULL,currency TEXT NOT NULL DEFAULT \'SYP\',quantity REAL NOT NULL DEFAULT 0,unit_price REAL NOT NULL DEFAULT 0,notes TEXT,occurred_at TEXT NOT NULL,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,UNIQUE(source_type,source_id))');
+          }
           if (from < 22) {
             await addColumnIfMissing('cash_movements', 'source_account',
                 "ALTER TABLE cash_movements ADD COLUMN source_account TEXT NOT NULL DEFAULT 'Desktop'");
@@ -517,6 +523,7 @@ class AppDatabase extends _$AppDatabase {
     'CREATE TABLE IF NOT EXISTS mtn_expense_categories(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL UNIQUE)',
     'CREATE TABLE IF NOT EXISTS mtn_expenses(id INTEGER PRIMARY KEY AUTOINCREMENT,category_id INTEGER NOT NULL,amount REAL NOT NULL,currency TEXT NOT NULL,memo TEXT,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,cashbox TEXT NOT NULL DEFAULT \'GENERAL_SYP\')',
     'CREATE TABLE IF NOT EXISTS mtn_revenue_distributions(id INTEGER PRIMARY KEY AUTOINCREMENT,revenue_id INTEGER NOT NULL REFERENCES mtn_revenues(id) ON DELETE CASCADE,vehicle_id INTEGER NOT NULL REFERENCES mtn_vehicles(id) ON DELETE CASCADE,trip_count INTEGER NOT NULL,ratio REAL NOT NULL,share REAL NOT NULL)',
+    'CREATE TABLE IF NOT EXISTS mtn_balance_movements(id INTEGER PRIMARY KEY AUTOINCREMENT,source_type TEXT NOT NULL,source_id TEXT NOT NULL,account_id INTEGER,driver_name TEXT,vehicle_name TEXT,movement_type TEXT NOT NULL,amount REAL NOT NULL,currency TEXT NOT NULL DEFAULT \'SYP\',quantity REAL NOT NULL DEFAULT 0,unit_price REAL NOT NULL DEFAULT 0,notes TEXT,occurred_at TEXT NOT NULL,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,UNIQUE(source_type,source_id))',
   ];
 
   Future<List<Map<String, Object?>>> rows(
@@ -1733,7 +1740,7 @@ class AppDatabase extends _$AppDatabase {
               Variable(category),
             ]);
         await exec(
-          'INSERT INTO cash_movements(kind,amount,currency,cashbox,memo,source_account) VALUES(?,?,?,?,?,?)',
+          'INSERT INTO cash_movements(kind,amount,currency,cashbox,memo,source_account,created_at) VALUES(?,?,?,?,?,?,?)',
           [
             const Variable('إيراد متنوع'),
             Variable(amount),
@@ -1924,6 +1931,42 @@ class AppDatabase extends _$AppDatabase {
             ]);
       });
 
+  Future<void> recordMtnInvoiceTopupCash({
+    required double amount,
+    required String currency,
+    required String cashbox,
+    required String memo,
+    required DateTime date,
+  }) async =>
+      transaction(() async {
+        _validateWallet(cashbox, currency);
+        if (!amount.isFinite || amount <= 0) {
+          throw ArgumentError('أدخل مبلغ تعبئة MTN صحيحاً.');
+        }
+        final stamp = date.toIso8601String();
+        await exec(
+          'INSERT INTO cash_movements(kind,amount,currency,cashbox,memo,source_account) VALUES(?,?,?,?,?,?)',
+          [
+            const Variable('تعبئة رصيد MTN'),
+            Variable(amount),
+            Variable(currency),
+            Variable(cashbox),
+            Variable(memo),
+            const Variable('Desktop'),
+            Variable(stamp),
+          ],
+        );
+        await exec(
+          'INSERT INTO revenues(amount,currency,memo,created_at) VALUES(?,?,?,?)',
+          [
+            Variable(amount),
+            Variable(currency),
+            Variable('تعبئة رصيد MTN • $memo'),
+            Variable(stamp),
+          ],
+        );
+      });
+
   Future<void> saveMtnMovement(
           {required bool revenue,
           required int category,
@@ -1995,6 +2038,38 @@ class AppDatabase extends _$AppDatabase {
               ]);
         }
       });
+
+  Future<void> recordMtnBalanceMovement({
+    required String sourceType,
+    required String sourceId,
+    required String movementType,
+    required double amount,
+    required String currency,
+    required String occurredAt,
+    double quantity = 0,
+    double unitPrice = 0,
+    int? accountId,
+    String? driverName,
+    String? vehicleName,
+    String? notes,
+  }) async {
+    if (sourceType.trim().isEmpty || sourceId.trim().isEmpty ||
+        amount <= 0 || !amount.isFinite || !quantity.isFinite ||
+        !unitPrice.isFinite || !['SYP', 'USD'].contains(currency)) {
+      throw ArgumentError('بيانات حركة رصيد MTN غير صالحة.');
+    }
+    await exec(
+      'INSERT INTO mtn_balance_movements(source_type,source_id,account_id,driver_name,vehicle_name,movement_type,amount,currency,quantity,unit_price,notes,occurred_at) '
+      'VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(source_type,source_id) DO UPDATE SET '
+      'account_id=excluded.account_id,driver_name=excluded.driver_name,vehicle_name=excluded.vehicle_name,movement_type=excluded.movement_type,amount=excluded.amount,currency=excluded.currency,quantity=excluded.quantity,unit_price=excluded.unit_price,notes=excluded.notes,occurred_at=excluded.occurred_at',
+      [
+        Variable(sourceType), Variable(sourceId), Variable(accountId),
+        Variable(driverName), Variable(vehicleName), Variable(movementType),
+        Variable(amount), Variable(currency), Variable(quantity),
+        Variable(unitPrice), Variable(notes), Variable(occurredAt),
+      ],
+    );
+  }
 
   Future<void> saveMtnRevenueDistribution(
           {required int category,

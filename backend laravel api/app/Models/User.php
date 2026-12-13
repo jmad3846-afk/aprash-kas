@@ -18,9 +18,10 @@ class User extends Authenticatable
     public const ROLE_STATION = 'station';
     public const ROLE_WORKER = 'worker';
     public const ROLE_DISTRIBUTION_DRIVER = 'distribution_driver';
+    public const ROLE_MTN_DRIVER = 'mtn_driver';
     public const ROLE_SUPER_MANAGER = 'super_manager';
 
-    public const ROLES = ['admin', 'station', 'worker', 'distribution_driver', 'super_manager'];
+    public const ROLES = ['admin', 'station', 'worker', 'distribution_driver', 'mtn_driver', 'super_manager'];
 
     protected $fillable = [
         'name',
@@ -60,12 +61,17 @@ class User extends Authenticatable
 
     public function isWorker(): bool
     {
-        return in_array($this->role, [self::ROLE_WORKER, self::ROLE_DISTRIBUTION_DRIVER], true);
+        return in_array($this->role, [self::ROLE_WORKER, self::ROLE_DISTRIBUTION_DRIVER, self::ROLE_MTN_DRIVER], true);
     }
 
     public function isDistributionDriver(): bool
     {
         return $this->role === self::ROLE_DISTRIBUTION_DRIVER;
+    }
+
+    public function isMtnDriver(): bool
+    {
+        return $this->role === self::ROLE_MTN_DRIVER;
     }
 
     public function isSuperManager(): bool

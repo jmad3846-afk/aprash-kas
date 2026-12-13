@@ -1782,6 +1782,73 @@ class PdfService {
         'تقرير السيارة • ${vehicle['name']}');
   }
 
+  static Future<void> showMtnBalancePreview(
+    BuildContext context,
+    List<Map<String, Object?>> movements,
+    String from,
+    String to, {
+    Map<String, Object?> center = const {},
+  }) async {
+    final font = await _font();
+    final doc = pw.Document();
+    final header = await _centerHeader(center, font);
+    final rows = movements.map((movement) {
+      final type = '${movement['movement_type'] ?? ''}';
+      final positive = type == 'topup' || type == 'تعبئة رصيد' ||
+          type == 'mtn_return' || type == 'فاتورة إرجاع MTN';
+      return <String>[
+        '${movement['occurred_at'] ?? ''}',
+        '${movement['driver_name'] ?? '—'} • ${movement['vehicle_name'] ?? '—'}',
+        type,
+        '${positive ? '+' : '-'}${movement['amount'] ?? 0} ${movement['currency'] ?? 'SYP'}',
+        '${movement['notes'] ?? ''}',
+      ];
+    }).toList();
+    double total(String currency) => movements.fold<double>(0, (sum, row) {
+          if ('${row['currency']}' != currency) return sum;
+          final type = '${row['movement_type'] ?? ''}';
+          final amount = row['amount'] is num
+              ? (row['amount'] as num).toDouble()
+              : double.tryParse('${row['amount'] ?? ''}') ?? 0;
+          return sum + ((type == 'topup' || type == 'تعبئة رصيد' ||
+                  type == 'mtn_return' || type == 'فاتورة إرجاع MTN')
+              ? amount
+              : -amount);
+        });
+    doc.addPage(pw.MultiPage(
+      pageFormat: PdfPageFormat.a4,
+      textDirection: pw.TextDirection.rtl,
+      theme: pw.ThemeData.withFont(base: font),
+      header: (_) => pw.Column(children: [
+        ...header,
+        pw.Text('ام تي ان فواتير • تقرير الحركات', style: _ts(font, size: 15, bold: true)),
+        pw.Text('من $from إلى $to', style: _ts(font, size: 10)),
+      ]),
+      footer: (_) => _centerFooter(center, font),
+      build: (_) => [
+        pw.SizedBox(height: 10),
+        pw.Row(mainAxisAlignment: pw.MainAxisAlignment.spaceAround, children: [
+          pw.Text('صافي رصيد التقرير: ${total('SYP').toStringAsFixed(2)} ل.س', style: _ts(font, bold: true)),
+          pw.Text('${total('USD').toStringAsFixed(2)} USD', style: _ts(font, bold: true)),
+        ]),
+        pw.SizedBox(height: 12),
+        pw.Directionality(
+          textDirection: pw.TextDirection.rtl,
+          child: pw.Table.fromTextArray(
+            headers: const ['التاريخ', 'السائق • المركبة', 'الحركة', 'القيمة', 'البيان'],
+            data: rows,
+            headerStyle: pw.TextStyle(font: font, fontSize: 8, color: PdfColors.white, fontWeight: pw.FontWeight.bold, fontFallback: _fallback),
+            headerDecoration: const pw.BoxDecoration(color: PdfColor.fromInt(0xff176B87)),
+            cellStyle: pw.TextStyle(font: font, fontSize: 8, fontFallback: _fallback),
+            cellAlignment: pw.Alignment.centerRight,
+            border: pw.TableBorder.all(color: const PdfColor.fromInt(0xffDCE4EC), width: .4),
+          ),
+        ),
+      ],
+    ));
+    await _showPreview(context, await doc.save(), 'mtn-$from-$to.pdf', 'تقرير حركات MTN');
+  }
+
   static Future<void> showDistributionDriverPreview(
     BuildContext context,
     Map<String, Object?> driver,

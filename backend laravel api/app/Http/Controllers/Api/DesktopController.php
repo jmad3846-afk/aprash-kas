@@ -21,6 +21,119 @@ use Ramsey\Uuid\Uuid;
 
 class DesktopController extends Controller
 {
+    public function mtnBalance()
+    {
+        $entries = [];
+        foreach (DB::table('mtn_balance_topups')->orderBy('occurred_at')->get() as $row) {
+            $entries[] = [
+                'source_type' => 'topup', 'source_id' => (string) $row->uuid,
+                'account_id' => $row->account_id, 'driver_name' => $row->driver_name,
+                'vehicle_name' => $row->vehicle_name, 'movement_type' => 'تعبئة رصيد',
+                'amount' => (float) $row->amount, 'currency' => $row->currency,
+                'quantity' => 0.0, 'unit_price' => 0.0, 'notes' => $row->notes,
+                'occurred_at' => $row->occurred_at,
+            ];
+        }
+        foreach (PendingInvoice::with('account')->whereIn('type', ['mtn_sale', 'mtn_return'])
+            ->where('approval_status', PendingInvoice::STATUS_APPROVED)->orderBy('invoice_date')->get() as $invoice) {
+            $quantity = (float) $invoice->items()->sum('quantity');
+            $entries[] = [
+                'source_type' => 'invoice', 'source_id' => (string) $invoice->id,
+                'account_id' => $invoice->account_id, 'driver_name' => $invoice->account?->name,
+                'vehicle_name' => $invoice->account?->station_name, 'movement_type' => $invoice->type === 'mtn_return' ? 'فاتورة إرجاع MTN' : 'فاتورة MTN',
+                'amount' => (float) $invoice->total_amount, 'currency' => $invoice->currency,
+                'quantity' => $quantity, 'unit_price' => $quantity > 0 ? (float) $invoice->total_amount / $quantity : 0.0,
+                'notes' => $invoice->notes, 'occurred_at' => $invoice->invoice_date,
+            ];
+        }
+        foreach (PendingVoucher::with('account')->where('type', 'mtn_expense')
+            ->where('approval_status', PendingVoucher::STATUS_APPROVED)->orderBy('voucher_date')->get() as $voucher) {
+            $entries[] = [
+                'source_type' => 'voucher', 'source_id' => (string) $voucher->id,
+                'account_id' => $voucher->account_id, 'driver_name' => $voucher->account?->name,
+                'vehicle_name' => $voucher->account?->station_name, 'movement_type' => 'مصاريف MTN',
+                'amount' => (float) $voucher->amount, 'currency' => $voucher->currency,
+                'quantity' => 0.0, 'unit_price' => 0.0, 'notes' => $voucher->notes,
+                'occurred_at' => $voucher->voucher_date,
+            ];
+        }
+        foreach (DB::table('mtn_balance_movements')->orderBy('occurred_at')->get() as $row) {
+            $entries[] = [
+                'source_type' => $row->source_type, 'source_id' => (string) $row->source_id,
+                'account_id' => null, 'driver_name' => $row->driver_name,
+                'vehicle_name' => $row->vehicle_name, 'movement_type' => $row->movement_type,
+                'amount' => (float) $row->amount, 'currency' => $row->currency,
+                'quantity' => (float) $row->quantity, 'unit_price' => (float) $row->unit_price,
+                'notes' => $row->notes, 'occurred_at' => $row->occurred_at,
+            ];
+        }
+        usort($entries, static fn ($a, $b) => strcmp((string) $a['occurred_at'], (string) $b['occurred_at']));
+        $totals = ['SYP' => 0.0, 'USD' => 0.0];
+        foreach ($entries as $entry) {
+            $sign = match ($entry['movement_type']) {
+                'تعبئة رصيد', 'فاتورة إرجاع MTN' => 1.0,
+                default => -1.0,
+            };
+            $currency = $entry['currency'] === 'USD' ? 'USD' : 'SYP';
+            $totals[$currency] += $sign * (float) $entry['amount'];
+        }
+        return response()->json(['entries' => $entries, 'balance' => $totals]);
+    }
+
+    public function storeMtnTopup(Request $request)
+    {
+        $data = $request->validate([
+            'uuid' => ['required', 'uuid'],
+            'account_id' => ['nullable', 'integer', 'exists:users,id'],
+            'driver_name' => ['nullable', 'string', 'max:255'],
+            'vehicle_name' => ['nullable', 'string', 'max:255'],
+            'amount' => ['required', 'numeric', 'gt:0'],
+            'currency' => ['required', Rule::in(['SYP', 'USD'])],
+            'notes' => ['nullable', 'string', 'max:2000'],
+            'occurred_at' => ['required', 'date'],
+        ]);
+        if (! is_finite((float) $data['amount'])) abort(422, 'قيمة التعبئة غير صالحة.');
+        DB::table('mtn_balance_topups')->updateOrInsert(
+            ['uuid' => $data['uuid']],
+            [
+                'account_id' => $data['account_id'] ?? null,
+                'driver_name' => $data['driver_name'] ?? null,
+                'vehicle_name' => $data['vehicle_name'] ?? null,
+                'amount' => $data['amount'], 'currency' => $data['currency'],
+                'notes' => $data['notes'] ?? null, 'occurred_at' => $data['occurred_at'],
+                'created_by' => $request->user()->id, 'updated_at' => now(), 'created_at' => now(),
+            ]
+        );
+        return response()->json(['message' => 'تم تسجيل تعبئة رصيد MTN.', 'uuid' => $data['uuid']]);
+    }
+
+    public function storeMtnMovement(Request $request)
+    {
+        $data = $request->validate([
+            'uuid' => ['required', 'uuid'],
+            'driver_name' => ['nullable', 'string', 'max:255'],
+            'vehicle_name' => ['nullable', 'string', 'max:255'],
+            'movement_type' => ['required', Rule::in(['mtn_expense'])],
+            'amount' => ['required', 'numeric', 'gt:0'],
+            'currency' => ['required', Rule::in(['SYP', 'USD'])],
+            'notes' => ['nullable', 'string', 'max:2000'],
+            'occurred_at' => ['required', 'date'],
+        ]);
+        if (! is_finite((float) $data['amount'])) abort(422, 'قيمة حركة MTN غير صالحة.');
+        DB::table('mtn_balance_movements')->updateOrInsert(
+            ['source_type' => 'desktop_expense', 'source_id' => $data['uuid']],
+            [
+                'driver_name' => $data['driver_name'] ?? null,
+                'vehicle_name' => $data['vehicle_name'] ?? null,
+                'movement_type' => $data['movement_type'], 'amount' => $data['amount'],
+                'currency' => $data['currency'], 'quantity' => 0, 'unit_price' => 0,
+                'notes' => $data['notes'] ?? null, 'occurred_at' => $data['occurred_at'],
+                'created_by' => $request->user()->id, 'updated_at' => now(), 'created_at' => now(),
+            ]
+        );
+        return response()->json(['message' => 'تم تسجيل حركة رصيد MTN.']);
+    }
+
     public function updatePendingInvoice(Request $request, int $invoice)
     {
         $data = $request->validate([
@@ -38,12 +151,14 @@ class DesktopController extends Controller
             'items.*.unit_price_usd' => ['nullable', 'numeric', 'min:0'],
             'items.*.warehouse_external_id' => ['nullable', 'integer', 'exists:warehouses,external_id'],
         ]);
-        if ($data['payment_type'] === 'credit' && empty($data['party_id'])) {
+        $isMtnInvoice = PendingInvoice::whereKey($invoice)->whereIn('type', ['mtn_sale', 'mtn_return'])->exists();
+        if (! $isMtnInvoice && $data['payment_type'] === 'credit' && empty($data['party_id'])) {
             abort(422, 'فاتورة الآجل تتطلب اختيار عميل أو مورد.');
         }
         return DB::transaction(function () use ($data, $invoice) {
             $model = PendingInvoice::whereKey($invoice)->lockForUpdate()->firstOrFail();
             if ($model->approval_status !== PendingInvoice::STATUS_PENDING) abort(422, 'لا يمكن تعديل فاتورة تمت معالجتها.');
+            $isMtnInvoice = in_array($model->type, ['mtn_sale', 'mtn_return'], true);
             $oldPaymentCount = $model->payments()->count();
             $oldActivityUuids = [];
             for ($index = 0; $index < $oldPaymentCount; $index++) {
@@ -61,13 +176,14 @@ class DesktopController extends Controller
                 $model->items()->create(array_merge($line, ['total' => $lineTotal, 'unit' => 'لتر']));
             }
             $model->update([
-                'payment_type' => $data['payment_type'], 'party_id' => $data['party_id'] ?? null,
-                'currency' => $data['currency'], 'cashbox' => $data['cashbox'] ?? null,
+                'payment_type' => $isMtnInvoice ? PendingInvoice::PAYMENT_CASH : $data['payment_type'],
+                'party_id' => $isMtnInvoice ? null : ($data['party_id'] ?? null),
+                'currency' => $data['currency'], 'cashbox' => $isMtnInvoice ? null : ($data['cashbox'] ?? null),
                 'warehouse_external_id' => $data['warehouse_external_id'] ?? null,
                 'notes' => $data['notes'] ?? null, 'total_amount' => round($total, 2),
             ]);
             $model->payments()->delete();
-            if ($data['payment_type'] === 'cash') {
+            if (! $isMtnInvoice && $data['payment_type'] === 'cash') {
                 $code = $data['cashbox'] ?? 'GENERAL_' . $data['currency'];
                 $paymentCurrency = str_ends_with($code, '_USD') ? 'USD' : 'SYP';
                 if ($paymentCurrency !== $data['currency']) abort(422, 'عملة الصندوق لا تطابق عملة الفاتورة.');
@@ -103,7 +219,7 @@ class DesktopController extends Controller
                     ]);
                 }
             }
-            if ($model->payments->isEmpty()) {
+            if ($model->payments->isEmpty() && ! $isMtnInvoice) {
                 $cashbox = $model->cashbox ?: 'GENERAL_' . $model->currency;
                 $activity->record(
                     Uuid::uuid5(Uuid::NAMESPACE_URL, $model->uuid . ':super-manager-unpaid')->toString(),
@@ -125,7 +241,7 @@ class DesktopController extends Controller
             'party_id' => ['nullable', 'integer', 'exists:parties,id'],
             'notes' => ['nullable', 'string', 'max:2000'],
             'voucher_date' => ['nullable', 'date'],
-            'expense_mode' => ['nullable', Rule::in(['money', 'inventory'])],
+            'expense_mode' => ['nullable', Rule::in(['money', 'inventory', 'mtn_balance'])],
             'quantity' => ['nullable', 'numeric', 'gt:0'],
             'warehouse_id' => ['nullable', 'integer', 'exists:warehouses,id'],
         ]);
@@ -136,9 +252,15 @@ class DesktopController extends Controller
                 abort(422, 'لا يمكن تعديل سند تمت معالجته.');
             }
             $mode = $data['expense_mode'] ?? 'money';
+            if ($model->type === 'mtn_expense' && $mode !== 'mtn_balance') {
+                abort(422, 'مصروف MTN يجب أن يبقى على رصيد MTN.');
+            }
             $quantity = $mode === 'inventory' ? (float) ($data['quantity'] ?? 0) : null;
             $warehouseId = $mode === 'inventory' ? ($data['warehouse_id'] ?? null) : null;
             $amount = $mode === 'inventory' ? 0.0 : (float) $data['amount'];
+            if ($mode === 'mtn_balance' && (! is_finite($amount) || $amount <= 0)) {
+                abort(422, 'قيمة مصروف MTN يجب أن تكون أكبر من صفر.');
+            }
             if ($mode === 'inventory') {
                 $account = $model->account;
                 if (! $account?->isDistributionDriver() || $model->type !== 'expense' || ! $warehouseId || ! $quantity) {
@@ -159,7 +281,7 @@ class DesktopController extends Controller
                     abort(422, 'الكمية المتاحة في المستودع لا تكفي.');
                 }
             }
-            $cashbox = $data['cashbox'] ?? ('GENERAL_' . $data['currency']);
+            $cashbox = $mode === 'mtn_balance' ? null : ($data['cashbox'] ?? ('GENERAL_' . $data['currency']));
             if ($mode === 'money' && $model->account?->isWorker()) {
                 $expectedCurrency = str_ends_with($cashbox, '_USD') ? 'USD' : 'SYP';
                 if ($expectedCurrency !== $data['currency']) abort(422, 'عملة الصندوق لا تطابق عملة الحركة.');
@@ -198,7 +320,7 @@ class DesktopController extends Controller
                 'uuid', Uuid::uuid5(Uuid::NAMESPACE_URL, $model->uuid . ':super-manager-voucher')->toString()
             )->delete();
             $cashCode = $model->cashbox ?: 'GENERAL_' . $model->currency;
-            app(SuperManagerActivityService::class)->record(
+            if ($mode !== 'mtn_balance') app(SuperManagerActivityService::class)->record(
                 Uuid::uuid5(Uuid::NAMESPACE_URL, $model->uuid . ':super-manager-voucher')->toString(),
                 app(SuperManagerActivityService::class)->sourceName($model->account),
                 $model->account_id, 'mobile', $model->type, $cashCode,

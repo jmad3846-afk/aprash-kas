@@ -12,6 +12,7 @@ import '../services/sync_api_service.dart';
 import '../services/sync_service.dart';
 import 'account_management_screen.dart';
 import 'mtn_screen.dart';
+import 'mtn_invoices_screen.dart';
 import 'online_sync_screen.dart';
 import 'shift_archive_screen.dart';
 import 'statistics_screen.dart';
@@ -37,6 +38,7 @@ enum Module {
   statistics,
   unifiedBalances,
   mtn,
+  mtnInvoices,
   onlineSync,
   accounts,
   warehouses,
@@ -62,6 +64,7 @@ const moduleNames = <Module, String>{
   Module.statistics: 'الإحصائيات',
   Module.unifiedBalances: 'الأرصدة الموحدة (مباشر)',
   Module.mtn: 'MTN',
+  Module.mtnInvoices: 'ام تي ان فواتير',
   Module.onlineSync: 'المزامنة الأونلاين',
   Module.accounts: 'إدارة الحسابات',
   Module.warehouses: 'المستودعات',
@@ -86,6 +89,7 @@ const moduleIcons = <Module, IconData>{
   Module.statistics: Icons.analytics_outlined,
   Module.unifiedBalances: Icons.account_balance_wallet_outlined,
   Module.mtn: Icons.local_shipping_outlined,
+  Module.mtnInvoices: Icons.sim_card_outlined,
   Module.onlineSync: Icons.cloud_sync_outlined,
   Module.accounts: Icons.manage_accounts_outlined,
   Module.warehouses: Icons.warehouse_outlined,
@@ -979,6 +983,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                     active != Module.statistics &&
                     active != Module.unifiedBalances &&
                     active != Module.mtn &&
+                    active != Module.mtnInvoices &&
                     active != Module.onlineSync &&
                     active != Module.warehouses &&
                     active != Module.shiftArchive &&
@@ -1001,6 +1006,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                 Module.statistics,
                 Module.unifiedBalances,
                 Module.mtn,
+                Module.mtnInvoices,
                 Module.onlineSync,
                 Module.warehouses,
                 Module.shiftArchive,
@@ -1032,6 +1038,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                                 ? const UnifiedBalancesScreen()
                                 : active == Module.mtn
                                     ? const MtnScreen()
+                                    : active == Module.mtnInvoices
+                                        ? const MtnInvoicesScreen()
                                     : active == Module.onlineSync
                                         ? const OnlineSyncScreen()
                                         : active == Module.warehouses

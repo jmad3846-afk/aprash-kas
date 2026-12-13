@@ -174,6 +174,15 @@ class SyncApiService {
   Future<Map<String, dynamic>> fetchDesktopWarehouses() =>
       _request('GET', '/desktop/warehouses');
 
+  Future<Map<String, dynamic>> fetchMtnBalance() =>
+      _request('GET', '/desktop/mtn/balance');
+
+  Future<Map<String, dynamic>> createMtnTopup(Map<String, dynamic> body) =>
+      _request('POST', '/desktop/mtn/topups', body: body);
+
+  Future<Map<String, dynamic>> createMtnMovement(Map<String, dynamic> body) =>
+      _request('POST', '/desktop/mtn/movements', body: body);
+
   Future<Map<String, dynamic>> updateWarehouseTransfer(
           int id, Map<String, dynamic> body) =>
       _request('PATCH', '/desktop/warehouse-transfers/$id', body: body);

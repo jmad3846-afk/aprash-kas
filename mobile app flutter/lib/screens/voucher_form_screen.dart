@@ -36,6 +36,7 @@ class _VoucherFormScreenState extends State<VoucherFormScreen> {
   int? _inventoryWarehouseId;
   DateTime _date = DateTime.now();
   bool _saving = false;
+  bool get _isMtnExpense => widget.type == 'mtn_expense';
 
   @override
   void initState() {
@@ -64,6 +65,7 @@ class _VoucherFormScreenState extends State<VoucherFormScreen> {
 
   String get _baseTitle => switch (widget.type) {
     'expense' => 'إضافة مصروف',
+    'mtn_expense' => 'إضافة مصاريف ام تي ان',
     'income' => 'إضافة إيراد',
     'receipt' => 'إضافة سند قبض',
     'payment' => 'إضافة سند دفع',
@@ -76,6 +78,7 @@ class _VoucherFormScreenState extends State<VoucherFormScreen> {
 
   Color get _color => switch (widget.type) {
     'expense' => AppColors.expense,
+    'mtn_expense' => AppColors.expense,
     'income' => AppColors.income,
     'receipt' => AppColors.receipt,
     'payment' => AppColors.payment,
@@ -137,10 +140,10 @@ class _VoucherFormScreenState extends State<VoucherFormScreen> {
       type: widget.type,
       partyId: _party?.id,
       partyName: _party?.name,
-      cashbox: inventoryExpense ? null : _cashbox,
-      currency: _cashbox.endsWith('_USD') ? 'USD' : 'SYP',
+      cashbox: inventoryExpense || _isMtnExpense ? null : _cashbox,
+      currency: _isMtnExpense ? 'SYP' : (_cashbox.endsWith('_USD') ? 'USD' : 'SYP'),
       amount: amount,
-      expenseMode: widget.type == 'expense' ? _expenseMode : null,
+      expenseMode: _isMtnExpense ? 'mtn_balance' : (widget.type == 'expense' ? _expenseMode : null),
       quantity: quantity,
       warehouseId: inventoryExpense ? _inventoryWarehouseId : null,
       notes: _notesController.text.trim().isEmpty
@@ -202,7 +205,7 @@ class _VoucherFormScreenState extends State<VoucherFormScreen> {
           padding: const EdgeInsets.all(16),
           children: [
             // الطرف (اختياري)
-            Card(
+            if (!_isMtnExpense) Card(
               child: Padding(
                 padding: const EdgeInsets.all(14),
                 child: Column(
@@ -237,7 +240,7 @@ class _VoucherFormScreenState extends State<VoucherFormScreen> {
                 ),
               ),
             ),
-            const SizedBox(height: 12),
+            if (!_isMtnExpense) const SizedBox(height: 12),
 
             if (driverExpense) ...[
               Card(

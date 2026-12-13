@@ -7,6 +7,7 @@ import 'admin_dashboard_screen.dart';
 import 'saved_records_screen.dart';
 import 'super_manager_dashboard_screen.dart';
 import 'invoice_form_screen.dart';
+import 'mtn_invoice_form_screen.dart';
 import 'login_screen.dart';
 import 'shift_close_screen.dart';
 import 'shift_start_screen.dart';
@@ -174,12 +175,30 @@ class _HomeScreenState extends State<HomeScreen> {
                 crossAxisSpacing: 14,
                 childAspectRatio: 1.15,
                 children: [
-                  _ActionButton(
+                  if (user?.isMtnDriver != true) _ActionButton(
                     label: 'فاتورة بيع',
                     icon: Icons.point_of_sale,
                     color: AppColors.sale,
                     onTap: () => _onWorkerOperation(() => _openInvoice('sale')),
                   ),
+                  if (user?.role == 'worker')
+                    _ActionButton(
+                      label: 'فاتورة ام تي ان',
+                      icon: Icons.sim_card_outlined,
+                      color: AppColors.sale,
+                      onTap: () => _onWorkerOperation(() => Navigator.of(context).push(
+                        MaterialPageRoute(builder: (_) => const MtnInvoiceFormScreen(type: 'mtn_sale')),
+                      )),
+                    ),
+                  if (user?.isMtnDriver == true)
+                    _ActionButton(
+                      label: 'فاتورة إرجاع ام تي ان',
+                      icon: Icons.assignment_return_outlined,
+                      color: AppColors.income,
+                      onTap: () => _onWorkerOperation(() => Navigator.of(context).push(
+                        MaterialPageRoute(builder: (_) => const MtnInvoiceFormScreen(type: 'mtn_return')),
+                      )),
+                    ),
                   if (full || user?.isDistributionDriver == true)
                     _ActionButton(
                       label: 'فاتورة شراء',
@@ -206,11 +225,11 @@ class _HomeScreenState extends State<HomeScreen> {
                     ),
                   if (user?.isWorker == true || full)
                     _ActionButton(
-                      label: 'إضافة مصروف',
+                      label: user?.isMtnDriver == true ? 'مصاريف ام تي ان' : 'إضافة مصروف',
                       icon: Icons.money_off,
                       color: AppColors.expense,
                       onTap: () =>
-                          _onWorkerOperation(() => _openVoucher('expense')),
+                          _onWorkerOperation(() => _openVoucher(user?.isMtnDriver == true ? 'mtn_expense' : 'expense')),
                     ),
                   if (full)
                     _ActionButton(
@@ -219,7 +238,7 @@ class _HomeScreenState extends State<HomeScreen> {
                       color: AppColors.income,
                       onTap: () => _onButtonTap(() => _openVoucher('income')),
                     ),
-                  if (full || user?.isWorker == true)
+                  if ((full || user?.isWorker == true) && user?.isMtnDriver != true)
                     _ActionButton(
                       label: 'سند قبض',
                       icon: Icons.south_west,
@@ -228,7 +247,7 @@ class _HomeScreenState extends State<HomeScreen> {
                           ? _onWorkerOperation(() => _openVoucher('receipt'))
                           : _onButtonTap(() => _openVoucher('receipt')),
                     ),
-                  if (full || user?.isWorker == true)
+                  if ((full || user?.isWorker == true) && user?.isMtnDriver != true)
                     _ActionButton(
                       label: 'سند دفع',
                       icon: Icons.north_east,
@@ -237,7 +256,7 @@ class _HomeScreenState extends State<HomeScreen> {
                           ? _onWorkerOperation(() => _openVoucher('payment'))
                           : _onButtonTap(() => _openVoucher('payment')),
                     ),
-                  if (user?.isWorker == true)
+                  if (user?.isWorker == true && user?.isMtnDriver != true)
                     _ActionButton(
                       label: 'نقل من مستودع لمستودع',
                       icon: Icons.swap_horiz_rounded,
@@ -284,7 +303,7 @@ class _HomeScreenState extends State<HomeScreen> {
                       ),
                     ),
                   ),
-                  _ActionButton(
+                  if (user?.isMtnDriver != true) _ActionButton(
                     label: 'محفظة العامل',
                     icon: Icons.account_balance_wallet,
                     color: AppColors.receipt,

@@ -79,6 +79,33 @@ class SyncService {
     return t != null && t.isNotEmpty;
   }
 
+  Future<Map<String, dynamic>> fetchMtnBalance() async {
+    final authToken = await token();
+    if (authToken == null || authToken.isEmpty) {
+      throw SyncApiException('سجّل دخول المدير إلى السيرفر أولاً.');
+    }
+    api.updateConfig(baseUrl: await serverUrl(), token: authToken);
+    return api.fetchMtnBalance();
+  }
+
+  Future<void> createMtnTopup(Map<String, dynamic> payload) async {
+    final authToken = await token();
+    if (authToken == null || authToken.isEmpty) {
+      throw SyncApiException('سجّل دخول المدير إلى السيرفر أولاً.');
+    }
+    api.updateConfig(baseUrl: await serverUrl(), token: authToken);
+    await api.createMtnTopup(payload);
+  }
+
+  Future<void> createMtnMovement(Map<String, dynamic> payload) async {
+    final authToken = await token();
+    if (authToken == null || authToken.isEmpty) {
+      throw SyncApiException('سجّل دخول المدير إلى السيرفر أولاً.');
+    }
+    api.updateConfig(baseUrl: await serverUrl(), token: authToken);
+    await api.createMtnMovement(payload);
+  }
+
   Future<void> saveServerUrl(String url) =>
       db.saveSetting(keyServerUrl, SyncApiService.normalizeBaseUrl(url));
 
@@ -291,6 +318,45 @@ class SyncService {
       await db.clearPendingServerEdit(serverType, serverId);
       return 'الفاتورة مُدخلة مسبقاً — تم تأكيد السيرفر.';
     }
+    final invoiceType = '${invoice['type']}';
+    if (invoiceType == 'mtn_sale' || invoiceType == 'mtn_return') {
+      final rawItems = (invoice['items'] as List? ?? const [])
+          .whereType<Map>()
+          .map((item) => Map<String, dynamic>.from(item))
+          .toList();
+      final quantity = rawItems.fold<double>(
+        0,
+        (sum, item) => sum + (_number(item['quantity']) ?? 0),
+      );
+      final total = _number(invoice['total_amount']) ??
+          rawItems.fold<double>(0, (sum, item) =>
+              sum + (_number(item['quantity']) ?? 0) * (_number(item['price']) ?? 0));
+      if (quantity <= 0 || total <= 0 || !quantity.isFinite || !total.isFinite) {
+        throw SyncApiException('كمية أو قيمة حركة MTN غير صالحة.');
+      }
+      final account = invoice['account'] is Map
+          ? Map<String, dynamic>.from(invoice['account'] as Map)
+          : <String, dynamic>{};
+      final stamp = '${invoice['invoice_date'] ?? invoice['created_at'] ?? DateTime.now().toIso8601String()}';
+      final localId = serverId;
+      await db.transaction(() async {
+        await db.recordMtnBalanceMovement(
+          sourceType: 'invoice', sourceId: '$serverId',
+          movementType: invoiceType, amount: total,
+          currency: '${invoice['currency'] ?? 'SYP'}', occurredAt: stamp,
+          quantity: quantity, unitPrice: total / quantity,
+          accountId: _integer(account['id']),
+          driverName: '${account['name'] ?? 'حساب موبايل'}',
+          vehicleName: account['station_name']?.toString(),
+          notes: _movementNotes(invoice),
+        );
+        await db.recordSyncApproval(serverType: serverType, serverId: serverId,
+            localKind: 'mtn_balance', localId: localId, notes: _movementNotes(invoice));
+      });
+      await _confirmWithServer(serverType, serverId);
+      await db.clearPendingServerEdit(serverType, serverId);
+      return invoiceType == 'mtn_sale' ? 'تم اعتماد فاتورة MTN.' : 'تم اعتماد فاتورة إرجاع MTN.';
+    }
     final kind = _mapInvoiceKind('${invoice['type']}');
     final currencyCode = '${invoice['currency'] ?? await currency()}';
     final wallet =
@@ -421,11 +487,28 @@ class SyncService {
     final notes = _movementNotes(voucher);
     final inventoryExpense =
         type == 'expense' && voucher['expense_mode'] == 'inventory';
+    final mtnExpense = type == 'mtn_expense' ||
+        (type == 'expense' && voucher['expense_mode'] == 'mtn_balance');
 
     int? localId;
     String localKind;
 
     await db.transaction(() async {
+      if (mtnExpense) {
+        if (amount <= 0 || !amount.isFinite) {
+          throw SyncApiException('قيمة مصروف MTN غير صالحة.');
+        }
+        await db.recordMtnBalanceMovement(
+          sourceType: 'voucher', sourceId: '$serverId',
+          movementType: 'mtn_expense', amount: amount,
+          currency: currencyCode, occurredAt: '${voucher['voucher_date'] ?? voucher['created_at'] ?? DateTime.now().toIso8601String()}',
+          accountId: _integer(accountInfo['id']),
+          driverName: '${accountInfo['name'] ?? 'سائق ام تي ان'}',
+          vehicleName: accountInfo['station_name']?.toString(), notes: notes,
+        );
+        localKind = 'mtn_balance';
+        localId = serverId;
+      } else {
       switch (type) {
         case 'expense':
           final category =
@@ -538,6 +621,7 @@ class SyncService {
           }),
         );
       }
+      }
     });
 
     await _confirmWithServer(serverType, serverId);
@@ -550,6 +634,7 @@ class SyncService {
       }
     }
     await _publishPartyBalances();
+    if (mtnExpense) return 'تم اعتماد مصروف MTN وإدخاله في سجل MTN.';
     final label = switch (type) {
       'expense' => 'مصروف',
       'income' => 'إيراد',
@@ -1143,7 +1228,7 @@ class SyncService {
     final accounts =
         (data['accounts'] as List?)?.cast<Map<String, dynamic>>() ?? const [];
     final roles = (data['roles'] as List?)?.map((e) => '$e').toList() ??
-        const ['admin', 'station', 'worker', 'distribution_driver'];
+        const ['admin', 'station', 'worker', 'distribution_driver', 'mtn_driver'];
     return (accounts: accounts, roles: roles);
   }
 
