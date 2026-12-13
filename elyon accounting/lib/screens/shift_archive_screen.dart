@@ -66,6 +66,10 @@ class _ShiftArchiveScreenState extends ConsumerState<ShiftArchiveScreen> {
             final totals = Map<String, dynamic>.from(summary['sales_totals'] as Map? ?? const {});
             final byCashbox = Map<String, dynamic>.from(summary['sales_by_cashbox'] as Map? ?? const {});
             final wallet = Map<String, dynamic>.from(summary['wallet_balances'] as Map? ?? const {});
+            final warehouseTransfers = (summary['warehouse_transfers'] as List? ?? const [])
+                .whereType<Map>()
+                .map((row) => Map<String, dynamic>.from(row))
+                .toList();
             const names = {'GENERAL_SYP':'عام سوري', 'GENERAL_USD':'عام دولار', 'SHAM_SYP':'شام كاش سوري', 'SHAM_USD':'شام كاش دولار'};
             return Card(
               margin: const EdgeInsets.all(8),
@@ -89,12 +93,35 @@ class _ShiftArchiveScreenState extends ConsumerState<ShiftArchiveScreen> {
                           'بداية: ${r['start_reading']} | نهاية: ${r['end_reading']} | '
                           'كمية: ${r['quantity']} | فرق: ${r['variance']}'),
                     ),
+                  for (final transfer in warehouseTransfers)
+                    _warehouseTransferTile(transfer),
                 ],
               ),
             );
           },
         );
       },
+    );
+  }
+
+  String _warehouseName(Object? value) {
+    if (value is Map) return '${value['name'] ?? 'مستودع'}';
+    return 'مستودع';
+  }
+
+  Widget _warehouseTransferTile(Map<String, dynamic> transfer) {
+    final notes = '${transfer['notes'] ?? ''}'.trim();
+    final quantity = transfer['quantity'];
+    return ListTile(
+      dense: true,
+      leading: const Icon(Icons.swap_horiz),
+      title: Text(
+        'نقل مستودع: من ${_warehouseName(transfer['from_warehouse'])} إلى ${_warehouseName(transfer['to_warehouse'])}',
+      ),
+      subtitle: Text(
+        'الكمية: $quantity لتر${notes.isEmpty ? '' : ' • $notes'}',
+      ),
+      trailing: const Text('معتمد تلقائياً'),
     );
   }
 }

@@ -90,7 +90,7 @@ class DesktopController extends Controller
             ->orderBy('created_at')
             ->get();
 
-        $shifts = Shift::with(['readings', 'account'])
+        $shifts = Shift::with(['readings', 'account', 'warehouseTransfers.fromWarehouse', 'warehouseTransfers.toWarehouse'])
             ->where(function ($query) {
                 $query->where(function ($open) {
                     $open->where('status', Shift::STATUS_OPEN)
@@ -109,7 +109,7 @@ class DesktopController extends Controller
                                 $query->where('approval_status', PendingVoucher::STATUS_PENDING);
                             })->orWhereHas('transfers', function ($query) {
                                 $query->where('status', CashboxTransfer::STATUS_PENDING);
-                            });
+                            })->orWhereHas('warehouseTransfers');
                         });
                 });
             })
@@ -514,7 +514,7 @@ class DesktopController extends Controller
      */
     public function shifts()
     {
-        $shifts = Shift::with(['readings', 'account', 'approver', 'invoices.items.warehouse'])
+        $shifts = Shift::with(['readings', 'account', 'approver', 'invoices.items.warehouse', 'warehouseTransfers.fromWarehouse', 'warehouseTransfers.toWarehouse'])
             ->where('status', Shift::STATUS_CLOSED)
             ->orderByDesc('closed_at')
             ->get();

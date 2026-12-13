@@ -28,7 +28,7 @@ class _WarehousesScreenState extends ConsumerState<WarehousesScreen> {
 
   Future<void> _load() async {
     final db = ref.read(databaseProvider);
-    final wh = await db.rows('SELECT w.*,w.quantity+COALESCE((SELECT SUM(s.quantity) FROM warehouse_product_stock s WHERE s.warehouse_id=w.id),0) AS available_quantity FROM warehouses w ORDER BY w.name');
+    final wh = await db.rows('SELECT w.*,w.quantity+COALESCE((SELECT SUM(s.quantity) FROM warehouse_product_stock s WHERE s.warehouse_id=w.id),0)+COALESCE((SELECT SUM(t.quantity_delta) FROM warehouse_transfer_deltas t WHERE t.warehouse_id=w.id),0) AS available_quantity FROM warehouses w ORDER BY w.name');
     if (!mounted) return;
     setState(() {
       _warehouses = wh;

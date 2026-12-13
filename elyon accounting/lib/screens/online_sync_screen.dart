@@ -868,6 +868,11 @@ class _AccountPendingView extends StatelessWidget {
                         onReject: () => onReject(
                             'transfer', _asInt(tr['id']) ?? 0, 'المناقلة'),
                       ),
+                    for (final warehouseTransfer
+                        in (sh['warehouse_transfers'] as List? ?? const [])
+                            .whereType<Map>()
+                            .map((row) => Map<String, dynamic>.from(row)))
+                      _WarehouseTransferCard(transfer: warehouseTransfer),
                   ],
                   accountInfo:
                       account['account'] as Map<String, dynamic>? ?? const {},
@@ -1449,6 +1454,37 @@ class _TransferCard extends StatelessWidget {
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+class _WarehouseTransferCard extends StatelessWidget {
+  final Map<String, dynamic> transfer;
+  const _WarehouseTransferCard({required this.transfer});
+
+  @override
+  Widget build(BuildContext context) {
+    final from = transfer['from_warehouse'] is Map
+        ? Map<String, dynamic>.from(transfer['from_warehouse'] as Map)
+        : const <String, dynamic>{};
+    final to = transfer['to_warehouse'] is Map
+        ? Map<String, dynamic>.from(transfer['to_warehouse'] as Map)
+        : const <String, dynamic>{};
+    final quantity = _asNum(transfer['quantity']) ?? 0;
+    return Card(
+      margin: const EdgeInsets.symmetric(vertical: 5),
+      color: Theme.of(context).colorScheme.tertiaryContainer.withValues(alpha: .28),
+      child: ListTile(
+        leading: const Icon(Icons.swap_horiz_rounded),
+        title: const Text('نقل مخزون بين مستودعين',
+            style: TextStyle(fontWeight: FontWeight.w800)),
+        subtitle: Text(
+          'من ${from['name'] ?? 'مستودع'} إلى ${to['name'] ?? 'مستودع'}'
+          ' • ${quantity.toStringAsFixed(3)} لتر'
+          '${(transfer['notes'] ?? '').toString().trim().isEmpty ? '' : '\n${transfer['notes']}'}',
+        ),
+        trailing: const Chip(label: Text('معتمد تلقائياً')),
       ),
     );
   }

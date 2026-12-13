@@ -76,7 +76,7 @@ class _StatisticsScreenState extends ConsumerState<StatisticsScreen> {
               [Variable(from), Variable(to)],
             ),
             db.rows(
-              'SELECT w.name,w.type,w.quantity+COALESCE((SELECT SUM(s.quantity) FROM warehouse_product_stock s WHERE s.warehouse_id=w.id),0) quantity,(w.quantity+COALESCE((SELECT SUM(s.quantity) FROM warehouse_product_stock s WHERE s.warehouse_id=w.id),0))*w.sale_syp sale_syp,(w.quantity+COALESCE((SELECT SUM(s.quantity) FROM warehouse_product_stock s WHERE s.warehouse_id=w.id),0))*w.sale_usd sale_usd,(w.quantity+COALESCE((SELECT SUM(s.quantity) FROM warehouse_product_stock s WHERE s.warehouse_id=w.id),0))*w.cost_syp cost_syp,(w.quantity+COALESCE((SELECT SUM(s.quantity) FROM warehouse_product_stock s WHERE s.warehouse_id=w.id),0))*w.cost_usd cost_usd FROM warehouses w ORDER BY w.name',
+              'SELECT name,type,quantity,quantity*sale_syp sale_syp,quantity*sale_usd sale_usd,quantity*cost_syp cost_syp,quantity*cost_usd cost_usd FROM (SELECT w.name,w.type,w.sale_syp,w.sale_usd,w.cost_syp,w.cost_usd,w.quantity+COALESCE((SELECT SUM(s.quantity) FROM warehouse_product_stock s WHERE s.warehouse_id=w.id),0)+COALESCE((SELECT SUM(t.quantity_delta) FROM warehouse_transfer_deltas t WHERE t.warehouse_id=w.id),0) quantity FROM warehouses w) warehouse_totals ORDER BY name',
             ),
             db.rows(
               'SELECT cb.code,cb.name,cb.currency,COALESCE((SELECT SUM(m.amount) FROM cash_movements m WHERE m.cashbox=cb.code),0) balance FROM cashboxes cb ORDER BY cb.id',

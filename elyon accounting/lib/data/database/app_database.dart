@@ -7,7 +7,7 @@ part 'app_database.g.dart';
 class AppDatabase extends _$AppDatabase {
   AppDatabase() : super(driftDatabase(name: 'elyon_accounting'));
   @override
-  int get schemaVersion => 23;
+  int get schemaVersion => 24;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -19,6 +19,7 @@ class AppDatabase extends _$AppDatabase {
           for (final sql in _mtnSchema) { await customStatement(sql); }
           await customStatement("CREATE TABLE warehouses(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL UNIQUE,type TEXT NOT NULL DEFAULT 'مازوت',quantity REAL NOT NULL DEFAULT 0,sale_syp REAL NOT NULL DEFAULT 0,sale_usd REAL NOT NULL DEFAULT 0,cost_syp REAL NOT NULL DEFAULT 0,cost_usd REAL NOT NULL DEFAULT 0,approved INTEGER NOT NULL DEFAULT 0,product_id INTEGER UNIQUE REFERENCES products(id))");
           await customStatement('CREATE TABLE warehouse_product_stock(warehouse_id INTEGER NOT NULL REFERENCES warehouses(id),product_id INTEGER NOT NULL REFERENCES products(id),quantity REAL NOT NULL DEFAULT 0,PRIMARY KEY(warehouse_id,product_id))');
+          await customStatement('CREATE TABLE IF NOT EXISTS warehouse_transfer_deltas(server_id INTEGER NOT NULL,warehouse_id INTEGER NOT NULL REFERENCES warehouses(id),quantity_delta REAL NOT NULL,PRIMARY KEY(server_id,warehouse_id))');
           await customStatement('CREATE TABLE mtn_vehicle_refuels(id INTEGER PRIMARY KEY AUTOINCREMENT,vehicle_id INTEGER NOT NULL REFERENCES mtn_vehicles(id) ON DELETE CASCADE,quantity REAL NOT NULL,refuel_date TEXT NOT NULL,memo TEXT,job_id INTEGER REFERENCES mtn_driver_jobs(id) ON DELETE SET NULL)');
           await customStatement(
             "INSERT INTO units(name) VALUES ('لتر')",
@@ -229,6 +230,9 @@ class AppDatabase extends _$AppDatabase {
           }
           if (from < 23) {
             await addColumnIfMissing('warehouses','type',"ALTER TABLE warehouses ADD COLUMN type TEXT NOT NULL DEFAULT 'مازوت'");
+          }
+          if (from < 24) {
+            await customStatement('CREATE TABLE IF NOT EXISTS warehouse_transfer_deltas(server_id INTEGER NOT NULL,warehouse_id INTEGER NOT NULL REFERENCES warehouses(id),quantity_delta REAL NOT NULL,PRIMARY KEY(server_id,warehouse_id))');
           }
           if (from < 22) {
             await addColumnIfMissing('cash_movements', 'source_account', "ALTER TABLE cash_movements ADD COLUMN source_account TEXT NOT NULL DEFAULT 'Desktop'");

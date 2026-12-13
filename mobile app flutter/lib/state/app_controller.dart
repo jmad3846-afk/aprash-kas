@@ -12,6 +12,7 @@ import '../models/movement.dart';
 import '../models/party.dart';
 import '../models/shift.dart';
 import '../models/warehouse.dart';
+import '../models/warehouse_transfer.dart';
 import '../services/api_service.dart';
 import '../services/local_db.dart';
 import '../services/sync_service.dart';
@@ -251,6 +252,67 @@ class AppController extends ChangeNotifier {
     return null;
   }
 
+  Future<String?> saveWarehouseTransfer(WarehouseTransfer transfer) async {
+    if (user?.isWorker != true) {
+      return 'نقل المستودعات متاح لحساب العامل فقط.';
+    }
+    if (accountBlocked) return 'هذا الحساب معطّل. لا يمكن رفع حركات جديدة.';
+    final shift = currentShift;
+    if (shift == null || shift.status != 'open' ||
+        shift.startApprovalStatus != 'approved') {
+      return 'يجب بدء وردية معتمدة قبل نقل كمية بين المستودعات.';
+    }
+    if (transfer.fromWarehouseId == transfer.toWarehouseId) {
+      return 'اختر مستودعين مختلفين.';
+    }
+    if (!transfer.quantity.isFinite || transfer.quantity <= 0) {
+      return 'أدخل كمية لترات صحيحة.';
+    }
+    final source = LocalDb.getWarehouses()
+        .where((warehouse) => warehouse.id == transfer.fromWarehouseId)
+        .firstOrNull;
+    if (source == null) return 'المستودع المصدر غير موجود.';
+    final destination = LocalDb.getWarehouses()
+        .where((warehouse) => warehouse.id == transfer.toWarehouseId)
+        .firstOrNull;
+    if (destination == null || !destination.isActive) {
+      return 'المستودع الوجهة غير متاح.';
+    }
+    final assigned = user!.assignedWarehouseIds ?? const <String>[];
+    final sourceAssigned = assigned.contains(source.id.toString()) ||
+        assigned.contains(source.uniqueKey) ||
+        (source.externalId != null && assigned.contains(source.externalId));
+    if (!source.isActive || !sourceAssigned) {
+      return 'المستودع المصدر غير محدد لهذا العامل.';
+    }
+    final available = LocalDb.availableWarehouseQuantity(source);
+    if (available + 0.000001 < transfer.quantity) {
+      return 'الكمية المتاحة في المستودع المصدر ${available.toStringAsFixed(3)} لتر فقط.';
+    }
+    transfer = transfer.copyWith(
+      ownerAccountId: user!.id,
+    );
+    // Keep the transfer attached to the approved open shift.
+    transfer = WarehouseTransfer(
+      uuid: transfer.uuid,
+      fromWarehouseId: transfer.fromWarehouseId,
+      fromWarehouseName: transfer.fromWarehouseName,
+      toWarehouseId: transfer.toWarehouseId,
+      toWarehouseName: transfer.toWarehouseName,
+      quantity: transfer.quantity,
+      shiftUuid: shift.uuid,
+      notes: transfer.notes,
+      createdAt: transfer.createdAt,
+      syncStatus: WarehouseTransfer.statusPending,
+      ownerAccountId: user!.id,
+    );
+    await LocalDb.saveWarehouseTransfer(transfer);
+    pendingCount = LocalDb.pendingCountFor(user?.id);
+    notifyListeners();
+    _queueImmediateSync();
+    return null;
+  }
+
   Future<void> savePendingWalletTransfer(Map<String, dynamic> transfer) async {
     await LocalDb.savePendingWalletTransfer(transfer);
     pendingCount = LocalDb.pendingCountFor(user?.id);
@@ -367,6 +429,7 @@ class AppController extends ChangeNotifier {
   List<Party> get parties => LocalDb.getParties();
   List<Item> get items => LocalDb.getItems();
   List<Warehouse> get warehouses => LocalDb.getWarehouses();
+  List<WarehouseTransfer> get warehouseTransfers => LocalDb.getWarehouseTransfers();
   List<Cashbox> get cashboxes => LocalDb.getCashboxes();
   List<Shift> get shifts => LocalDb.getShifts();
   Shift? get currentShift => LocalDb.getCurrentShift();

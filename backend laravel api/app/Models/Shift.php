@@ -81,6 +81,11 @@ class Shift extends Model
         return $this->hasMany(CashboxTransfer::class);
     }
 
+    public function warehouseTransfers(): HasMany
+    {
+        return $this->hasMany(WarehouseTransfer::class);
+    }
+
     public function account(): BelongsTo
     {
         return $this->belongsTo(User::class, 'account_id');

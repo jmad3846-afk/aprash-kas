@@ -8,6 +8,7 @@ import '../models/movement.dart';
 import '../models/party.dart';
 import '../models/shift.dart';
 import '../models/warehouse.dart';
+import '../models/warehouse_transfer.dart';
 
 /// طبقة التخزين المحلي (Offline-First) باستخدام Hive CE.
 ///
@@ -22,6 +23,7 @@ class LocalDb {
   static const String cashboxesBox = 'cashboxes';
   static const String shiftsBox = 'shifts';
   static const String walletTransfersBox = 'wallet_transfers';
+  static const String warehouseTransfersBox = 'warehouse_transfers';
 
   static Future<void> init() async {
     await Hive.initFlutter();
@@ -33,6 +35,7 @@ class LocalDb {
     await Hive.openBox(cashboxesBox);
     await Hive.openBox(shiftsBox);
     await Hive.openBox(walletTransfersBox);
+    await Hive.openBox(warehouseTransfersBox);
   }
 
   static Box get _settings => Hive.box(settingsBox);
@@ -146,6 +149,10 @@ class LocalDb {
     for (final shift in getShifts().where((row) => row.ownerAccountId == null)) {
       await saveShift(shift.copyWith(ownerAccountId: accountId));
     }
+    for (final transfer in getWarehouseTransfers()
+        .where((row) => row.ownerAccountId == null)) {
+      await saveWarehouseTransfer(transfer.copyWith(ownerAccountId: accountId));
+    }
     final transfers = Hive.box(walletTransfersBox);
     for (final key in transfers.keys.toList()) {
       final raw = transfers.get(key);
@@ -161,6 +168,9 @@ class LocalDb {
       .where((e) =>
           (e as Map)['sync_status'] == Movement.statusPending)
       .length +
+      Hive.box(warehouseTransfersBox).values
+          .where((e) => (e as Map)['sync_status'] == WarehouseTransfer.statusPending)
+          .length +
       Hive.box(shiftsBox).values
           .where((e) =>
               (e as Map)['sync_status'] == Movement.statusPending)
@@ -185,7 +195,11 @@ class LocalDb {
       final row = value as Map;
       return row['account_id'] == accountId;
     }).length;
-    return movements + shifts + transfers;
+    final warehouseTransfers = Hive.box(warehouseTransfersBox).values.where((value) {
+      final row = value as Map;
+      return belongsTo(row) && row['sync_status'] == WarehouseTransfer.statusPending;
+    }).length;
+    return movements + shifts + transfers + warehouseTransfers;
   }
 
   // ---------- Warehouses ----------
@@ -205,6 +219,19 @@ class LocalDb {
       await box.put(w.id.toString(), w.toJson());
     }
   }
+
+  static List<WarehouseTransfer> getWarehouseTransfers() =>
+      Hive.box(warehouseTransfersBox).values
+          .map((row) => WarehouseTransfer.fromJson(
+              Map<String, dynamic>.from(row as Map)))
+          .toList()
+        ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+
+  static Future<void> saveWarehouseTransfer(WarehouseTransfer transfer) =>
+      Hive.box(warehouseTransfersBox).put(transfer.uuid, transfer.toJson());
+
+  static Future<void> removeWarehouseTransfer(String uuid) =>
+      Hive.box(warehouseTransfersBox).delete(uuid);
 
   /// Cache the latest approved unified totals while preserving reference data
   /// such as prices and exact type. Pending local invoices remain deltas over
@@ -262,6 +289,16 @@ class LocalDb {
         if (item.warehouseExternalId == warehouse.id) {
           quantity += direction * item.quantity;
         }
+      }
+    }
+    for (final transfer in getWarehouseTransfers().where(
+      (row) => row.syncStatus == WarehouseTransfer.statusPending,
+    )) {
+      if (transfer.fromWarehouseId == warehouse.id) {
+        quantity -= transfer.quantity;
+      }
+      if (transfer.toWarehouseId == warehouse.id) {
+        quantity += transfer.quantity;
       }
     }
     return quantity;

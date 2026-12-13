@@ -12,6 +12,7 @@ import 'shift_close_screen.dart';
 import 'shift_start_screen.dart';
 import 'voucher_form_screen.dart';
 import 'worker_wallet_screen.dart';
+import 'warehouse_transfer_screen.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -203,20 +204,33 @@ class _HomeScreenState extends State<HomeScreen> {
                     color: AppColors.income,
                     onTap: () => _onButtonTap(() => _openVoucher('income')),
                   ),
-                  if (full)
+                  if (full || user?.isWorker == true)
                     _ActionButton(
                     label: 'سند قبض',
                     icon: Icons.south_west,
                     color: AppColors.receipt,
-                    onTap: () => _onButtonTap(() => _openVoucher('receipt')),
+                    onTap: () => user?.isWorker == true
+                        ? _onWorkerOperation(() => _openVoucher('receipt'))
+                        : _onButtonTap(() => _openVoucher('receipt')),
                   ),
-                  if (full)
+                  if (full || user?.isWorker == true)
                     _ActionButton(
                     label: 'سند دفع',
                     icon: Icons.north_east,
                     color: AppColors.payment,
-                    onTap: () => _onButtonTap(() => _openVoucher('payment')),
+                    onTap: () => user?.isWorker == true
+                        ? _onWorkerOperation(() => _openVoucher('payment'))
+                        : _onButtonTap(() => _openVoucher('payment')),
                   ),
+                  if (user?.isWorker == true)
+                    _ActionButton(
+                      label: 'نقل من مستودع لمستودع',
+                      icon: Icons.swap_horiz_rounded,
+                      color: AppColors.receipt,
+                      onTap: () => _onWorkerOperation(() => Navigator.of(context).push(
+                        MaterialPageRoute(builder: (_) => const WarehouseTransferScreen()),
+                      )),
+                    ),
                   _ActionButton(
                     label: 'المحفوظات',
                     icon: Icons.folder_open_rounded,

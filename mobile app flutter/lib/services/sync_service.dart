@@ -3,6 +3,7 @@ import '../models/item.dart';
 import '../models/movement.dart';
 import '../models/party.dart';
 import '../models/warehouse.dart';
+import '../models/warehouse_transfer.dart';
 import 'api_service.dart';
 import 'local_db.dart';
 
@@ -104,8 +105,15 @@ class SyncService {
     final pendingWalletTransfers = LocalDb.getPendingWalletTransfers()
         .where((transfer) => transfer['account_id'] == accountId)
         .toList();
+    final pendingWarehouseTransfers = LocalDb.getWarehouseTransfers()
+        .where((transfer) =>
+            transfer.syncStatus == WarehouseTransfer.statusPending &&
+            (transfer.ownerAccountId == null ||
+                transfer.ownerAccountId == accountId))
+        .toList();
     final syncedMovementUuids = <String>{};
     final syncedWalletTransferUuids = <String>{};
+    final syncedWarehouseTransferUuids = <String>{};
     var pushed = 0;
 
     Future<void> pushMovementBatch(List<Movement> batch) async {
@@ -142,6 +150,19 @@ class SyncService {
       }
     }
 
+    Future<void> pushWarehouseTransferBatch(
+        List<WarehouseTransfer> batch) async {
+      for (final transfer in batch) {
+        if (syncedWarehouseTransferUuids.contains(transfer.uuid)) continue;
+        await api.pushWarehouseTransfers([transfer.toSyncJson()]);
+        await LocalDb.saveWarehouseTransfer(
+          transfer.copyWith(syncStatus: WarehouseTransfer.statusSynced),
+        );
+        syncedWarehouseTransferUuids.add(transfer.uuid);
+        pushed++;
+      }
+    }
+
     List<Map<String, dynamic>> walletTransfersForShift(String shiftUuid) =>
         pendingWalletTransfers.where((transfer) {
           final uuid = '${transfer['uuid']}';
@@ -170,6 +191,9 @@ class SyncService {
             .toList(),
       );
       await pushWalletBatch(walletTransfersForShift(shift.uuid));
+      await pushWarehouseTransferBatch(pendingWarehouseTransfers
+          .where((transfer) => transfer.shiftUuid == shift.uuid)
+          .toList());
       await api.pushShifts([shift.toSyncJson()]);
       await LocalDb.saveShift(
         shift.copyWith(syncStatus: Movement.statusSynced),
@@ -197,6 +221,10 @@ class SyncService {
           )
           .toList(),
     );
+    await pushWarehouseTransferBatch(pendingWarehouseTransfers
+        .where((transfer) =>
+            !syncedWarehouseTransferUuids.contains(transfer.uuid))
+        .toList());
 
     // 3) جلب حالات الاعتماد
     final status = await api.syncStatus();

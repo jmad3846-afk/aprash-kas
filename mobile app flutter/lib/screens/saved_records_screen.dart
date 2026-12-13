@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 
 import '../models/movement.dart';
 import '../models/shift.dart';
+import '../models/warehouse_transfer.dart';
 import '../state/app_controller.dart';
 import '../services/local_db.dart';
 import 'invoice_form_screen.dart';
@@ -21,7 +22,8 @@ class SavedRecordsScreen extends StatelessWidget {
     }
     final user = controller.user;
     final workerCanEdit = user?.isWorker == true &&
-        (movement.type == 'sale' || movement.type == 'expense');
+        (movement.type == 'sale' || movement.type == 'expense' ||
+            movement.type == 'receipt' || movement.type == 'payment');
     final managerCanEdit = user?.isWorker != true;
     final supported = movement.isInvoice
         ? (movement.type == 'sale' ||
@@ -88,7 +90,8 @@ class SavedRecordsScreen extends StatelessWidget {
             movement.type == 'sale_return' || movement.type == 'purchase_return' ||
             movement.type == 'expense' || movement.type == 'income' ||
             movement.type == 'receipt' || movement.type == 'payment') &&
-        (!isWorker || movement.type == 'sale' || movement.type == 'expense');
+        (!isWorker || movement.type == 'sale' || movement.type == 'expense' ||
+            movement.type == 'receipt' || movement.type == 'payment');
     final canDeleteInvoice = movement.isInvoice &&
         movement.syncStatus == Movement.statusPending;
     final credit = movement.isInvoice && movement.paymentType == 'credit';
@@ -226,6 +229,28 @@ class SavedRecordsScreen extends StatelessWidget {
     );
   }
 
+  Widget _warehouseTransferTile(WarehouseTransfer transfer) => Card(
+        margin: const EdgeInsets.only(bottom: 9),
+        child: ListTile(
+          leading: const CircleAvatar(child: Icon(Icons.swap_horiz_rounded)),
+          title: const Text('نقل من مستودع لمستودع',
+              style: TextStyle(fontWeight: FontWeight.w800)),
+          subtitle: Text(
+            'من ${transfer.fromWarehouseName} إلى ${transfer.toWarehouseName}'
+            ' • ${transfer.quantity.toStringAsFixed(3)} لتر'
+            ' • وردية ${transfer.shiftUuid.length > 8 ? transfer.shiftUuid.substring(0, 8) : transfer.shiftUuid}',
+          ),
+          trailing: _tag(
+            transfer.syncStatus == WarehouseTransfer.statusPending
+                ? 'بانتظار المزامنة'
+                : 'تمت المزامنة',
+            transfer.syncStatus == WarehouseTransfer.statusPending
+                ? Colors.orange
+                : Colors.teal,
+          ),
+        ),
+      );
+
   @override
   Widget build(BuildContext context) {
     final controller = context.watch<AppController>();
@@ -260,6 +285,8 @@ class SavedRecordsScreen extends StatelessWidget {
               closedShiftUuids.contains('${entry['shift_uuid'] ?? ''}'));
         })
         .toList();
+    final warehouseTransfers = LocalDb.getWarehouseTransfers().where((row) =>
+        row.ownerAccountId == null || row.ownerAccountId == user?.id).toList();
     return Scaffold(
       appBar: AppBar(
         title: const Text('المحفوظات'),
@@ -317,7 +344,7 @@ class SavedRecordsScreen extends StatelessWidget {
             child: Text('السجلات المحفوظة',
                 style: TextStyle(fontWeight: FontWeight.w900, fontSize: 16)),
           ),
-          if (movements.isEmpty && transfers.isEmpty && closedShifts.isEmpty)
+          if (movements.isEmpty && transfers.isEmpty && warehouseTransfers.isEmpty && closedShifts.isEmpty)
             Card(
               child: Padding(
                 padding: const EdgeInsets.all(26),
@@ -336,6 +363,8 @@ class SavedRecordsScreen extends StatelessWidget {
           else
             ...[
               for (final movement in movements) _movementTile(context, movement),
+              for (final transfer in warehouseTransfers)
+                _warehouseTransferTile(transfer),
               for (final transfer in transfers) _transferTile(transfer),
             ],
         ],

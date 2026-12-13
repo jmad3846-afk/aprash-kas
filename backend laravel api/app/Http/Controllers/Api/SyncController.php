@@ -11,6 +11,7 @@ use App\Models\PendingInvoice;
 use App\Models\PendingVoucher;
 use App\Models\Shift;
 use App\Models\Warehouse;
+use App\Models\WarehouseTransfer;
 use App\Models\WarehouseItemPrice;
 use App\Models\User;
 use App\Models\WorkerWalletEntry;
@@ -346,6 +347,15 @@ class SyncController extends Controller
             'wallet_entries.*.memo' => ['nullable', 'string', 'max:2000'],
             'wallet_entries.*.occurred_at' => ['nullable', 'date'],
             'wallet_entries.*.source_created_at' => ['nullable', 'date'],
+
+            'warehouse_transfers' => ['nullable', 'array', 'max:200'],
+            'warehouse_transfers.*.uuid' => ['required', 'string', 'max:64'],
+            'warehouse_transfers.*.from_warehouse_id' => ['required', 'integer', 'exists:warehouses,id'],
+            'warehouse_transfers.*.to_warehouse_id' => ['required', 'integer', 'exists:warehouses,id'],
+            'warehouse_transfers.*.quantity' => ['required', 'numeric', 'gt:0'],
+            'warehouse_transfers.*.shift_uuid' => ['required', 'string', 'max:64'],
+            'warehouse_transfers.*.occurred_at' => ['nullable', 'date'],
+            'warehouse_transfers.*.notes' => ['nullable', 'string', 'max:2000'],
         ]);
 
         // الآجل يتطلب طرفاً؛ النقدي لا يتطلب طرفاً.
@@ -355,6 +365,16 @@ class SyncController extends Controller
                 throw ValidationException::withMessages([
                     'invoices' => 'فاتورة الآجل تتطلب اختيار عميل أو مورد.',
                 ]);
+            }
+        }
+
+        if ($request->user()->isWorker()) {
+            foreach ($data['vouchers'] ?? [] as $voucher) {
+                if (! in_array($voucher['type'], ['expense', 'receipt', 'payment'], true)) {
+                    throw ValidationException::withMessages([
+                        'vouchers' => 'حساب العامل لا يملك صلاحية تسجيل هذا النوع من السندات.',
+                    ]);
+                }
             }
         }
 
@@ -415,6 +435,8 @@ class SyncController extends Controller
             'transfers_skipped_duplicates' => 0,
             'wallet_entries_created' => 0,
             'wallet_entries_skipped_duplicates' => 0,
+            'warehouse_transfers_created' => 0,
+            'warehouse_transfers_skipped_duplicates' => 0,
         ];
 
         $user = $request->user();
@@ -808,6 +830,82 @@ class SyncController extends Controller
                 }
                 $counts['wallet_entries_created']++;
             }
+
+            foreach ($data['warehouse_transfers'] ?? [] as $transferData) {
+                $existing = WarehouseTransfer::where('uuid', $transferData['uuid'])
+                    ->lockForUpdate()->first();
+                if ($existing) {
+                    if ((int) $existing->account_id !== (int) $accountId) {
+                        throw ValidationException::withMessages([
+                            'warehouse_transfers' => 'معرّف النقل مستخدم في حساب آخر.',
+                        ]);
+                    }
+                    $counts['warehouse_transfers_skipped_duplicates']++;
+                    continue;
+                }
+
+                if (! $user->isWorker()) {
+                    throw ValidationException::withMessages([
+                        'warehouse_transfers' => 'نقل المستودعات متاح لحساب العامل فقط.',
+                    ]);
+                }
+                $fromId = (int) $transferData['from_warehouse_id'];
+                $toId = (int) $transferData['to_warehouse_id'];
+                if ($fromId === $toId) {
+                    throw ValidationException::withMessages([
+                        'warehouse_transfers' => 'يجب اختيار مستودعين مختلفين.',
+                    ]);
+                }
+                $lockedWarehouses = Warehouse::whereIn('id', [$fromId, $toId])
+                    ->orderBy('id')->lockForUpdate()->get()->keyBy('id');
+                $fromWarehouse = $lockedWarehouses->get($fromId);
+                $toWarehouse = $lockedWarehouses->get($toId);
+                if (! $fromWarehouse || ! $toWarehouse ||
+                    ! $fromWarehouse->is_active || ! $toWarehouse->is_active) {
+                    throw ValidationException::withMessages([
+                        'warehouse_transfers' => 'أحد المستودعين غير متاح.',
+                    ]);
+                }
+                $assigned = array_map('strval', $user->assigned_warehouse_ids ?? []);
+                $fromKey = (string) ($fromWarehouse->external_id ?: $fromWarehouse->id);
+                if (! in_array($fromKey, $assigned, true)) {
+                    throw ValidationException::withMessages([
+                        'warehouse_transfers' => 'لا يسمح لهذا العامل باستخدام المستودع المصدر المحدد.',
+                    ]);
+                }
+
+                if (! $transferData['shift_uuid']) {
+                    throw ValidationException::withMessages([
+                        'warehouse_transfers' => 'يجب ربط النقل بالوردية الحالية.',
+                    ]);
+                }
+                $activeShiftId($transferData);
+
+                $stock = app(UnifiedBalanceService::class)->calculate(includeUnapproved: true);
+                $sourceStock = collect($stock['warehouses'] ?? [])->first(
+                    static fn ($row) => (string) ($row['external_id'] ?? '') === $fromKey
+                );
+                $available = (float) ($sourceStock['quantity'] ?? 0);
+                $quantity = (float) $transferData['quantity'];
+                if ($available + 0.000001 < $quantity) {
+                    throw ValidationException::withMessages([
+                        'warehouse_transfers' => 'الكمية المتاحة في المستودع المصدر لا تكفي.',
+                    ]);
+                }
+
+                WarehouseTransfer::create([
+                    'uuid' => $transferData['uuid'],
+                    'account_id' => $accountId,
+                    'shift_id' => $transferData['shift_id'],
+                    'from_warehouse_id' => $fromId,
+                    'to_warehouse_id' => $toId,
+                    'quantity' => $quantity,
+                    'approval_status' => 'auto-approved',
+                    'occurred_at' => $transferData['occurred_at'] ?? now(),
+                    'notes' => $transferData['notes'] ?? null,
+                ]);
+                $counts['warehouse_transfers_created']++;
+            }
         });
 
         return response()->json(array_merge(
@@ -835,12 +933,15 @@ class SyncController extends Controller
 
         $transfers = CashboxTransfer::where('account_id', $accountId)
             ->get(['uuid', 'transfer_type', 'status', 'approved_at']);
+        $warehouseTransfers = WarehouseTransfer::where('account_id', $accountId)
+            ->get(['uuid', 'approval_status']);
 
         return response()->json([
             'invoices' => $invoices,
             'vouchers' => $vouchers,
             'shifts' => $shifts,
             'transfers' => $transfers,
+            'warehouse_transfers' => $warehouseTransfers,
             'synced_at' => now()->toIso8601String(),
         ]);
     }

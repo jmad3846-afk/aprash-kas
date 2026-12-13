@@ -148,7 +148,76 @@ class SyncService {
     final data = await api.fetchPending();
     final accounts = data['accounts'];
     if (accounts is! List) return [];
-    return accounts.cast<Map<String, dynamic>>();
+    final normalized = accounts.cast<Map<String, dynamic>>();
+    await _importAutoApprovedWarehouseTransfers(normalized);
+    return normalized;
+  }
+
+  /// Apply server auto-approved transfer deltas as soon as the incoming shift
+  /// is visible. The server ID is recorded as applied in the desktop snapshot,
+  /// so later shift approval and refreshes cannot apply it a second time.
+  Future<void> _importAutoApprovedWarehouseTransfers(
+    List<Map<String, dynamic>> accounts,
+  ) async {
+    final transfers = <Map<String, dynamic>>[];
+    for (final account in accounts) {
+      for (final shift in (account['shifts'] as List? ?? const [])
+          .whereType<Map>()) {
+        for (final transfer in (shift['warehouse_transfers'] as List? ?? const [])
+            .whereType<Map>()) {
+          transfers.add(Map<String, dynamic>.from(transfer));
+        }
+      }
+    }
+    if (transfers.isEmpty) return;
+
+    await db.transaction(() async {
+      for (final transfer in transfers) {
+        final transferId = _integer(transfer['id']);
+        final quantity = _number(transfer['quantity']);
+        final fromWarehouse = transfer['from_warehouse'] is Map
+            ? Map<String, dynamic>.from(transfer['from_warehouse'] as Map)
+            : <String, dynamic>{};
+        final toWarehouse = transfer['to_warehouse'] is Map
+            ? Map<String, dynamic>.from(transfer['to_warehouse'] as Map)
+            : <String, dynamic>{};
+        final fromId = await _localWarehouseIdForTransfer(fromWarehouse);
+        final toId = await _localWarehouseIdForTransfer(toWarehouse);
+        if (transferId == null || quantity == null || quantity <= 0 ||
+            fromId == null || toId == null || fromId == toId) {
+          throw StateError('تعذر مطابقة حركة نقل مستودع مع مستودعات الديسكتوب.');
+        }
+        if (await db.syncRecordExists('warehouse_transfer', transferId)) {
+          await db.markSyncConfirmed('warehouse_transfer', transferId);
+          continue;
+        }
+        await db.exec(
+          'INSERT OR IGNORE INTO warehouse_transfer_deltas(server_id,warehouse_id,quantity_delta) VALUES(?,?,?)',
+          [Variable(transferId), Variable(fromId), Variable(-quantity)],
+        );
+        await db.exec(
+          'INSERT OR IGNORE INTO warehouse_transfer_deltas(server_id,warehouse_id,quantity_delta) VALUES(?,?,?)',
+          [Variable(transferId), Variable(toId), Variable(quantity)],
+        );
+        await db.recordSyncApproval(
+          serverType: 'warehouse_transfer',
+          serverId: transferId,
+          localKind: 'warehouse_transfer',
+          localId: transferId,
+          notes: '${fromWarehouse['name'] ?? ''} → ${toWarehouse['name'] ?? ''}',
+        );
+        await db.markSyncConfirmed('warehouse_transfer', transferId);
+      }
+    });
+    if (transfers.isNotEmpty) {
+      try {
+        await syncUnifiedBalances();
+      } catch (error) {
+        // The movement is already saved locally and on the server. Keep the
+        // incoming shift review usable; the next refresh republishes the ID.
+        print('Failed to publish auto-approved warehouse transfer snapshot: $error');
+      }
+    }
   }
 
   /// إعادة محاولة تأكيد السيرفر للسجلات التي أُدخلت محلياً لكن لم يُؤكَّد سيرفرها.
@@ -365,6 +434,9 @@ class SyncService {
   Future<String> approveShift(Map<String, dynamic> shift) async {
     final serverId = (shift['id'] as num).toInt();
     final serverType = 'shift';
+    await _importAutoApprovedWarehouseTransfers([
+      {'shifts': [shift]},
+    ]);
     if (await db.syncRecordExists(serverType, serverId)) {
       await _confirmWithServer(serverType, serverId);
       return 'الوردية مُدخلة مسبقاً — تم تأكيد السيرفر.';
@@ -395,6 +467,10 @@ class SyncService {
     final salesSyp = _number(shift['sales_syp']) ?? 0;
     final salesUsd = _number(shift['sales_usd']) ?? 0;
     final notes = '${shift['notes'] ?? ''}';
+    final warehouseTransfers = (shift['warehouse_transfers'] as List? ?? const [])
+        .whereType<Map>()
+        .map((row) => Map<String, dynamic>.from(row))
+        .toList();
     final summaryJson = jsonEncode({
       'invoice_count': shift['invoice_count'] ?? 0,
       'sales_totals': shift['sales_totals'] ?? const {},
@@ -403,6 +479,7 @@ class SyncService {
       'sales_by_cashbox': shift['sales_by_cashbox'] ?? const {},
       'wallet_balances': shift['wallet_balances'] ?? const {},
       'wallet_settlement': walletSettlement,
+      'warehouse_transfers': warehouseTransfers,
     });
 
     int localId;
@@ -470,6 +547,40 @@ class SyncService {
           ],
         );
       }
+      for (final transfer in warehouseTransfers) {
+        final transferId = _number(transfer['id'])?.toInt();
+        final quantity = _number(transfer['quantity']);
+        final fromWarehouse = transfer['from_warehouse'] is Map
+            ? Map<String, dynamic>.from(transfer['from_warehouse'] as Map)
+            : <String, dynamic>{};
+        final toWarehouse = transfer['to_warehouse'] is Map
+            ? Map<String, dynamic>.from(transfer['to_warehouse'] as Map)
+            : <String, dynamic>{};
+        final fromId = await _localWarehouseIdForTransfer(fromWarehouse);
+        final toId = await _localWarehouseIdForTransfer(toWarehouse);
+        if (transferId == null || quantity == null || quantity <= 0 ||
+            fromId == null || toId == null || fromId == toId) {
+          throw StateError('تعذر مطابقة حركة نقل مستودع مع مستودعات الديسكتوب.');
+        }
+        if (!await db.syncRecordExists('warehouse_transfer', transferId)) {
+          await db.exec(
+            'INSERT OR IGNORE INTO warehouse_transfer_deltas(server_id,warehouse_id,quantity_delta) VALUES(?,?,?)',
+            [Variable(transferId), Variable(fromId), Variable(-quantity)],
+          );
+          await db.exec(
+            'INSERT OR IGNORE INTO warehouse_transfer_deltas(server_id,warehouse_id,quantity_delta) VALUES(?,?,?)',
+            [Variable(transferId), Variable(toId), Variable(quantity)],
+          );
+          await db.recordSyncApproval(
+            serverType: 'warehouse_transfer',
+            serverId: transferId,
+            localKind: 'warehouse_transfer',
+            localId: transferId,
+            notes: '${fromWarehouse['name'] ?? ''} → ${toWarehouse['name'] ?? ''}',
+          );
+        }
+        await db.markSyncConfirmed('warehouse_transfer', transferId);
+      }
       await db.recordSyncApproval(
         serverType: serverType,
         serverId: serverId,
@@ -488,7 +599,35 @@ class SyncService {
         Variable(serverId)
       ],
     );
+    // The local transfer deltas are now represented by the desktop snapshot;
+    // publish their applied IDs so the server does not count them twice.
+    try {
+      await syncUnifiedBalances();
+    } catch (_) {
+      // Shift approval is complete even if the follow-up snapshot needs retry.
+    }
     return 'تم نقل أرصدة المحفظة إلى صناديق الديسكتوب واعتماد الوردية وأرشفتها.';
+  }
+
+  int? _desktopWarehouseId(Map<String, dynamic> warehouse) {
+    final externalId = '${warehouse['external_id'] ?? ''}';
+    final match = RegExp(r'^desktop_warehouse_(\d+)$').firstMatch(externalId);
+    if (match != null) return int.tryParse(match.group(1)!);
+    return null;
+  }
+
+  Future<int?> _localWarehouseIdForTransfer(
+    Map<String, dynamic> warehouse,
+  ) async {
+    final directId = _desktopWarehouseId(warehouse);
+    if (directId != null) return directId;
+    final name = '${warehouse['name'] ?? ''}'.trim();
+    if (name.isEmpty) return null;
+    final rows = await db.rows(
+      'SELECT id FROM warehouses WHERE name=? LIMIT 1',
+      [Variable(name)],
+    );
+    return rows.isEmpty ? null : (rows.first['id'] as num).toInt();
   }
 
   /// يعتمد مناقلة/تسليم صندوق: إدخال في دفتر المحفظة ثم تأكيد السيرفر.
@@ -901,6 +1040,14 @@ class SyncService {
       'LEFT JOIN warehouse_product_prices pr ON pr.warehouse_id=w.id AND pr.product_id=p.id '
       'ORDER BY w.name,p.name',
     );
+    final transferDeltaRows = await db.rows(
+      'SELECT warehouse_id,SUM(quantity_delta) quantity_delta FROM warehouse_transfer_deltas GROUP BY warehouse_id',
+    );
+    final transferDeltas = <int, double>{
+      for (final row in transferDeltaRows)
+        (row['warehouse_id'] as num).toInt():
+            (row['quantity_delta'] as num?)?.toDouble() ?? 0,
+    };
     final warehouses = <String, Map<String, dynamic>>{};
     for (final row in warehouseRows) {
       final id = (row['warehouse_id'] as num).toInt();
@@ -923,6 +1070,7 @@ class SyncService {
                     (row['legacy_sale_syp'] as num?)?.toDouble() ?? 0,
                 'legacy_sale_usd':
                     (row['legacy_sale_usd'] as num?)?.toDouble() ?? 0,
+                'transfer_quantity': transferDeltas[id] ?? 0.0,
                 'items': <Map<String, dynamic>>[],
               });
       if (row['item_id'] == null) continue;

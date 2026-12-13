@@ -152,6 +152,9 @@ class UnifiedBalanceService
             $warehouses[$key]['name'] = (string) ($row['name'] ?? $warehouses[$key]['name']);
             $warehouses[$key]['type'] = (string) ($row['type'] ?? $warehouses[$key]['type']);
             $warehouses[$key]['legacy_quantity'] = (float) ($row['legacy_quantity'] ?? $warehouses[$key]['legacy_quantity']);
+            // Transfers imported into the Desktop ledger are already reflected
+            // in this snapshot. Keep that delta separate from opening stock.
+            $warehouses[$key]['transfer_quantity'] = (float) ($row['transfer_quantity'] ?? $warehouses[$key]['transfer_quantity'] ?? 0);
             if (array_key_exists('opening_stock_approved', $row)) {
                 $warehouses[$key]['opening_stock_approved'] = $includeUnapproved || (bool) $row['opening_stock_approved'];
             }
@@ -215,12 +218,34 @@ class UnifiedBalanceService
             unset($item);
         }
 
+        foreach (DB::table('warehouse_transfers as t')
+            ->join('warehouses as fw', 'fw.id', '=', 't.from_warehouse_id')
+            ->join('warehouses as tw', 'tw.id', '=', 't.to_warehouse_id')
+            ->select('t.id', 't.quantity', 'fw.id as from_id', 'fw.external_id as from_external', 'fw.name as from_name', 'fw.type as from_type', 'tw.id as to_id', 'tw.external_id as to_external', 'tw.name as to_name', 'tw.type as to_type')
+            ->get() as $transfer) {
+            if ($applied->has('warehouse_transfer:' . $transfer->id)) continue;
+            $fromKey = (string) ($transfer->from_external ?: $transfer->from_id);
+            $toKey = (string) ($transfer->to_external ?: $transfer->to_id);
+            foreach ([[$fromKey, $transfer->from_name, $transfer->from_type, -1.0],
+                [$toKey, $transfer->to_name, $transfer->to_type, 1.0]] as [$key, $name, $type, $sign]) {
+                $warehouses[$key] ??= ['external_id' => $key, 'name' => (string) $name,
+                    'type' => (string) ($type ?? 'مازوت'), 'items' => [],
+                    'legacy_quantity' => 0.0, 'legacy_cost_syp' => 0.0,
+                    'legacy_cost_usd' => 0.0, 'legacy_sale_syp' => 0.0,
+                    'legacy_sale_usd' => 0.0, 'desktop_item_count' => 0,
+                    'opening_stock_approved' => false, 'transfer_quantity' => 0.0];
+                $warehouses[$key]['transfer_quantity'] =
+                    ($warehouses[$key]['transfer_quantity'] ?? 0.0) + $sign * (float) $transfer->quantity;
+            }
+        }
+
         $warehouseRows = [];
         $warehouseTotals = ['cost_syp' => 0.0, 'cost_usd' => 0.0, 'sale_syp' => 0.0, 'sale_usd' => 0.0];
         foreach ($warehouses as $warehouse) {
             $items = array_values($warehouse['items']);
             $qty = array_sum(array_column($items, 'quantity'));
             if ($warehouse['opening_stock_approved']) $qty += $warehouse['legacy_quantity'];
+            $qty += (float) ($warehouse['transfer_quantity'] ?? 0);
             $totals = ['cost_syp' => 0.0, 'cost_usd' => 0.0, 'sale_syp' => 0.0, 'sale_usd' => 0.0];
             foreach ($items as &$item) {
                 foreach (['cost_syp', 'cost_usd', 'sale_syp', 'sale_usd'] as $field) {

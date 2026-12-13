@@ -146,6 +146,13 @@ class ApiService {
   Future<Map<String, dynamic>> pushWalletEntries(List<Map<String, dynamic>> entries) =>
       _request(() => _dio.post('/sync/push', data: {'wallet_entries': entries}));
 
+  Future<Map<String, dynamic>> pushWarehouseTransfers(
+          List<Map<String, dynamic>> transfers) =>
+      _request(() => _dio.post(
+            '/sync/push',
+            data: {'warehouse_transfers': transfers},
+          ));
+
   // ---------- Admin ----------
 
   Future<Map<String, dynamic>> overview() =>
