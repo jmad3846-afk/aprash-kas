@@ -74,7 +74,7 @@ class SyncController extends Controller
 
         return response()->json([
             'parties' => Party::orderBy('name')->get([
-                'id', 'external_id', 'name', 'type', 'phone', 'balance',
+                'id', 'external_id', 'name', 'type', 'phone', 'balance', 'balance_usd',
             ]),
             'items' => Item::orderBy('name')->get([
                 'id', 'external_id', 'name', 'unit',
@@ -104,6 +104,7 @@ class SyncController extends Controller
             'parties.*.type' => ['nullable', Rule::in(['supplier', 'customer', 'both'])],
             'parties.*.phone' => ['nullable', 'string', 'max:50'],
             'parties.*.balance' => ['nullable', 'numeric'],
+            'parties.*.balance_usd' => ['nullable', 'numeric'],
 
             'items' => ['nullable', 'array'],
             'items.*.id' => ['nullable', 'integer'],
@@ -155,6 +156,7 @@ class SyncController extends Controller
                     'type' => $row['type'] ?? Party::TYPE_BOTH,
                     'phone' => $row['phone'] ?? null,
                     'balance' => $row['balance'] ?? 0,
+                    'balance_usd' => $row['balance_usd'] ?? 0,
                 ];
                 if (! empty($row['external_id'])) $payload['external_id'] = $row['external_id'];
                 $party ? $party->update($payload) : Party::create($payload);

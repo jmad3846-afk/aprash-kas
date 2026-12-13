@@ -23,12 +23,14 @@ class SuperManagerActivityController extends Controller
     {
         if ($request->user()?->isSuperManager()) {
             $live = $balances->calculate(includeUnapproved: true);
+            $people = $this->peopleBalances();
             return response()->json([
                 'updated_at' => $live['generated_at'],
                 'live_totals' => [
                     'fuel_totals' => $live['fuel_totals'],
                     'cashbox_totals' => $live['cashbox_totals'],
                 ],
+                'people_balances' => $people,
             ]);
         }
 
@@ -79,6 +81,52 @@ class SuperManagerActivityController extends Controller
             'activities' => $activities,
             'cleared_at' => DB::table('super_manager_state')->where('id', 1)->value('cleared_at'),
         ]);
+    }
+
+    /** Build the same signed remaining balance used by account statements:
+     * positive means receivable, negative means payable. The UUID upserted
+     * invoice/voucher rows are aggregated once, regardless of approval state.
+     */
+    private function peopleBalances(): array
+    {
+        $rows = [];
+        // Desktop Home and its statements use each person's current signed
+        // balance columns as the authority. Rebuild the summary from the same
+        // snapshots; do not overlay backend pending rows, which are not yet in
+        // Desktop statements (that overlay caused pending SYP balances to show
+        // up only in Super Manager and made the two screens disagree).
+        $parties = DB::table('parties')->select('id', 'name', 'balance', 'balance_usd', 'updated_at')->get();
+        foreach ($parties as $party) {
+            foreach ([
+                'SYP' => (float) $party->balance,
+                'USD' => (float) $party->balance_usd,
+            ] as $currency => $remaining) {
+                if (abs($remaining) < 0.005) continue;
+                $rows[] = [
+                    'party_id' => (int) $party->id,
+                    'name' => (string) $party->name,
+                    'currency' => $currency,
+                    'remaining' => $remaining,
+                ];
+            }
+        }
+        usort($rows, static fn ($a, $b) => strcmp($a['name'], $b['name']) ?: strcmp($a['currency'], $b['currency']));
+        $totals = ['receivable' => ['SYP' => 0.0, 'USD' => 0.0], 'payable' => ['SYP' => 0.0, 'USD' => 0.0]];
+        foreach ($rows as $row) {
+            $currency = $row['currency'] === 'USD' ? 'USD' : 'SYP';
+            $side = $row['remaining'] > 0 ? 'receivable' : 'payable';
+            $totals[$side][$currency] += abs($row['remaining']);
+        }
+        return [
+            'people' => $rows,
+            'totals' => $totals,
+            'diagnostics' => [
+                'source' => 'desktop_party_balances',
+                'people_with_balances' => count(array_unique(array_column($rows, 'party_id'))),
+                'latest_party_sync_at' => $parties->max('updated_at'),
+                'unapproved_backend_movements_included' => false,
+            ],
+        ];
     }
 
     public function ingestDesktop(Request $request, SuperManagerActivityService $service)

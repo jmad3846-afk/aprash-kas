@@ -70,6 +70,15 @@ class _OnlineSyncScreenState extends ConsumerState<OnlineSyncScreen> {
       _error = null;
     });
     try {
+      // Seed the server's per-person SYP/USD statement snapshot before loading
+      // incoming movements. This also repairs dashboards created before the
+      // Super Manager balance snapshot was introduced.
+      try {
+        await _sync.pushReferenceData();
+      } catch (_) {
+        // Keep the incoming approval workflow available if reference sync is
+        // temporarily unavailable; the next refresh will retry it.
+      }
       final accounts = await _sync.fetchPendingAccounts();
       if (!mounted) return;
       setState(() {

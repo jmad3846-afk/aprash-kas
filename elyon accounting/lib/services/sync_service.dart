@@ -173,7 +173,9 @@ class SyncService {
   /// يعيد رسالة نجاح أو يرمي استثناءً برسالة واضحة.
   Future<String> approveInvoice(Map<String, dynamic> invoice) async {
     final serverId = _integer(invoice['id']);
-    if (serverId == null) throw SyncApiException('معرّف الفاتورة غير صالح؛ حدّث قائمة الحركات وأعد المحاولة.');
+    if (serverId == null)
+      throw SyncApiException(
+          'معرّف الفاتورة غير صالح؛ حدّث قائمة الحركات وأعد المحاولة.');
     final serverType = 'invoice';
 
     // Idempotency: إن كانت مُدخلة محلياً سابقاً، نؤكد السيرفر فقط
@@ -191,13 +193,15 @@ class SyncService {
         items.fold<double>(
             0,
             (s, i) =>
-                s + ((_number(i['quantity']) ?? 0) * (_number(i['price']) ?? 0)));
+                s +
+                ((_number(i['quantity']) ?? 0) * (_number(i['price']) ?? 0)));
     final paymentType = '${invoice['payment_type'] ?? 'cash'}';
     final accountInfo = invoice['account'] is Map
         ? Map<String, dynamic>.from(invoice['account'] as Map)
         : <String, dynamic>{};
     final accountRole = '${accountInfo['role'] ?? ''}';
-    final sourceAccount = accountInfo['station_name'] == null || accountInfo['station_name'] == accountInfo['name']
+    final sourceAccount = accountInfo['station_name'] == null ||
+            accountInfo['station_name'] == accountInfo['name']
         ? '${accountInfo['name'] ?? 'حساب موبايل'}'
         : '${accountInfo['name'] ?? 'حساب موبايل'} — ${accountInfo['station_name']}';
     final deferWalletCash = accountRole == 'worker' || accountRole == 'station';
@@ -209,7 +213,8 @@ class SyncService {
             return <String, Object?>{
               'wallet': code,
               'amount': _number(p['amount']) ?? 0,
-              'invoice_amount': _number(p['invoice_amount']) ?? _number(p['amount']) ?? 0,
+              'invoice_amount':
+                  _number(p['invoice_amount']) ?? _number(p['amount']) ?? 0,
               'exchange_rate': _number(p['exchange_rate']),
             };
           }).toList()
@@ -249,6 +254,7 @@ class SyncService {
     });
 
     await _confirmWithServer(serverType, serverId);
+    await _publishPartyBalances();
     return 'تم اعتماد الفاتورة وإدخالها محلياً ($kind).';
   }
 
@@ -266,7 +272,8 @@ class SyncService {
     final accountInfo = voucher['account'] is Map
         ? Map<String, dynamic>.from(voucher['account'] as Map)
         : <String, dynamic>{};
-    final sourceAccount = accountInfo['station_name'] == null || accountInfo['station_name'] == accountInfo['name']
+    final sourceAccount = accountInfo['station_name'] == null ||
+            accountInfo['station_name'] == accountInfo['name']
         ? '${accountInfo['name'] ?? 'حساب موبايل'}'
         : '${accountInfo['name'] ?? 'حساب موبايل'} — ${accountInfo['station_name']}';
     final amount = (voucher['amount'] as num).toDouble();
@@ -337,6 +344,7 @@ class SyncService {
     });
 
     await _confirmWithServer(serverType, serverId);
+    await _publishPartyBalances();
     final label = switch (type) {
       'expense' => 'مصروف',
       'income' => 'إيراد',
@@ -375,7 +383,8 @@ class SyncService {
     final accountInfo = shift['account'] is Map
         ? Map<String, dynamic>.from(shift['account'] as Map)
         : <String, dynamic>{};
-    final sourceAccount = accountInfo['station_name'] == null || accountInfo['station_name'] == accountInfo['name']
+    final sourceAccount = accountInfo['station_name'] == null ||
+            accountInfo['station_name'] == accountInfo['name']
         ? '${accountInfo['name'] ?? worker}'
         : '${accountInfo['name'] ?? worker} — ${accountInfo['station_name']}';
     final startMeter = _number(shift['start_meter']) ?? 0;
@@ -456,8 +465,8 @@ class SyncService {
             Variable('${row['currency']}'),
             Variable('${row['cashbox_code']}'),
             Variable(
-                'تحويل من محفظة ${shift['worker_name'] ?? ''} عند اعتماد الوردية ${shift['uuid'] ?? ''}')
-            ,Variable(sourceAccount)
+                'تحويل من محفظة ${shift['worker_name'] ?? ''} عند اعتماد الوردية ${shift['uuid'] ?? ''}'),
+            Variable(sourceAccount)
           ],
         );
       }
@@ -585,10 +594,11 @@ class SyncService {
     final partyId = _integer(movement['party_id']);
     if (movement['party_id'] != null) {
       if (partyId == null) {
-        throw SyncApiException('معرّف الحساب المرتبط بالفاتورة غير صالح. حدّث قائمة الحركات وأعد المحاولة.');
+        throw SyncApiException(
+            'معرّف الحساب المرتبط بالفاتورة غير صالح. حدّث قائمة الحركات وأعد المحاولة.');
       }
-      final rows =
-          await db.rows('SELECT id FROM persons WHERE id=?', [Variable(partyId)]);
+      final rows = await db
+          .rows('SELECT id FROM persons WHERE id=?', [Variable(partyId)]);
       if (rows.isNotEmpty) return _integer(rows.first['id'])!;
       // fallback بالاسم من علاقة party
       final name = _partyName(movement);
@@ -626,16 +636,18 @@ class SyncService {
       Map<String, Object?>? product;
       const itemPrefix = 'desktop_item_';
       if (itemExternalId.startsWith(itemPrefix)) {
-        final localId = int.tryParse(itemExternalId.substring(itemPrefix.length));
+        final localId =
+            int.tryParse(itemExternalId.substring(itemPrefix.length));
         if (localId != null) {
-          final rows = await db.rows('SELECT * FROM products WHERE id=?', [Variable(localId)]);
+          final rows = await db
+              .rows('SELECT * FROM products WHERE id=?', [Variable(localId)]);
           if (rows.isNotEmpty) product = rows.first;
         }
       }
       product ??= await db.findProductByName(itemName);
       if (product == null && itemId != null) {
-        final rows =
-            await db.rows('SELECT * FROM products WHERE id=?', [Variable(itemId as Object)]);
+        final rows = await db.rows(
+            'SELECT * FROM products WHERE id=?', [Variable(itemId as Object)]);
         if (rows.isNotEmpty) product = rows.first;
       }
 
@@ -645,41 +657,55 @@ class SyncService {
         );
       }
       final localProductId = _integer(product['id']);
-      if (localProductId == null) throw SyncApiException('معرّف المادة "$itemName" غير صالح محلياً.');
+      if (localProductId == null)
+        throw SyncApiException('معرّف المادة "$itemName" غير صالح محلياً.');
 
       final quantity = _number(item['quantity']) ?? 1;
-      final unitPrice = (currencyCode == 'USD' ? _number(item['unit_price_usd']) : null)
-              ?? _number(item['unit_price'])
-              ?? 0;
+      final unitPrice =
+          (currencyCode == 'USD' ? _number(item['unit_price_usd']) : null) ??
+              _number(item['unit_price']) ??
+              0;
       final productCost = _number(product[costColumn]) ?? 0;
-      final cost = productCost > 0
-          ? productCost
-          : unitPrice;
+      final cost = productCost > 0 ? productCost : unitPrice;
 
       int? warehouseId;
       final warehouseExternalKey = '${item['warehouse_external_key'] ?? ''}';
       const warehousePrefix = 'desktop_warehouse_';
       if (warehouseExternalKey.startsWith(warehousePrefix)) {
-        warehouseId = int.tryParse(warehouseExternalKey.substring(warehousePrefix.length));
+        warehouseId = int.tryParse(
+            warehouseExternalKey.substring(warehousePrefix.length));
       }
-      if (warehouseId == null && '${item['warehouse_name'] ?? ''}'.trim().isNotEmpty) {
-        final matches = await db.rows('SELECT id FROM warehouses WHERE name=?', [Variable('${item['warehouse_name']}')]);
-        if (matches.isNotEmpty) warehouseId = (matches.first['id'] as num).toInt();
-      }
-      if (warehouseId == null) {
-        final matches = await db.rows('SELECT id FROM warehouses WHERE product_id=? ORDER BY id LIMIT 1', [Variable(localProductId)]);
-        if (matches.isNotEmpty) warehouseId = (matches.first['id'] as num).toInt();
-      }
-      if (warehouseId == null) {
-        final matches = await db.rows('SELECT warehouse_id AS id FROM warehouse_product_stock WHERE product_id=? ORDER BY warehouse_id LIMIT 1', [Variable(localProductId)]);
-        if (matches.isNotEmpty) warehouseId = (matches.first['id'] as num).toInt();
+      if (warehouseId == null &&
+          '${item['warehouse_name'] ?? ''}'.trim().isNotEmpty) {
+        final matches = await db.rows('SELECT id FROM warehouses WHERE name=?',
+            [Variable('${item['warehouse_name']}')]);
+        if (matches.isNotEmpty)
+          warehouseId = (matches.first['id'] as num).toInt();
       }
       if (warehouseId == null) {
-        final matches = await db.rows('SELECT warehouse_id AS id FROM warehouse_product_prices WHERE product_id=? ORDER BY warehouse_id LIMIT 1', [Variable(localProductId)]);
-        if (matches.isNotEmpty) warehouseId = (matches.first['id'] as num).toInt();
+        final matches = await db.rows(
+            'SELECT id FROM warehouses WHERE product_id=? ORDER BY id LIMIT 1',
+            [Variable(localProductId)]);
+        if (matches.isNotEmpty)
+          warehouseId = (matches.first['id'] as num).toInt();
       }
       if (warehouseId == null) {
-        throw SyncApiException('لا يوجد مستودع محلي مرتبط بالصنف "$itemName". حدّث بيانات المستودعات ثم أعد الاعتماد.');
+        final matches = await db.rows(
+            'SELECT warehouse_id AS id FROM warehouse_product_stock WHERE product_id=? ORDER BY warehouse_id LIMIT 1',
+            [Variable(localProductId)]);
+        if (matches.isNotEmpty)
+          warehouseId = (matches.first['id'] as num).toInt();
+      }
+      if (warehouseId == null) {
+        final matches = await db.rows(
+            'SELECT warehouse_id AS id FROM warehouse_product_prices WHERE product_id=? ORDER BY warehouse_id LIMIT 1',
+            [Variable(localProductId)]);
+        if (matches.isNotEmpty)
+          warehouseId = (matches.first['id'] as num).toInt();
+      }
+      if (warehouseId == null) {
+        throw SyncApiException(
+            'لا يوجد مستودع محلي مرتبط بالصنف "$itemName". حدّث بيانات المستودعات ثم أعد الاعتماد.');
       }
 
       result.add({
@@ -885,7 +911,8 @@ class SyncService {
                 'external_id': key,
                 'name': '${row['warehouse_name']}',
                 'type': '${row['warehouse_type'] ?? 'مازوت'}',
-                'opening_stock_approved': ((row['opening_approved'] as num?)?.toInt() ?? 0) == 1,
+                'opening_stock_approved':
+                    ((row['opening_approved'] as num?)?.toInt() ?? 0) == 1,
                 'legacy_quantity':
                     (row['opening_quantity'] as num?)?.toDouble() ?? 0,
                 'legacy_cost_syp':
@@ -955,6 +982,7 @@ class SyncService {
         'type': type,
         'phone': '${p['phone'] ?? ''}',
         'balance': (p['balance_syp'] as num?)?.toDouble() ?? 0,
+        'balance_usd': (p['balance_usd'] as num?)?.toDouble() ?? 0,
       };
     }).toList();
 
@@ -1030,6 +1058,15 @@ class SyncService {
           (data['warehouses_received'] as num?)?.toInt() ?? warehouses.length,
       message: '${data['message'] ?? 'تم تحديث البيانات المرجعية بنجاح.'}',
     );
+  }
+
+  Future<void> _publishPartyBalances() async {
+    try {
+      if (await isConfigured()) await pushReferenceData();
+    } catch (_) {
+      // Approval has already succeeded locally and remotely; the next sync can
+      // publish this statement snapshot if the network is temporarily offline.
+    }
   }
 
   String _mapPersonType(String type) {

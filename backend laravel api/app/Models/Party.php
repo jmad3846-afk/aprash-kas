@@ -17,12 +17,14 @@ class Party extends Model
         'type',
         'phone',
         'balance',
+        'balance_usd',
     ];
 
     protected function casts(): array
     {
         return [
             'balance' => 'decimal:2',
+            'balance_usd' => 'decimal:2',
         ];
     }
 
