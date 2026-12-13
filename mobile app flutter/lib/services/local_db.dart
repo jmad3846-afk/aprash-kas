@@ -228,6 +228,23 @@ class LocalDb {
 
   static Future<void> saveWarehouses(List<Warehouse> warehouses) async {
     final box = Hive.box(warehousesBox);
+    final current = getWarehouses();
+    bool sameSnapshot() {
+      if (current.length != warehouses.length) return false;
+      final currentByKey = {
+        for (final warehouse in current)
+          warehouse.uniqueKey: jsonEncode(warehouse.toJson()),
+      };
+      for (final warehouse in warehouses) {
+        if (currentByKey[warehouse.uniqueKey] !=
+            jsonEncode(warehouse.toJson())) {
+          return false;
+        }
+      }
+      return true;
+    }
+
+    if (sameSnapshot()) return;
     await box.clear();
     for (final w in warehouses) {
       await box.put(w.id.toString(), w.toJson());
@@ -250,9 +267,9 @@ class LocalDb {
   static Future<void> removeWarehouseTransfer(String uuid) =>
       Hive.box(warehouseTransfersBox).delete(uuid);
 
-  /// Cache the latest approved unified totals while preserving reference data
-  /// such as prices and exact type. Pending local invoices remain deltas over
-  /// this baseline when offline.
+  /// Cache the latest server unified totals while preserving reference data
+  /// such as prices and exact type. Only unsent local movements are added over
+  /// this baseline; server-pending and approved movements are already included.
   static Future<void> saveWarehouseSnapshot(List<Map> snapshot) async {
     final incoming = snapshot
         .map((row) => Map<String, dynamic>.from(row))
@@ -290,8 +307,8 @@ class LocalDb {
     await saveWarehouses(next);
   }
 
-  /// المتاح محلياً = آخر كمية معتمدة من الخادم + تأثير الفواتير التي لم
-  /// تُزامن بعد. الفواتير المتزامنة تبقى معلقة للموافقة ولا تخصم مبكراً.
+  /// المتاح محلياً = أحدث كمية محسوبة من الخادم (وتشمل الحركات المرفوعة
+  /// غير المعتمدة) + تأثير الحركات المحلية التي لم تصل إلى الخادم بعد.
   static double availableWarehouseQuantity(
     Warehouse warehouse, {
     String? excludingMovementUuid,
@@ -300,12 +317,24 @@ class LocalDb {
       (row) => row.uniqueKey == warehouse.uniqueKey,
     );
     var quantity = cached.isEmpty ? warehouse.quantity : cached.first.quantity;
+    if (!quantity.isFinite) quantity = 0;
+    bool belongsToWarehouse(Object? rawId) {
+      final key = rawId?.toString().trim();
+      if (key == null || key.isEmpty) return false;
+      return key == warehouse.id.toString() ||
+          key == warehouse.uniqueKey ||
+          key == warehouse.externalId;
+    }
+
     for (final movement in getMovements()) {
       if (movement.uuid == excludingMovementUuid ||
-          movement.syncStatus != Movement.statusPending)
+          movement.syncStatus != Movement.statusPending ||
+          !movement.quantity.isFinite)
         continue;
       if (movement.type == 'expense' && movement.expenseMode == 'inventory') {
-        if (movement.warehouseId == warehouse.id) quantity -= movement.quantity;
+        if (belongsToWarehouse(movement.warehouseId)) {
+          quantity -= movement.quantity;
+        }
         continue;
       }
       if (!movement.isInvoice) continue;
@@ -316,7 +345,9 @@ class LocalDb {
       };
       if (direction == 0) continue;
       for (final item in movement.items) {
-        if (item.warehouseExternalId == warehouse.id) {
+        final itemWarehouseId =
+            item.warehouseExternalId ?? movement.warehouseId;
+        if (belongsToWarehouse(itemWarehouseId) && item.quantity.isFinite) {
           quantity += direction * item.quantity;
         }
       }
@@ -324,14 +355,15 @@ class LocalDb {
     for (final transfer in getWarehouseTransfers().where(
       (row) => row.syncStatus == WarehouseTransfer.statusPending,
     )) {
-      if (transfer.fromWarehouseId == warehouse.id) {
+      if (!transfer.quantity.isFinite || transfer.quantity <= 0) continue;
+      if (belongsToWarehouse(transfer.fromWarehouseId)) {
         quantity -= transfer.quantity;
       }
-      if (transfer.toWarehouseId == warehouse.id) {
+      if (belongsToWarehouse(transfer.toWarehouseId)) {
         quantity += transfer.quantity;
       }
     }
-    return quantity;
+    return quantity.isFinite ? quantity : 0;
   }
 
   // ---------- Cashboxes ----------

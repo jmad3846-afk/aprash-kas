@@ -15,7 +15,11 @@ class InvoiceFormScreen extends StatefulWidget {
   final String type; // sale | purchase
   final Movement? existingMovement;
 
-  const InvoiceFormScreen({super.key, required this.type, this.existingMovement});
+  const InvoiceFormScreen({
+    super.key,
+    required this.type,
+    this.existingMovement,
+  });
 
   @override
   State<InvoiceFormScreen> createState() => _InvoiceFormScreenState();
@@ -45,8 +49,10 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
   final _notesController = TextEditingController();
   final List<_InvoiceLine> _lines = [];
   final Map<String, TextEditingController> _paymentAmounts = {
-    'GENERAL_SYP': TextEditingController(), 'GENERAL_USD': TextEditingController(),
-    'SHAM_SYP': TextEditingController(), 'SHAM_USD': TextEditingController(),
+    'GENERAL_SYP': TextEditingController(),
+    'GENERAL_USD': TextEditingController(),
+    'SHAM_SYP': TextEditingController(),
+    'SHAM_USD': TextEditingController(),
   };
   final _exchangeRate = TextEditingController();
   List<Map<String, dynamic>> _payments = [];
@@ -61,14 +67,43 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
   bool get _isPurchase =>
       widget.type == 'purchase' || widget.type == 'purchase_return';
   String get _baseTitle => switch (widget.type) {
-        'purchase' => 'فاتورة شراء',
-        'sale_return' => 'مرتجع مبيعات',
-        'purchase_return' => 'مرتجع مشتريات',
-        _ => 'فاتورة بيع',
-      };
-  String get _title => widget.existingMovement == null
-      ? _baseTitle
-      : 'تعديل $_baseTitle';
+    'purchase' => 'فاتورة شراء',
+    'sale_return' => 'مرتجع مبيعات',
+    'purchase_return' => 'مرتجع مشتريات',
+    _ => 'فاتورة بيع',
+  };
+  String get _title =>
+      widget.existingMovement == null ? _baseTitle : 'تعديل $_baseTitle';
+
+  bool _sameWarehouseData(Warehouse first, Warehouse second) {
+    if (first.id != second.id ||
+        first.uniqueKey != second.uniqueKey ||
+        first.name != second.name ||
+        first.type != second.type ||
+        first.isActive != second.isActive ||
+        first.quantity != second.quantity ||
+        first.salePriceSyp != second.salePriceSyp ||
+        first.salePriceUsd != second.salePriceUsd ||
+        first.purchasePriceSyp != second.purchasePriceSyp ||
+        first.purchasePriceUsd != second.purchasePriceUsd ||
+        first.approved != second.approved ||
+        first.prices.length != second.prices.length) {
+      return false;
+    }
+    for (var index = 0; index < first.prices.length; index++) {
+      final a = first.prices[index];
+      final b = second.prices[index];
+      if (a.itemId != b.itemId ||
+          a.salePriceSyp != b.salePriceSyp ||
+          a.salePriceUsd != b.salePriceUsd ||
+          a.purchasePriceSyp != b.purchasePriceSyp ||
+          a.purchasePriceUsd != b.purchasePriceUsd ||
+          a.updatedAt != b.updatedAt) {
+        return false;
+      }
+    }
+    return true;
+  }
 
   @override
   void initState() {
@@ -77,16 +112,21 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
     if (existing == null) {
       _lines.add(_InvoiceLine());
     } else {
-      _party = context.read<AppController>().parties
+      _party = context
+          .read<AppController>()
+          .parties
           .where((party) => party.id == existing.partyId)
           .firstOrNull;
       _currency = existing.currency;
       _paymentType = existing.paymentType ?? 'cash';
-      _date = DateTime.tryParse(existing.date) ??
+      _date =
+          DateTime.tryParse(existing.date) ??
           DateTime.tryParse(existing.createdAt) ??
           DateTime.now();
       _notesController.text = existing.notes ?? '';
-      _payments = existing.payments.map((entry) => Map<String, dynamic>.from(entry)).toList();
+      _payments = existing.payments
+          .map((entry) => Map<String, dynamic>.from(entry))
+          .toList();
       for (final payment in _payments) {
         final code = '${payment['cashbox_code'] ?? ''}';
         if (_paymentAmounts.containsKey(code)) {
@@ -102,9 +142,13 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
         line.qtyController.text = item.quantity.toString();
         line.priceController.text = item.unitPrice.toString();
         line.totalController.text = item.total.toString();
-        final warehouse = controller.warehouses.where((row) =>
-            row.id == item.warehouseExternalId ||
-            row.externalId == item.warehouseExternalId?.toString()).firstOrNull;
+        final warehouse = controller.warehouses
+            .where(
+              (row) =>
+                  row.id == item.warehouseExternalId ||
+                  row.externalId == item.warehouseExternalId?.toString(),
+            )
+            .firstOrNull;
         line.warehouse = warehouse;
         _warehouse ??= warehouse;
         _lines.add(line);
@@ -123,7 +167,9 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
   @override
   void dispose() {
     _notesController.dispose();
-    for (final c in _paymentAmounts.values) { c.dispose(); }
+    for (final c in _paymentAmounts.values) {
+      c.dispose();
+    }
     _exchangeRate.dispose();
     for (final l in _lines) {
       l.dispose();
@@ -158,36 +204,133 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
 
   double get _grandTotal =>
       _lines.fold(0.0, (sum, l) => sum + l.quantity * l.unitPrice);
-  double get _paidAmount => !_isPurchase && _payments.isEmpty && _paymentType == 'cash'
+  double get _paidAmount =>
+      !_isPurchase && _payments.isEmpty && _paymentType == 'cash'
       ? _grandTotal
-      : _payments.fold<double>(0, (s, p) => s + ((p['invoice_amount'] as num?)?.toDouble() ?? 0));
+      : _payments.fold<double>(
+          0,
+          (s, p) => s + ((p['invoice_amount'] as num?)?.toDouble() ?? 0),
+        );
 
   Future<void> _recordPayment() async {
     const codes = ['GENERAL_SYP', 'GENERAL_USD', 'SHAM_SYP', 'SHAM_USD'];
-    final hasEnteredAmount = _paymentAmounts.values.any((c) => c.text.trim().isNotEmpty);
+    final hasEnteredAmount = _paymentAmounts.values.any(
+      (c) => c.text.trim().isNotEmpty,
+    );
     if (!hasEnteredAmount && _paymentType == 'cash') {
       final code = _currency == 'USD' ? 'GENERAL_USD' : 'GENERAL_SYP';
       _paymentAmounts[code]!.text = _grandTotal.toStringAsFixed(2);
     }
-    final result = await showDialog<List<Map<String, dynamic>>>(context: context, builder: (ctx) => StatefulBuilder(builder: (ctx, refresh) {
-      double value(String code) {
-        final amount = double.tryParse(_paymentAmounts[code]!.text) ?? 0;
-        if (code.endsWith(_currency)) return amount;
-        final rate = double.tryParse(_exchangeRate.text) ?? 0;
-        if (rate <= 0) return 0;
-        return _currency == 'USD' ? amount / rate : amount * rate;
-      }
-      final paid = codes.fold<double>(0, (s, c) => s + value(c));
-      final invalidAmount = _paymentAmounts.values.any((c) => (double.tryParse(c.text) ?? 0) < 0);
-      final needsRate = codes.any((c) => (double.tryParse(_paymentAmounts[c]!.text) ?? 0) > 0 && !c.endsWith(_currency));
-      return AlertDialog(title: const Text('تسجيل دفعة'), content: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [
-        for (final e in const {'GENERAL_SYP':'عام سوري', 'GENERAL_USD':'عام دولار', 'SHAM_SYP':'شام كاش سوري', 'SHAM_USD':'شام كاش دولار'}.entries)
-          TextField(controller: _paymentAmounts[e.key], keyboardType: const TextInputType.numberWithOptions(decimal: true), decoration: InputDecoration(labelText: '${e.value} (${e.key.endsWith('_USD')?'USD':'SYP'})'), onChanged: (_) => refresh(() {})),
-        if (needsRate) TextField(controller: _exchangeRate, keyboardType: const TextInputType.numberWithOptions(decimal: true), decoration: const InputDecoration(labelText: 'سعر صرف الدولار (SYP لكل USD)'), onChanged: (_) => refresh(() {})),
-        Text('المسدّد: ${paid.toStringAsFixed(2)} $_currency'), Text('المتبقي: ${(_grandTotal-paid).toStringAsFixed(2)} $_currency'),
-        if (paid > _grandTotal + .000001) const Text('مجموع الدفعات يتجاوز إجمالي الفاتورة', style: TextStyle(color: Colors.red)),
-      ])), actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('إلغاء')), FilledButton(onPressed: !invalidAmount && paid <= _grandTotal + .000001 && (!needsRate || (double.tryParse(_exchangeRate.text) ?? 0) > 0) ? () => Navigator.pop(ctx, codes.where((c) => (double.tryParse(_paymentAmounts[c]!.text) ?? 0) > 0).map((c) => <String,dynamic>{'cashbox_code':c,'amount':double.parse(_paymentAmounts[c]!.text),'currency':c.endsWith('_USD')?'USD':'SYP','exchange_rate':needsRate?double.tryParse(_exchangeRate.text):null,'invoice_amount':value(c)}).toList()) : null, child: const Text('حفظ الدفعة'))]);
-    }));
+    final result = await showDialog<List<Map<String, dynamic>>>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, refresh) {
+          double value(String code) {
+            final amount = double.tryParse(_paymentAmounts[code]!.text) ?? 0;
+            if (code.endsWith(_currency)) return amount;
+            final rate = double.tryParse(_exchangeRate.text) ?? 0;
+            if (rate <= 0) return 0;
+            return _currency == 'USD' ? amount / rate : amount * rate;
+          }
+
+          final paid = codes.fold<double>(0, (s, c) => s + value(c));
+          final invalidAmount = _paymentAmounts.values.any(
+            (c) => (double.tryParse(c.text) ?? 0) < 0,
+          );
+          final needsRate = codes.any(
+            (c) =>
+                (double.tryParse(_paymentAmounts[c]!.text) ?? 0) > 0 &&
+                !c.endsWith(_currency),
+          );
+          return AlertDialog(
+            title: const Text('تسجيل دفعة'),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  for (final e in const {
+                    'GENERAL_SYP': 'عام سوري',
+                    'GENERAL_USD': 'عام دولار',
+                    'SHAM_SYP': 'شام كاش سوري',
+                    'SHAM_USD': 'شام كاش دولار',
+                  }.entries)
+                    TextField(
+                      controller: _paymentAmounts[e.key],
+                      keyboardType: const TextInputType.numberWithOptions(
+                        decimal: true,
+                      ),
+                      decoration: InputDecoration(
+                        labelText:
+                            '${e.value} (${e.key.endsWith('_USD') ? 'USD' : 'SYP'})',
+                      ),
+                      onChanged: (_) => refresh(() {}),
+                    ),
+                  if (needsRate)
+                    TextField(
+                      controller: _exchangeRate,
+                      keyboardType: const TextInputType.numberWithOptions(
+                        decimal: true,
+                      ),
+                      decoration: const InputDecoration(
+                        labelText: 'سعر صرف الدولار (SYP لكل USD)',
+                      ),
+                      onChanged: (_) => refresh(() {}),
+                    ),
+                  Text('المسدّد: ${paid.toStringAsFixed(2)} $_currency'),
+                  Text(
+                    'المتبقي: ${(_grandTotal - paid).toStringAsFixed(2)} $_currency',
+                  ),
+                  if (paid > _grandTotal + .000001)
+                    const Text(
+                      'مجموع الدفعات يتجاوز إجمالي الفاتورة',
+                      style: TextStyle(color: Colors.red),
+                    ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('إلغاء'),
+              ),
+              FilledButton(
+                onPressed:
+                    !invalidAmount &&
+                        paid <= _grandTotal + .000001 &&
+                        (!needsRate ||
+                            (double.tryParse(_exchangeRate.text) ?? 0) > 0)
+                    ? () => Navigator.pop(
+                        ctx,
+                        codes
+                            .where(
+                              (c) =>
+                                  (double.tryParse(_paymentAmounts[c]!.text) ??
+                                      0) >
+                                  0,
+                            )
+                            .map(
+                              (c) => <String, dynamic>{
+                                'cashbox_code': c,
+                                'amount': double.parse(
+                                  _paymentAmounts[c]!.text,
+                                ),
+                                'currency': c.endsWith('_USD') ? 'USD' : 'SYP',
+                                'exchange_rate': needsRate
+                                    ? double.tryParse(_exchangeRate.text)
+                                    : null,
+                                'invoice_amount': value(c),
+                              },
+                            )
+                            .toList(),
+                      )
+                    : null,
+                child: const Text('حفظ الدفعة'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
     if (result != null) setState(() => _payments = result);
   }
 
@@ -211,12 +354,14 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
     final filtered = isAdminUser
         ? controller.warehouses
         : (assignedIds.isEmpty
-            ? <Warehouse>[]
-            : controller.warehouses
-                .where((w) =>
-                    assignedIds.contains(w.externalId) ||
-                    assignedIds.contains(w.id.toString()))
-                .toList());
+              ? <Warehouse>[]
+              : controller.warehouses
+                    .where(
+                      (w) =>
+                          assignedIds.contains(w.externalId) ||
+                          assignedIds.contains(w.id.toString()),
+                    )
+                    .toList());
     final seenWarehouseKeys = <String>{};
     final warehouses = filtered
         .where((w) => seenWarehouseKeys.add(w.uniqueKey))
@@ -224,7 +369,9 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
     if (warehouses.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('لم يتم إسناد أي مستودع لهذا الحساب، يرجى مراجعة الإدارة'),
+          content: Text(
+            'لم يتم إسناد أي مستودع لهذا الحساب، يرجى مراجعة الإدارة',
+          ),
           backgroundColor: Colors.red,
         ),
       );
@@ -235,10 +382,12 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
       builder: (ctx) => SimpleDialog(
         title: const Text('اختر المستودع'),
         children: warehouses
-            .map((w) => SimpleDialogOption(
-                  onPressed: () => Navigator.pop(ctx, w),
-                  child: Text('${w.name} • ${w.type}'),
-                ))
+            .map(
+              (w) => SimpleDialogOption(
+                onPressed: () => Navigator.pop(ctx, w),
+                child: Text('${w.name} • ${w.type}'),
+              ),
+            )
             .toList(),
       ),
     );
@@ -265,14 +414,16 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
 
   Future<void> _save() async {
     final currentUser = context.read<AppController>().user;
-    final driverPurchase = currentUser?.isDistributionDriver == true &&
-        widget.type == 'purchase';
+    final driverPurchase =
+        currentUser?.isDistributionDriver == true && widget.type == 'purchase';
     if ((widget.type == 'sale' || driverPurchase) &&
         !(currentUser?.isAdmin ?? false) &&
         (currentUser?.assignedWarehouseIds.isEmpty ?? true)) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('لم يتم إسناد أي مستودع لهذا الحساب، يرجى مراجعة الإدارة'),
+          content: Text(
+            'لم يتم إسناد أي مستودع لهذا الحساب، يرجى مراجعة الإدارة',
+          ),
           backgroundColor: Colors.red,
         ),
       );
@@ -281,7 +432,10 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
     if (!_formKey.currentState!.validate()) return;
     if (_paymentType == 'credit' && _party == null) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('فاتورة آجل تتطلب اختيار عميل/مورد'), backgroundColor: Colors.red),
+        const SnackBar(
+          content: Text('فاتورة آجل تتطلب اختيار عميل/مورد'),
+          backgroundColor: Colors.red,
+        ),
       );
       return;
     }
@@ -291,7 +445,10 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
         .toList();
     if (validLines.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('أضف مادة واحدة على الأقل'), backgroundColor: Colors.red),
+        const SnackBar(
+          content: Text('أضف مادة واحدة على الأقل'),
+          backgroundColor: Colors.red,
+        ),
       );
       return;
     }
@@ -303,10 +460,22 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
         '${_date.year}-${_date.month.toString().padLeft(2, '0')}-${_date.day.toString().padLeft(2, '0')}';
 
     final controller = context.read<AppController>();
-    final boxes = controller.cashboxes.where((c) => c.currency == _currency).toList();
+    final boxes = controller.cashboxes
+        .where((c) => c.currency == _currency)
+        .toList();
     final cashbox = boxes.isNotEmpty ? boxes.first.code : null;
-    final invoicePayments = !_isPurchase && _payments.isEmpty && _paymentType == 'cash'
-        ? <Map<String, dynamic>>[{'cashbox_code': _currency == 'USD' ? 'GENERAL_USD' : 'GENERAL_SYP', 'amount': _grandTotal, 'currency': _currency, 'invoice_amount': _grandTotal}]
+    final invoicePayments =
+        !_isPurchase && _payments.isEmpty && _paymentType == 'cash'
+        ? <Map<String, dynamic>>[
+            {
+              'cashbox_code': _currency == 'USD'
+                  ? 'GENERAL_USD'
+                  : 'GENERAL_SYP',
+              'amount': _grandTotal,
+              'currency': _currency,
+              'invoice_amount': _grandTotal,
+            },
+          ]
         : _payments;
     final movement = Movement(
       uuid: widget.existingMovement?.uuid ?? const Uuid().v4(),
@@ -327,11 +496,19 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
               warehouseExternalId: l.warehouse?.id ?? _warehouse?.id,
               unitPriceUsd: l.warehouse != null
                   ? _priceForWarehouse(l.warehouse!, purchase: _isPurchase)
-                  : (_warehouse != null ? _priceForWarehouse(_warehouse!, purchase: _isPurchase) : 0),
-              totalUsd: l.quantity *
+                  : (_warehouse != null
+                        ? _priceForWarehouse(_warehouse!, purchase: _isPurchase)
+                        : 0),
+              totalUsd:
+                  l.quantity *
                   (l.warehouse != null
                       ? _priceForWarehouse(l.warehouse!, purchase: _isPurchase)
-                      : (_warehouse != null ? _priceForWarehouse(_warehouse!, purchase: _isPurchase) : 0)),
+                      : (_warehouse != null
+                            ? _priceForWarehouse(
+                                _warehouse!,
+                                purchase: _isPurchase,
+                              )
+                            : 0)),
             ),
           )
           .toList(),
@@ -340,7 +517,9 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
       cashbox: cashbox,
       payments: !_isPurchase ? invoicePayments : const [],
       warehouseId: _warehouse?.id,
-      notes: _notesController.text.trim().isEmpty ? null : _notesController.text.trim(),
+      notes: _notesController.text.trim().isEmpty
+          ? null
+          : _notesController.text.trim(),
       date: dateStr,
       syncStatus: Movement.statusPending,
       createdAt: now.toIso8601String(),
@@ -353,7 +532,10 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
 
     if (error == null) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('تم حفظ الفاتورة محلياً وهي بانتظار المزامنة'), backgroundColor: Colors.green),
+        const SnackBar(
+          content: Text('تم حفظ الفاتورة محلياً وهي بانتظار المزامنة'),
+          backgroundColor: Colors.green,
+        ),
       );
       Navigator.of(context).pop(true);
     } else {
@@ -373,12 +555,14 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
     final filtered = isAdminUser
         ? controller.warehouses
         : (assignedIds.isEmpty
-            ? <Warehouse>[]
-            : controller.warehouses
-                .where((w) =>
-                    assignedIds.contains(w.externalId) ||
-                    assignedIds.contains(w.id.toString()))
-                .toList());
+              ? <Warehouse>[]
+              : controller.warehouses
+                    .where(
+                      (w) =>
+                          assignedIds.contains(w.externalId) ||
+                          assignedIds.contains(w.id.toString()),
+                    )
+                    .toList());
     final seenWarehouseKeys = <String>{};
     final warehouses = filtered
         .where((w) => seenWarehouseKeys.add(w.uniqueKey))
@@ -394,14 +578,19 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
       final match = warehouses
           .where((w) => w.uniqueKey == _warehouse!.uniqueKey)
           .firstOrNull;
-      if (match != null && !identical(match, _warehouse)) {
+      if (match != null && !_sameWarehouseData(match, _warehouse!)) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted) setState(() => _warehouse = match);
+          if (mounted &&
+              _warehouse != null &&
+              !_sameWarehouseData(match, _warehouse!)) {
+            setState(() => _warehouse = match);
+          }
         });
       }
     }
     // إعادة تعيين _warehouse إذا لم يعد موجوداً في القائمة (يمنع crash ويعيد الاختيار التلقائي)
-    if (_warehouse != null && !warehouses.any((w) => w.uniqueKey == _warehouse!.uniqueKey)) {
+    if (_warehouse != null &&
+        !warehouses.any((w) => w.uniqueKey == _warehouse!.uniqueKey)) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) setState(() => _warehouse = null);
       });
@@ -420,14 +609,20 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
       final match = warehouses
           .where((w) => w.uniqueKey == l.warehouse!.uniqueKey)
           .firstOrNull;
-      if (match != null && !identical(match, l.warehouse)) {
+      if (match != null && !_sameWarehouseData(match, l.warehouse!)) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (!mounted) return;
+          if (!mounted ||
+              l.warehouse == null ||
+              _sameWarehouseData(match, l.warehouse!)) {
+            return;
+          }
           setState(() {
             l.warehouse = match;
             l.nameController.text = match.name;
-            l.priceController.text =
-                _priceForWarehouse(match, purchase: _isPurchase).toStringAsFixed(2);
+            l.priceController.text = _priceForWarehouse(
+              match,
+              purchase: _isPurchase,
+            ).toStringAsFixed(2);
             _recalcLine(l);
           });
         });
@@ -451,7 +646,10 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
                 ),
                 child: const Text(
                   'لم يتم إسناد أي مستودع لهذا الحساب، يرجى مراجعة الإدارة',
-                  style: TextStyle(color: Colors.red, fontWeight: FontWeight.bold),
+                  style: TextStyle(
+                    color: Colors.red,
+                    fontWeight: FontWeight.bold,
+                  ),
                   textAlign: TextAlign.center,
                 ),
               ),
@@ -491,8 +689,10 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
                   // إعادة احتساب الأسعار في البنود عند تغيير العملة
                   for (final l in _lines) {
                     if (l.warehouse != null) {
-                      l.priceController.text =
-                          _priceForWarehouse(l.warehouse!, purchase: _isPurchase).toStringAsFixed(2);
+                      l.priceController.text = _priceForWarehouse(
+                        l.warehouse!,
+                        purchase: _isPurchase,
+                      ).toStringAsFixed(2);
                       _recalcLine(l);
                     }
                   }
@@ -509,11 +709,20 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
                     title: 'نوع الدفع',
                     child: SegmentedButton<String>(
                       segments: const [
-                        ButtonSegment(value: 'cash', label: Text('نقدي'), icon: Icon(Icons.payments_outlined)),
-                        ButtonSegment(value: 'credit', label: Text('آجل'), icon: Icon(Icons.schedule)),
+                        ButtonSegment(
+                          value: 'cash',
+                          label: Text('نقدي'),
+                          icon: Icon(Icons.payments_outlined),
+                        ),
+                        ButtonSegment(
+                          value: 'credit',
+                          label: Text('آجل'),
+                          icon: Icon(Icons.schedule),
+                        ),
                       ],
                       selected: {_paymentType},
-                      onSelectionChanged: (s) => setState(() => _paymentType = s.first),
+                      onSelectionChanged: (s) =>
+                          setState(() => _paymentType = s.first),
                     ),
                   ),
                 ),
@@ -539,10 +748,23 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
             ),
             const SizedBox(height: 12),
 
-            if (!_isPurchase) _SectionCard(title: 'الدفعات', child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-              Text('المسدّد: ${_paidAmount.toStringAsFixed(2)} $_currency  •  المتبقي على العميل: ${(_grandTotal - _paidAmount).toStringAsFixed(2)} $_currency'),
-              OutlinedButton.icon(onPressed: _recordPayment, icon: const Icon(Icons.payments_outlined), label: Text('تسجيل دفعة • ${_payments.length} حركة')),
-            ])),
+            if (!_isPurchase)
+              _SectionCard(
+                title: 'الدفعات',
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text(
+                      'المسدّد: ${_paidAmount.toStringAsFixed(2)} $_currency  •  المتبقي على العميل: ${(_grandTotal - _paidAmount).toStringAsFixed(2)} $_currency',
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: _recordPayment,
+                      icon: const Icon(Icons.payments_outlined),
+                      label: Text('تسجيل دفعة • ${_payments.length} حركة'),
+                    ),
+                  ],
+                ),
+              ),
             if (!_isPurchase) const SizedBox(height: 12),
 
             // بنود الفاتورة
@@ -553,31 +775,46 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
                 children: [
                   // اختيار المستودع (من المستودعات المُسندة للحساب)
                   DropdownButtonFormField<String?>(
-                    value: _warehouse != null && warehouses.any((w) => w.uniqueKey == _warehouse!.uniqueKey) ? _warehouse!.uniqueKey : null,
+                    value:
+                        _warehouse != null &&
+                            warehouses.any(
+                              (w) => w.uniqueKey == _warehouse!.uniqueKey,
+                            )
+                        ? _warehouse!.uniqueKey
+                        : null,
                     decoration: const InputDecoration(
                       labelText: 'المستودع',
                       border: OutlineInputBorder(),
                     ),
                     items: [
-                      const DropdownMenuItem<String?>(value: null, child: Text('—')),
-                      ...warehouses.map((w) => DropdownMenuItem<String?>(
-                            value: w.uniqueKey,
-                            child: Text(
-                              '${w.name} • ${w.type} • المتوفر ${LocalDb.availableWarehouseQuantity(w).toStringAsFixed(2)} لتر',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          )),
+                      const DropdownMenuItem<String?>(
+                        value: null,
+                        child: Text('—'),
+                      ),
+                      ...warehouses.map(
+                        (w) => DropdownMenuItem<String?>(
+                          value: w.uniqueKey,
+                          child: Text(
+                            '${w.name} • ${w.type} • المتوفر ${LocalDb.availableWarehouseQuantity(w).toStringAsFixed(2)} لتر',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      ),
                     ],
                     onChanged: (key) {
                       final w = key == null
                           ? null
-                          : warehouses.where((e) => e.uniqueKey == key).firstOrNull;
+                          : warehouses
+                                .where((e) => e.uniqueKey == key)
+                                .firstOrNull;
                       setState(() => _warehouse = w);
                       for (final l in _lines) {
                         if (l.warehouse != null) {
-                          l.priceController.text =
-                              _priceForWarehouse(l.warehouse!, purchase: _isPurchase).toStringAsFixed(2);
+                          l.priceController.text = _priceForWarehouse(
+                            l.warehouse!,
+                            purchase: _isPurchase,
+                          ).toStringAsFixed(2);
                           _recalcLine(l);
                         }
                       }
@@ -592,9 +829,9 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
                       onChanged: () => _recalcLine(_lines[i]),
                       onRemove: _lines.length > 1
                           ? () => setState(() {
-                                _lines[i].dispose();
-                                _lines.removeAt(i);
-                              })
+                              _lines[i].dispose();
+                              _lines.removeAt(i);
+                            })
                           : null,
                     ),
                     if (i < _lines.length - 1) const SizedBox(height: 10),
@@ -614,16 +851,23 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
             Container(
               padding: const EdgeInsets.all(16),
               decoration: BoxDecoration(
-                color: Theme.of(context).colorScheme.primary.withValues(alpha: 0.08),
+                color: Theme.of(
+                  context,
+                ).colorScheme.primary.withValues(alpha: 0.08),
                 borderRadius: BorderRadius.circular(12),
                 border: Border.all(
-                  color: Theme.of(context).colorScheme.primary.withValues(alpha: 0.3),
+                  color: Theme.of(
+                    context,
+                  ).colorScheme.primary.withValues(alpha: 0.3),
                 ),
               ),
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  const Text('الإجمالي', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+                  const Text(
+                    'الإجمالي',
+                    style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                  ),
                   Text(
                     '${_grandTotal.toStringAsFixed(2)} ${_currency == 'USD' ? 'USD' : 'ل.س'}',
                     style: TextStyle(
@@ -655,12 +899,17 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
                   ? const SizedBox(
                       width: 20,
                       height: 20,
-                      child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: Colors.white,
+                      ),
                     )
                   : const Icon(Icons.save),
               label: Text(_saving ? 'جارٍ الحفظ...' : 'حفظ الفاتورة'),
               style: ElevatedButton.styleFrom(
-                backgroundColor: _isPurchase ? AppColors.purchase : AppColors.sale,
+                backgroundColor: _isPurchase
+                    ? AppColors.purchase
+                    : AppColors.sale,
                 foregroundColor: Colors.white,
               ),
             ),
@@ -674,8 +923,10 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
   double? lineAvailableQuantity(_InvoiceLine line) {
     final warehouse = line.warehouse ?? _warehouse;
     if (warehouse == null) return null;
-    return LocalDb.availableWarehouseQuantity(warehouse,
-        excludingMovementUuid: widget.existingMovement?.uuid);
+    return LocalDb.availableWarehouseQuantity(
+      warehouse,
+      excludingMovementUuid: widget.existingMovement?.uuid,
+    );
   }
 }
 
@@ -745,9 +996,13 @@ class _InvoiceLineTile extends StatelessWidget {
                       suffixIcon: Icon(Icons.arrow_drop_down, size: 20),
                     ),
                     child: Text(
-                      line.nameController.text.isEmpty ? 'اختر المستودع' : line.nameController.text,
+                      line.nameController.text.isEmpty
+                          ? 'اختر المستودع'
+                          : line.nameController.text,
                       style: TextStyle(
-                        color: line.nameController.text.isEmpty ? Colors.grey : Colors.black87,
+                        color: line.nameController.text.isEmpty
+                            ? Colors.grey
+                            : Colors.black87,
                       ),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
@@ -768,9 +1023,16 @@ class _InvoiceLineTile extends StatelessWidget {
               alignment: AlignmentDirectional.centerStart,
               child: Padding(
                 padding: const EdgeInsets.only(bottom: 6),
-                child: Text('الكمية المتوفرة: ${availableQuantity!.toStringAsFixed(2)} لتر',
-                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600,
-                        color: availableQuantity! > 0 ? Colors.teal.shade800 : Colors.red.shade700)),
+                child: Text(
+                  'الكمية المتوفرة: ${availableQuantity!.toStringAsFixed(2)} لتر',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: availableQuantity! > 0
+                        ? Colors.teal.shade800
+                        : Colors.red.shade700,
+                  ),
+                ),
               ),
             ),
           Row(
@@ -778,8 +1040,13 @@ class _InvoiceLineTile extends StatelessWidget {
               Expanded(
                 child: TextFormField(
                   controller: line.qtyController,
-                  decoration: const InputDecoration(labelText: 'الكمية', isDense: true),
-                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                  decoration: const InputDecoration(
+                    labelText: 'الكمية',
+                    isDense: true,
+                  ),
+                  keyboardType: const TextInputType.numberWithOptions(
+                    decimal: true,
+                  ),
                   onChanged: (_) => onChanged(),
                 ),
               ),
@@ -787,8 +1054,13 @@ class _InvoiceLineTile extends StatelessWidget {
               Expanded(
                 child: TextFormField(
                   controller: line.priceController,
-                  decoration: const InputDecoration(labelText: 'السعر', isDense: true),
-                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                  decoration: const InputDecoration(
+                    labelText: 'السعر',
+                    isDense: true,
+                  ),
+                  keyboardType: const TextInputType.numberWithOptions(
+                    decimal: true,
+                  ),
                   onChanged: (_) => onChanged(),
                 ),
               ),
@@ -796,8 +1068,13 @@ class _InvoiceLineTile extends StatelessWidget {
               Expanded(
                 child: TextFormField(
                   controller: line.totalController,
-                  decoration: const InputDecoration(labelText: 'الإجمالي', isDense: true),
-                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                  decoration: const InputDecoration(
+                    labelText: 'الإجمالي',
+                    isDense: true,
+                  ),
+                  keyboardType: const TextInputType.numberWithOptions(
+                    decimal: true,
+                  ),
                   readOnly: true,
                 ),
               ),

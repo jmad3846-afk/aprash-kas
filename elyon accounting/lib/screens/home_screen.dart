@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:drift/drift.dart' show Variable;
 import '../data/database/app_database.dart';
 import '../providers/database_provider.dart';
+import '../providers/warehouse_stock_provider.dart';
 import '../services/pdf_service.dart';
 import '../services/sync_api_service.dart';
 import '../services/sync_service.dart';
@@ -126,7 +127,9 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   Module active = Module.overview;
   String _role = 'admin';
   Timer? _unifiedSyncTimer;
+  Timer? _warehouseStockTimer;
   bool _unifiedSyncInProgress = false;
+  bool _warehouseStockFetchInProgress = false;
   final TextEditingController _dailyUsdRateCtrl = TextEditingController();
   bool _dailyRateLoaded = false;
 
@@ -147,6 +150,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
       _syncUnifiedSnapshot();
       _unifiedSyncTimer = Timer.periodic(
           const Duration(seconds: 15), (_) => _syncUnifiedSnapshot());
+      _warehouseStockTimer = Timer.periodic(
+          const Duration(seconds: 5), (_) => _refreshUnifiedWarehouseStock());
     }
   }
 
@@ -157,7 +162,11 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
       final db = ref.read(databaseProvider);
       final sync = SyncService(db: db, api: SyncApiService());
       if (await sync.isConfigured()) {
-        await sync.syncUnifiedBalances();
+        final balances = await sync.syncUnifiedBalances();
+        _applyUnifiedWarehouseStock(
+          balances,
+          _desktopWarehouseSnapshot(balances),
+        );
         await sync.syncSuperManagerActivity();
       }
     } catch (_) {
@@ -167,9 +176,95 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     }
   }
 
+  Map<int, double> _desktopWarehouseSnapshot(Map<String, dynamic> balances) {
+    final localRaw = balances['_desktop_local_warehouse_stock'];
+    final localStock = <int, double>{};
+    if (localRaw is Map) {
+      for (final entry in localRaw.entries) {
+        final id = int.tryParse('${entry.key}');
+        final raw = entry.value;
+        final quantity = raw is num ? raw.toDouble() : double.tryParse('$raw');
+        if (id != null && quantity != null && quantity.isFinite) {
+          localStock[id] = quantity;
+        }
+      }
+    }
+    return localStock;
+  }
+
+  Future<void> _refreshUnifiedWarehouseStock() async {
+    if (_warehouseStockFetchInProgress ||
+        _unifiedSyncInProgress ||
+        _role != 'admin') return;
+    _warehouseStockFetchInProgress = true;
+    try {
+      final sync = SyncService(
+        db: ref.read(databaseProvider),
+        api: SyncApiService(),
+      );
+      if (!await sync.isConfigured()) return;
+      final balances = await sync.fetchUnifiedBalances();
+      _applyUnifiedWarehouseStock(
+        balances,
+        _desktopWarehouseSnapshot(balances),
+      );
+    } catch (_) {
+      // Keep the last known shared stock while offline.
+    } finally {
+      _warehouseStockFetchInProgress = false;
+    }
+  }
+
+  void _applyUnifiedWarehouseStock(
+    Map<String, dynamic> balances,
+    Map<int, double> desktopSnapshot,
+  ) {
+    final serverRows = balances['warehouses'] as List? ?? const [];
+    final serverById = <int, double>{};
+    for (final value in serverRows) {
+      if (value is! Map) continue;
+      final row = Map<String, dynamic>.from(value);
+      final key = '${row['external_id'] ?? ''}';
+      final match = RegExp(r'^desktop_warehouse_(\d+)$').firstMatch(key);
+      final id = match == null ? null : int.tryParse(match.group(1)!);
+      final raw = row['quantity'];
+      final quantity = raw is num ? raw.toDouble() : double.tryParse('$raw');
+      if (id != null && quantity != null && quantity.isFinite) {
+        serverById[id] = quantity;
+      }
+    }
+    final adjustments = <int, double>{};
+    for (final entry in desktopSnapshot.entries) {
+      final serverQuantity = serverById[entry.key];
+      if (serverQuantity != null) {
+        adjustments[entry.key] = serverQuantity - entry.value;
+      }
+    }
+    final current = ref.read(warehouseLiveStockProvider);
+    bool sameValues(Map<int, double> first, Map<int, double> second) {
+      if (first.length != second.length) return false;
+      for (final entry in first.entries) {
+        if (((second[entry.key] ?? double.infinity) - entry.value).abs() >
+            0.000001) {
+          return false;
+        }
+      }
+      return true;
+    }
+
+    if (!sameValues(current.desktopSnapshot, desktopSnapshot) ||
+        !sameValues(current.remoteAdjustments, adjustments)) {
+      ref.read(warehouseLiveStockProvider.notifier).state = WarehouseLiveStock(
+        desktopSnapshot: Map.unmodifiable(desktopSnapshot),
+        remoteAdjustments: Map.unmodifiable(adjustments),
+      );
+    }
+  }
+
   @override
   void dispose() {
     _unifiedSyncTimer?.cancel();
+    _warehouseStockTimer?.cancel();
     _dailyUsdRateCtrl.dispose();
     super.dispose();
   }
@@ -1531,6 +1626,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     final lineData = items
         .map((x) => <String, Object?>{
               'product': x['product_id'],
+              'warehouse': x['warehouse_id'],
               'name': x['name'],
               'quantity': TextEditingController(text: '${x['quantity']}'),
               'price': TextEditingController(text: '${x['unit_price']}'),
@@ -1657,6 +1753,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
           items: lineData
               .map((x) => {
                     'product': x['product'],
+                    'warehouse': x['warehouse'],
                     'name': x['name'],
                     'quantity': double.tryParse(
                             (x['quantity'] as TextEditingController).text) ??
@@ -1671,6 +1768,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
           discount: double.tryParse(
                   (settings['discount'] as TextEditingController).text) ??
               0,
+          warehouseStockAdjustments:
+              ref.read(warehouseLiveStockProvider).remoteAdjustments,
         );
         await _publishPeopleStatement(db);
         setState(() {});
@@ -1706,7 +1805,11 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
             ));
     if (confirm != true) return;
     try {
-      await db.deleteInvoice(invoice['id'] as int);
+      await db.deleteInvoice(
+        invoice['id'] as int,
+        warehouseStockAdjustments:
+            ref.read(warehouseLiveStockProvider).remoteAdjustments,
+      );
       await _publishPeopleStatement(db);
       if (mounted) setState(() {});
     } catch (e) {
@@ -2489,7 +2592,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
         jobCtrl = TextEditingController();
     final people = await db.rows('SELECT * FROM persons ORDER BY name');
     final products = await db.rows(
-      "SELECT p.*,COALESCE(u.name,'لتر') AS unit,w.id AS warehouse_id,w.name AS warehouse_name,w.type AS warehouse_type,w.quantity AS warehouse_quantity,w.sale_syp AS warehouse_sale_syp,w.sale_usd AS warehouse_sale_usd,w.cost_syp AS warehouse_cost_syp,w.cost_usd AS warehouse_cost_usd FROM warehouses w JOIN products p ON p.id=w.product_id LEFT JOIN units u ON u.id=p.unit_id ORDER BY w.name",
+      "SELECT p.*,COALESCE(u.name,'لتر') AS unit,w.id AS warehouse_id,w.name AS warehouse_name,w.type AS warehouse_type,w.quantity AS warehouse_quantity,w.quantity+COALESCE((SELECT SUM(s.quantity) FROM warehouse_product_stock s WHERE s.warehouse_id=w.id),0)+COALESCE((SELECT SUM(t.quantity_delta) FROM warehouse_transfer_deltas t WHERE t.warehouse_id=w.id),0) AS available_quantity,w.sale_syp AS warehouse_sale_syp,w.sale_usd AS warehouse_sale_usd,w.cost_syp AS warehouse_cost_syp,w.cost_usd AS warehouse_cost_usd FROM warehouses w JOIN products p ON p.id=w.product_id LEFT JOIN units u ON u.id=p.unit_id ORDER BY w.name",
     );
     final cats = await db.rows(
       'SELECT * FROM expense_categories ORDER BY name',
@@ -2988,12 +3091,24 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                         final unitPrice =
                             double.tryParse(unitPriceCtrl.text) ?? 0;
                         final q = double.tryParse(qtyCtrl.text) ?? 0;
-                        return Padding(
-                            padding: const EdgeInsets.symmetric(vertical: 6),
-                            child: Align(
-                                alignment: Alignment.centerRight,
-                                child: Text(
-                                    'المتوفر: ${p['quantity']} ${p['unit']} • إجمالي البند الحالي: ${q * unitPrice} ${state['currency']}')));
+                        return Consumer(builder: (context, ref, _) {
+                          final id = (p['warehouse_id'] as num?)?.toInt();
+                          final adjustment = id == null
+                              ? 0.0
+                              : ref
+                                      .watch(warehouseLiveStockProvider)
+                                      .remoteAdjustments[id] ??
+                                  0.0;
+                          final available =
+                              ((p['available_quantity'] as num?)?.toDouble() ??
+                                  0) + adjustment;
+                          return Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 6),
+                              child: Align(
+                                  alignment: Alignment.centerRight,
+                                  child: Text(
+                                      'المتوفر: ${available.toStringAsFixed(2)} ${p['unit']} • إجمالي البند الحالي: ${q * unitPrice} ${state['currency']}')));
+                        });
                       }),
                     ],
                     OutlinedButton.icon(
@@ -3247,6 +3362,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                             as List<Map<String, Object?>>,
                         items: invoiceItems,
                         discount: double.tryParse(discountCtrl.text) ?? 0,
+                        warehouseStockAdjustments:
+                            ref.read(warehouseLiveStockProvider).remoteAdjustments,
                       );
                       await _publishPeopleStatement(db);
                       break;

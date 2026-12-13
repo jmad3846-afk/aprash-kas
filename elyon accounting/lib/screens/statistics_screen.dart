@@ -2,6 +2,7 @@ import 'package:drift/drift.dart' show Variable;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../providers/database_provider.dart';
+import '../providers/warehouse_stock_provider.dart';
 
 class StatisticsScreen extends ConsumerStatefulWidget {
   const StatisticsScreen({super.key});
@@ -15,6 +16,8 @@ class _StatisticsScreenState extends ConsumerState<StatisticsScreen> {
   @override
   Widget build(BuildContext context) {
     final db = ref.watch(databaseProvider);
+    final remoteStockAdjustments =
+        ref.watch(warehouseLiveStockProvider).remoteAdjustments;
     final now = DateTime.now();
     final r = range ?? DateTimeRange(start: DateTime(2000), end: now);
     final from = r.start.toIso8601String().substring(0, 10);
@@ -76,7 +79,7 @@ class _StatisticsScreenState extends ConsumerState<StatisticsScreen> {
               [Variable(from), Variable(to)],
             ),
             db.rows(
-              'SELECT name,type,quantity,quantity*sale_syp sale_syp,quantity*sale_usd sale_usd,quantity*cost_syp cost_syp,quantity*cost_usd cost_usd FROM (SELECT w.name,w.type,w.sale_syp,w.sale_usd,w.cost_syp,w.cost_usd,w.quantity+COALESCE((SELECT SUM(s.quantity) FROM warehouse_product_stock s WHERE s.warehouse_id=w.id),0)+COALESCE((SELECT SUM(t.quantity_delta) FROM warehouse_transfer_deltas t WHERE t.warehouse_id=w.id),0) quantity FROM warehouses w) warehouse_totals ORDER BY name',
+              'SELECT warehouse_id,name,type,quantity,quantity*sale_syp sale_syp,quantity*sale_usd sale_usd,quantity*cost_syp cost_syp,quantity*cost_usd cost_usd, sale_syp unit_sale_syp,sale_usd unit_sale_usd,cost_syp unit_cost_syp,cost_usd unit_cost_usd FROM (SELECT w.id warehouse_id,w.name,w.type,w.sale_syp,w.sale_usd,w.cost_syp,w.cost_usd,w.quantity+COALESCE((SELECT SUM(s.quantity) FROM warehouse_product_stock s WHERE s.warehouse_id=w.id),0)+COALESCE((SELECT SUM(t.quantity_delta) FROM warehouse_transfer_deltas t WHERE t.warehouse_id=w.id),0) quantity FROM warehouses w) warehouse_totals ORDER BY name',
             ),
             db.rows(
               'SELECT cb.code,cb.name,cb.currency,COALESCE((SELECT SUM(m.amount) FROM cash_movements m WHERE m.cashbox=cb.code),0) balance FROM cashboxes cb ORDER BY cb.id',
@@ -89,10 +92,23 @@ class _StatisticsScreenState extends ConsumerState<StatisticsScreen> {
             final v = s.data!;
             final sale = v[0].first;
             final stock = v[1].first;
-            final mazoutQuantity = v[5]
+            final liveWarehouses = v[5].map((warehouse) {
+              final id = (warehouse['warehouse_id'] as num?)?.toInt();
+              final quantity = _num(warehouse['quantity']) +
+                  (id == null ? 0 : (remoteStockAdjustments[id] ?? 0));
+              return <String, dynamic>{
+                ...warehouse,
+                'quantity': quantity,
+                'sale_syp': quantity * _num(warehouse['unit_sale_syp']),
+                'sale_usd': quantity * _num(warehouse['unit_sale_usd']),
+                'cost_syp': quantity * _num(warehouse['unit_cost_syp']),
+                'cost_usd': quantity * _num(warehouse['unit_cost_usd']),
+              };
+            }).toList();
+            final mazoutQuantity = liveWarehouses
                 .where((warehouse) => '${warehouse['type'] ?? 'مازوت'}' != 'بنزين')
                 .fold<double>(0, (sum, warehouse) => sum + _num(warehouse['quantity']));
-            final benzineQuantity = v[5]
+            final benzineQuantity = liveWarehouses
                 .where((warehouse) => '${warehouse['type'] ?? 'مازوت'}' == 'بنزين')
                 .fold<double>(0, (sum, warehouse) => sum + _num(warehouse['quantity']));
             return ListView(
@@ -140,7 +156,7 @@ class _StatisticsScreenState extends ConsumerState<StatisticsScreen> {
                   ]);
                 }),
                 const SizedBox(height: 4),
-                _buildBalanceCard(v[5], v[6]),
+                _buildBalanceCard(liveWarehouses, v[6]),
               ],
             );
           },

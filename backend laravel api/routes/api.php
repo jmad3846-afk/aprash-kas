@@ -26,6 +26,7 @@ Route::middleware(['auth:sanctum', 'account.active'])->group(function () {
 
     // مزامنة الموبايل: سحب البيانات المرجعية + دفع الحركات
     Route::get('/sync/reference', [SyncController::class, 'pullReference']);
+    Route::get('/sync/warehouses', [SyncController::class, 'pullWarehouses']);
     Route::post('/sync/push', [SyncController::class, 'push']);
 
     // استقبال تحديثات البيانات المرجعية من الديسكتوب

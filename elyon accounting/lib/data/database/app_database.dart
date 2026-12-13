@@ -7,7 +7,7 @@ part 'app_database.g.dart';
 class AppDatabase extends _$AppDatabase {
   AppDatabase() : super(driftDatabase(name: 'elyon_accounting'));
   @override
-  int get schemaVersion => 26;
+  int get schemaVersion => 27;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -412,6 +412,16 @@ class AppDatabase extends _$AppDatabase {
             await customStatement(
                 'CREATE TABLE IF NOT EXISTS pending_server_edits(server_type TEXT NOT NULL,server_id INTEGER NOT NULL,payload_json TEXT NOT NULL,updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,PRIMARY KEY(server_type,server_id))');
           }
+          if (from < 27) {
+            await addColumnIfMissing(
+              'invoice_items',
+              'warehouse_id',
+              'ALTER TABLE invoice_items ADD COLUMN warehouse_id INTEGER REFERENCES warehouses(id)',
+            );
+            await customStatement(
+              'UPDATE invoice_items SET warehouse_id=(SELECT id FROM warehouses WHERE product_id=invoice_items.product_id LIMIT 1) WHERE warehouse_id IS NULL',
+            );
+          }
           if (from < 22) {
             await addColumnIfMissing('cash_movements', 'source_account',
                 "ALTER TABLE cash_movements ADD COLUMN source_account TEXT NOT NULL DEFAULT 'Desktop'");
@@ -480,7 +490,7 @@ class AppDatabase extends _$AppDatabase {
     'CREATE TABLE products(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,code TEXT,unit_id INTEGER NOT NULL REFERENCES units(id),currency TEXT NOT NULL,cost_price REAL NOT NULL,sale_price REAL NOT NULL,cost_syp REAL NOT NULL DEFAULT 0,sale_syp REAL NOT NULL DEFAULT 0,cost_usd REAL NOT NULL DEFAULT 0,sale_usd REAL NOT NULL DEFAULT 0,quantity REAL NOT NULL DEFAULT 0,opening_qty REAL NOT NULL DEFAULT 0,opening_locked INTEGER NOT NULL DEFAULT 0)',
     'CREATE TABLE invoices(id INTEGER PRIMARY KEY AUTOINCREMENT,kind TEXT NOT NULL,person_id INTEGER NOT NULL REFERENCES persons(id),currency TEXT NOT NULL,payment TEXT NOT NULL,total REAL NOT NULL,discount REAL NOT NULL DEFAULT 0,first_payment REAL NOT NULL DEFAULT 0,cashbox TEXT NOT NULL DEFAULT \'MULTI\',created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)',
     'CREATE TABLE invoice_payments(id INTEGER PRIMARY KEY AUTOINCREMENT,invoice_id INTEGER NOT NULL REFERENCES invoices(id) ON DELETE CASCADE,wallet TEXT NOT NULL,amount REAL NOT NULL,invoice_amount REAL NOT NULL,exchange_rate REAL)',
-    'CREATE TABLE invoice_items(id INTEGER PRIMARY KEY AUTOINCREMENT,invoice_id INTEGER NOT NULL REFERENCES invoices(id),product_id INTEGER NOT NULL REFERENCES products(id),quantity REAL NOT NULL,unit_price REAL NOT NULL,cost_price REAL NOT NULL,line_total REAL NOT NULL,previous_cost_price REAL,previous_sale_price REAL)',
+    'CREATE TABLE invoice_items(id INTEGER PRIMARY KEY AUTOINCREMENT,invoice_id INTEGER NOT NULL REFERENCES invoices(id),product_id INTEGER NOT NULL REFERENCES products(id),warehouse_id INTEGER REFERENCES warehouses(id),quantity REAL NOT NULL,unit_price REAL NOT NULL,cost_price REAL NOT NULL,line_total REAL NOT NULL,previous_cost_price REAL,previous_sale_price REAL)',
     'CREATE TABLE vouchers(id INTEGER PRIMARY KEY AUTOINCREMENT,kind TEXT NOT NULL,person_id INTEGER NOT NULL REFERENCES persons(id),amount REAL NOT NULL,currency TEXT NOT NULL,converted_amount REAL,converted_currency TEXT,exchange_rate REAL,memo TEXT,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)',
     'CREATE TABLE employees(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,job_title TEXT,phone TEXT,wage REAL NOT NULL DEFAULT 0,currency TEXT NOT NULL DEFAULT \'SYP\',advance_balance REAL NOT NULL DEFAULT 0)',
     'CREATE TABLE employee_transactions(id INTEGER PRIMARY KEY AUTOINCREMENT,employee_id INTEGER NOT NULL REFERENCES employees(id),kind TEXT NOT NULL,amount REAL NOT NULL,currency TEXT NOT NULL,memo TEXT,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)',
@@ -783,6 +793,20 @@ class AppDatabase extends _$AppDatabase {
         _ => 0,
       };
 
+  Future<double> _warehouseAvailableQuantity(int warehouseId) async {
+    final result = await rows(
+      'SELECT w.quantity+'
+      'COALESCE((SELECT SUM(s.quantity) FROM warehouse_product_stock s WHERE s.warehouse_id=w.id),0)+'
+      'COALESCE((SELECT SUM(t.quantity_delta) FROM warehouse_transfer_deltas t WHERE t.warehouse_id=w.id),0) AS available_quantity '
+      'FROM warehouses w WHERE w.id=? LIMIT 1',
+      [Variable(warehouseId)],
+    );
+    if (result.isEmpty) return 0;
+    final raw = result.first['available_quantity'];
+    final quantity = raw is num ? raw.toDouble() : double.tryParse('$raw');
+    return quantity != null && quantity.isFinite ? quantity : 0;
+  }
+
   String _paymentMemo(
       int invoiceId, Map<String, Object?> payment, String invoiceCurrency) {
     final amount = payment['amount'];
@@ -805,11 +829,14 @@ class AppDatabase extends _$AppDatabase {
     required List<Map<String, Object?>> items,
     double discount = 0,
     String sourceAccount = 'Desktop',
+    Map<int, double> warehouseStockAdjustments = const {},
   }) async =>
       transaction(() async {
         if (!['SYP', 'USD'].contains(currency))
           throw Exception('عملة الفاتورة غير صحيحة');
         final stockDirection = _stockDirection(kind);
+        final remainingByWarehouse = <int, double>{};
+        final remainingByProduct = <int, double>{};
         double gross = 0;
         for (final i in items) {
           final q = (i['quantity'] as num).toDouble();
@@ -831,11 +858,30 @@ class AppDatabase extends _$AppDatabase {
               throw Exception(
                   'الصنف المحدد غير مرتبط بالمستودع المختار. حدّث بيانات المستودعات ثم أعد الاعتماد.');
           }
-          final stock = await rows('SELECT quantity FROM products WHERE id=?',
-              [Variable(i['product'])]);
-          if (stock.isEmpty) throw Exception('المستودع المحدد غير موجود');
-          if (stockDirection < 0 && (stock.first['quantity'] as num) < q)
-            throw Exception('الكمية المتوفرة غير كافية للصنف ${i['name']}');
+          final productId = (i['product'] as num).toInt();
+          if (warehouseId != null) {
+            final available = remainingByWarehouse[warehouseId] ??
+                (await _warehouseAvailableQuantity(warehouseId)) +
+                    (warehouseStockAdjustments[warehouseId] ?? 0);
+            if (stockDirection < 0 && available + 0.000001 < q) {
+              throw Exception(
+                  'الكمية المتوفرة غير كافية في مستودع ${i['name']}');
+            }
+            remainingByWarehouse[warehouseId] =
+                stockDirection < 0 ? available - q : available;
+          } else {
+            final stock = await rows(
+                'SELECT quantity FROM products WHERE id=?',
+                [Variable(productId)]);
+            if (stock.isEmpty) throw Exception('المستودع المحدد غير موجود');
+            final available = remainingByProduct[productId] ??
+                ((stock.first['quantity'] as num?)?.toDouble() ?? 0);
+            if (stockDirection < 0 && available + 0.000001 < q) {
+              throw Exception('الكمية المتوفرة غير كافية للصنف ${i['name']}');
+            }
+            remainingByProduct[productId] =
+                stockDirection < 0 ? available - q : available;
+          }
           gross += q * p;
         }
         if (discount < 0 || discount > gross)
@@ -901,10 +947,11 @@ class AppDatabase extends _$AppDatabase {
                   .first
               : <String, Object?>{};
           await exec(
-            'INSERT INTO invoice_items(invoice_id,product_id,quantity,unit_price,cost_price,line_total,previous_cost_price,previous_sale_price) VALUES(?,?,?,?,?,?,?,?)',
+            'INSERT INTO invoice_items(invoice_id,product_id,warehouse_id,quantity,unit_price,cost_price,line_total,previous_cost_price,previous_sale_price) VALUES(?,?,?,?,?,?,?,?,?)',
             [
               Variable(id),
               Variable(i['product']),
+              Variable(i['warehouse']),
               Variable(q),
               Variable(price),
               Variable(cost),
@@ -1021,7 +1068,11 @@ class AppDatabase extends _$AppDatabase {
         }
       });
 
-  Future<double> _reverseInvoice(int id, Map<String, Object?> invoice) async {
+  Future<double> _reverseInvoice(
+    int id,
+    Map<String, Object?> invoice, {
+    Map<int, double> warehouseStockAdjustments = const {},
+  }) async {
     final oldCurrency = '${invoice['currency']}';
     final oldCostColumn = oldCurrency == 'USD' ? 'cost_usd' : 'cost_syp';
     final oldSaleColumn = oldCurrency == 'USD' ? 'sale_usd' : 'sale_syp';
@@ -1031,10 +1082,28 @@ class AppDatabase extends _$AppDatabase {
     final oldDirection = _stockDirection('${invoice['kind']}');
     for (final item in oldItems) {
       final qty = (item['quantity'] as num).toDouble();
+      var warehouseId = (item['warehouse_id'] as num?)?.toInt();
+      if (warehouseId == null) {
+        final fallback = await rows(
+          'SELECT id FROM warehouses WHERE product_id=? LIMIT 1',
+          [Variable(item['product_id'])],
+        );
+        if (fallback.isNotEmpty) {
+          warehouseId = (fallback.first['id'] as num).toInt();
+        }
+      }
       if (oldDirection > 0) {
-        final available = await rows('SELECT quantity FROM products WHERE id=?',
-            [Variable(item['product_id'])]);
-        if ((available.first['quantity'] as num).toDouble() < qty)
+        final available = warehouseId == null
+            ? await rows('SELECT quantity FROM products WHERE id=?',
+                [Variable(item['product_id'])])
+            : const <Map<String, Object?>>[];
+        final availableQuantity = warehouseId == null
+            ? (available.isEmpty
+                ? 0.0
+                : ((available.first['quantity'] as num?)?.toDouble() ?? 0))
+            : (await _warehouseAvailableQuantity(warehouseId)) +
+                (warehouseStockAdjustments[warehouseId] ?? 0);
+        if (availableQuantity + 0.000001 < qty)
           throw Exception(
               'لا يمكن عكس الفاتورة بعد استهلاك الكمية من المستودع');
       }
@@ -1042,12 +1111,8 @@ class AppDatabase extends _$AppDatabase {
         await exec(
             'UPDATE products SET quantity=quantity ${oldDirection < 0 ? '+' : '-'} ? WHERE id=?',
             [Variable(qty), Variable(item['product_id'])]);
-        final linkedWarehouse = await rows(
-            'SELECT id FROM warehouses WHERE product_id=? LIMIT 1',
-            [Variable(item['product_id'])]);
         final delta = qty * (oldDirection < 0 ? 1 : -1);
-        if (linkedWarehouse.isNotEmpty) {
-          final warehouseId = linkedWarehouse.first['id'];
+        if (warehouseId != null) {
           await exec(
               'INSERT INTO warehouse_product_stock(warehouse_id,product_id,quantity) VALUES(?,?,?) ON CONFLICT(warehouse_id,product_id) DO UPDATE SET quantity=quantity+excluded.quantity',
               [
@@ -1081,16 +1146,13 @@ class AppDatabase extends _$AppDatabase {
                 Variable(oldCurrency),
                 Variable(item['product_id'])
               ]);
-          final linkedWarehouse = await rows(
-              'SELECT id FROM warehouses WHERE product_id=? LIMIT 1',
-              [Variable(item['product_id'])]);
-          if (linkedWarehouse.isNotEmpty) {
+          if (warehouseId != null) {
             await exec(
                 'UPDATE warehouses SET $oldCostColumn=?,$oldSaleColumn=? WHERE id=?',
                 [
                   Variable(item['previous_cost_price']),
                   Variable(item['previous_sale_price']),
-                  Variable(linkedWarehouse.first['id'])
+                  Variable(warehouseId)
                 ]);
           }
         }
@@ -1197,22 +1259,49 @@ class AppDatabase extends _$AppDatabase {
           required String currency,
           required List<Map<String, Object?>> items,
           required List<Map<String, Object?>> payments,
-          double discount = 0}) async =>
+          double discount = 0,
+          Map<int, double> warehouseStockAdjustments = const {}}) async =>
       transaction(() async {
         final oldRows =
             await rows('SELECT * FROM invoices WHERE id=?', [Variable(id)]);
         if (oldRows.isEmpty) throw Exception('الفاتورة غير موجودة');
         final old = oldRows.first;
-        await _reverseInvoice(id, old);
+        await _reverseInvoice(
+          id,
+          old,
+          warehouseStockAdjustments: warehouseStockAdjustments,
+        );
         double gross = 0;
         final stockDirection = _stockDirection(kind);
+        final remainingByWarehouse = <int, double>{};
+        final remainingByProduct = <int, double>{};
         for (final item in items) {
           final qty = (item['quantity'] as num).toDouble();
-          final stock = await rows('SELECT quantity FROM products WHERE id=?',
-              [Variable(item['product'])]);
-          if (stockDirection < 0 &&
-              (stock.first['quantity'] as num).toDouble() < qty)
-            throw Exception('الكمية المتوفرة غير كافية للصنف ${item['name']}');
+          final warehouseId = (item['warehouse'] as num?)?.toInt();
+          final productId = (item['product'] as num).toInt();
+          if (warehouseId != null) {
+            final available = remainingByWarehouse[warehouseId] ??
+                (await _warehouseAvailableQuantity(warehouseId)) +
+                    (warehouseStockAdjustments[warehouseId] ?? 0);
+            if (stockDirection < 0 && available + 0.000001 < qty) {
+              throw Exception(
+                  'الكمية المتوفرة غير كافية في مستودع ${item['name']}');
+            }
+            remainingByWarehouse[warehouseId] =
+                stockDirection < 0 ? available - qty : available;
+          } else {
+            final stock = await rows(
+                'SELECT quantity FROM products WHERE id=?',
+                [Variable(productId)]);
+            if (stock.isEmpty) throw Exception('المستودع المحدد غير موجود');
+            final available = remainingByProduct[productId] ??
+                ((stock.first['quantity'] as num?)?.toDouble() ?? 0);
+            if (stockDirection < 0 && available + 0.000001 < qty) {
+              throw Exception('الكمية المتوفرة غير كافية للصنف ${item['name']}');
+            }
+            remainingByProduct[productId] =
+                stockDirection < 0 ? available - qty : available;
+          }
           gross += qty * (item['price'] as num).toDouble();
         }
         if (discount < 0 || discount > gross)
@@ -1249,10 +1338,11 @@ class AppDatabase extends _$AppDatabase {
                   .first
               : <String, Object?>{};
           await exec(
-              'INSERT INTO invoice_items(invoice_id,product_id,quantity,unit_price,cost_price,line_total,previous_cost_price,previous_sale_price) VALUES(?,?,?,?,?,?,?,?)',
+              'INSERT INTO invoice_items(invoice_id,product_id,warehouse_id,quantity,unit_price,cost_price,line_total,previous_cost_price,previous_sale_price) VALUES(?,?,?,?,?,?,?,?,?)',
               [
                 Variable(id),
                 Variable(item['product']),
+                Variable(item['warehouse']),
                 Variable(qty),
                 Variable(price),
                 Variable(effectiveCost),
@@ -1264,11 +1354,16 @@ class AppDatabase extends _$AppDatabase {
             await exec(
                 'UPDATE products SET quantity=quantity ${stockDirection < 0 ? '-' : '+'} ? WHERE id=?',
                 [Variable(qty), Variable(item['product'])]);
-            final linkedWarehouse = await rows(
-                'SELECT id FROM warehouses WHERE product_id=? LIMIT 1',
-                [Variable(item['product'])]);
-            if (linkedWarehouse.isNotEmpty) {
-              final warehouseId = linkedWarehouse.first['id'];
+            var warehouseId = (item['warehouse'] as num?)?.toInt();
+            if (warehouseId == null) {
+              final linkedWarehouse = await rows(
+                  'SELECT id FROM warehouses WHERE product_id=? LIMIT 1',
+                  [Variable(item['product'])]);
+              if (linkedWarehouse.isNotEmpty) {
+                warehouseId = (linkedWarehouse.first['id'] as num).toInt();
+              }
+            }
+            if (warehouseId != null) {
               await exec(
                   'INSERT INTO warehouse_product_stock(warehouse_id,product_id,quantity) VALUES(?,?,?) ON CONFLICT(warehouse_id,product_id) DO UPDATE SET quantity=quantity+excluded.quantity',
                   [
@@ -1293,16 +1388,23 @@ class AppDatabase extends _$AppDatabase {
                   Variable(currency),
                   Variable(item['product'])
                 ]);
-            final linkedWarehouse = await rows(
-                'SELECT id FROM warehouses WHERE product_id=? LIMIT 1',
-                [Variable(item['product'])]);
-            if (linkedWarehouse.isNotEmpty)
+            var linkedWarehouseId = (item['warehouse'] as num?)?.toInt();
+            if (linkedWarehouseId == null) {
+              final linkedWarehouse = await rows(
+                  'SELECT id FROM warehouses WHERE product_id=? LIMIT 1',
+                  [Variable(item['product'])]);
+              if (linkedWarehouse.isNotEmpty) {
+                linkedWarehouseId =
+                    (linkedWarehouse.first['id'] as num).toInt();
+              }
+            }
+            if (linkedWarehouseId != null)
               await exec(
                   'UPDATE warehouses SET $costColumn=?,$saleColumn=? WHERE id=?',
                   [
                     Variable(effectiveCost),
                     Variable(price),
-                    Variable(linkedWarehouse.first['id'])
+                    Variable(linkedWarehouseId)
                   ]);
           }
         }
@@ -1340,11 +1442,18 @@ class AppDatabase extends _$AppDatabase {
         ]);
       });
 
-  Future<void> deleteInvoice(int id) async => transaction(() async {
+  Future<void> deleteInvoice(
+    int id, {
+    Map<int, double> warehouseStockAdjustments = const {},
+  }) async => transaction(() async {
         final found =
             await rows('SELECT * FROM invoices WHERE id=?', [Variable(id)]);
         if (found.isEmpty) throw Exception('الفاتورة غير موجودة');
-        await _reverseInvoice(id, found.first);
+        await _reverseInvoice(
+          id,
+          found.first,
+          warehouseStockAdjustments: warehouseStockAdjustments,
+        );
         await exec(
             'DELETE FROM invoice_items WHERE invoice_id=?', [Variable(id)]);
         await exec('DELETE FROM invoices WHERE id=?', [Variable(id)]);

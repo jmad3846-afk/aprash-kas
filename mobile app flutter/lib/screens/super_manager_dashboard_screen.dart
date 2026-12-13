@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
@@ -46,17 +47,23 @@ class _SuperManagerDashboardScreenState
           .api
           .superManagerActivity();
       if (!mounted) return;
-      setState(() {
-        _data = response;
-        _loading = false;
-        _error = null;
-      });
+      final previous = Map<String, dynamic>.from(_data)..remove('updated_at');
+      final next = Map<String, dynamic>.from(response)..remove('updated_at');
+      if (_loading || _error != null || jsonEncode(previous) != jsonEncode(next)) {
+        setState(() {
+          _data = response;
+          _loading = false;
+          _error = null;
+        });
+      }
     } catch (error) {
       if (!mounted) return;
-      setState(() {
-        _loading = false;
-        _error = '$error';
-      });
+      if (_loading || (_data.isEmpty && _error != '$error')) {
+        setState(() {
+          _loading = false;
+          _error = '$error';
+        });
+      }
     } finally {
       _requestInFlight = false;
     }

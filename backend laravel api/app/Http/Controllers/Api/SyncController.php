@@ -32,11 +32,10 @@ class SyncController extends Controller
      */
     public function pullReference(Request $request, UnifiedBalanceService $balances)
     {
-        // The warehouse row's quantity is its opening amount. Serve the same
-        // live quantity used by Desktop statistics: approved opening stock,
-        // the Desktop stock snapshot, and approved server movements, with
-        // snapshot-applied movements excluded by UnifiedBalanceService.
-        $unifiedWarehouses = collect($balances->calculate()['warehouses'] ?? [])
+        // Serve the shared live warehouse quantity: opening stock, the Desktop
+        // snapshot, and all non-rejected server movements. The unified service
+        // excludes records already represented by Desktop's applied IDs.
+        $unifiedWarehouses = collect($balances->calculate(includeUnapproved: true)['warehouses'] ?? [])
             ->keyBy(fn ($row) => (string) ($row['external_id'] ?? ''));
         $warehouses = Warehouse::where('is_active', true)
             ->with(['prices' => function ($query) {
@@ -85,6 +84,42 @@ class SyncController extends Controller
             'cashboxes' => Cashbox::where('is_active', true)->orderBy('name')->get([
                 'id', 'external_id', 'code', 'name', 'currency', 'owner_type',
             ]),
+            'assigned_warehouse_ids' => $request->user()?->assigned_warehouse_ids ?? [],
+            'synced_at' => now()->toIso8601String(),
+        ]);
+    }
+
+    /**
+     * GET /api/sync/warehouses
+     * Lightweight live stock refresh for accounts that have no pending work.
+     */
+    public function pullWarehouses(Request $request, UnifiedBalanceService $balances)
+    {
+        $unifiedWarehouses = collect($balances->calculate(includeUnapproved: true)['warehouses'] ?? [])
+            ->keyBy(fn ($row) => (string) ($row['external_id'] ?? ''));
+        $warehouses = Warehouse::where('is_active', true)
+            ->with(['prices' => function ($query) {
+                $query->select(
+                    'id', 'warehouse_id', 'item_id',
+                    'sale_price_syp', 'sale_price_usd',
+                    'purchase_price_syp', 'purchase_price_usd',
+                    'updated_at'
+                );
+            }])
+            ->orderBy('name')
+            ->get(['id', 'external_id', 'name', 'type', 'is_active', 'quantity', 'sale_price_syp', 'sale_price_usd', 'purchase_price_syp', 'purchase_price_usd', 'approved']);
+
+        foreach ($warehouses as $warehouse) {
+            $key = (string) ($warehouse->external_id ?: $warehouse->id);
+            $live = $unifiedWarehouses->get($key);
+            if ($live) {
+                $warehouse->type = $live['type'] ?? $warehouse->type;
+                $warehouse->quantity = (float) ($live['quantity'] ?? 0);
+            }
+        }
+
+        return response()->json([
+            'warehouses' => $warehouses,
             'assigned_warehouse_ids' => $request->user()?->assigned_warehouse_ids ?? [],
             'synced_at' => now()->toIso8601String(),
         ]);

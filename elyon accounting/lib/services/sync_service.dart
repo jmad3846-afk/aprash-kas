@@ -167,8 +167,12 @@ class SyncService {
         for (final transfer
             in (shift['warehouse_transfers'] as List? ?? const [])
                 .whereType<Map>()) {
+          final row = Map<String, dynamic>.from(transfer);
+          if (!['auto-approved', 'approved'].contains(row['approval_status'])) {
+            continue;
+          }
           transfers.add((
-            transfer: Map<String, dynamic>.from(transfer),
+            transfer: row,
             account: account['account'] is Map
                 ? Map<String, dynamic>.from(account['account'] as Map)
                 : <String, dynamic>{},
@@ -758,6 +762,18 @@ class SyncService {
   Future<int?> _localWarehouseIdForTransfer(
     Map<String, dynamic> warehouse,
   ) async {
+    // The external key is stable across Desktop/server ID differences and
+    // avoids resolving the wrong warehouse when two warehouses share a name.
+    final externalLocalId = _desktopWarehouseId(warehouse);
+    if (externalLocalId != null) {
+      final byExternalId = await db.rows(
+        'SELECT id FROM warehouses WHERE id=? LIMIT 1',
+        [Variable(externalLocalId)],
+      );
+      if (byExternalId.isNotEmpty) {
+        return (byExternalId.first['id'] as num).toInt();
+      }
+    }
     final name = '${warehouse['name'] ?? ''}'.trim();
     if (name.isNotEmpty) {
       final byName = await db.rows(
@@ -766,13 +782,15 @@ class SyncService {
       );
       if (byName.isNotEmpty) return (byName.first['id'] as num).toInt();
     }
-    final directId = _desktopWarehouseId(warehouse);
-    if (directId == null) return null;
-    final byId = await db.rows(
-      'SELECT id FROM warehouses WHERE id=? LIMIT 1',
-      [Variable(directId)],
-    );
-    return byId.isEmpty ? null : (byId.first['id'] as num).toInt();
+    final directId = _integer(warehouse['id']);
+    if (directId != null) {
+      final byId = await db.rows(
+        'SELECT id FROM warehouses WHERE id=? LIMIT 1',
+        [Variable(directId)],
+      );
+      if (byId.isNotEmpty) return (byId.first['id'] as num).toInt();
+    }
+    return null;
   }
 
   /// Reconcile the edited server transfer with the Desktop's two stock deltas.
@@ -1318,7 +1336,42 @@ class SyncService {
           .toList(),
     };
     await api.publishDesktopBalances(snapshot);
-    return await api.fetchUnifiedBalances();
+    final unified = await api.fetchUnifiedBalances();
+    final localStockRows = await db.rows(
+      'SELECT w.id,w.quantity+'
+      'COALESCE((SELECT SUM(s.quantity) FROM warehouse_product_stock s WHERE s.warehouse_id=w.id),0)+'
+      'COALESCE((SELECT SUM(t.quantity_delta) FROM warehouse_transfer_deltas t WHERE t.warehouse_id=w.id),0) AS quantity '
+      'FROM warehouses w ORDER BY w.id',
+    );
+    unified['_desktop_local_warehouse_stock'] = {
+      for (final row in localStockRows)
+        (row['id'] as num).toInt().toString():
+            (row['quantity'] as num?)?.toDouble() ?? 0,
+    };
+    return unified;
+  }
+
+  Future<Map<String, dynamic>> fetchUnifiedBalances() async {
+    final url = await serverUrl();
+    final authToken = await token();
+    if (authToken == null || authToken.isEmpty) {
+      throw SyncApiException(
+          'سجّل دخول المدير إلى السيرفر من شاشة المزامنة أولاً.');
+    }
+    api.updateConfig(baseUrl: url, token: authToken);
+    final unified = await api.fetchUnifiedBalances();
+    final localStockRows = await db.rows(
+      'SELECT w.id,w.quantity+'
+      'COALESCE((SELECT SUM(s.quantity) FROM warehouse_product_stock s WHERE s.warehouse_id=w.id),0)+'
+      'COALESCE((SELECT SUM(t.quantity_delta) FROM warehouse_transfer_deltas t WHERE t.warehouse_id=w.id),0) AS quantity '
+      'FROM warehouses w ORDER BY w.id',
+    );
+    unified['_desktop_local_warehouse_stock'] = {
+      for (final row in localStockRows)
+        (row['id'] as num).toInt().toString():
+            (row['quantity'] as num?)?.toDouble() ?? 0,
+    };
+    return unified;
   }
 
   /// يرسل الموردين/الزبائن والمواد والمستودعات والتسعير والصناديق إلى السيرفر.

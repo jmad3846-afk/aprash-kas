@@ -152,9 +152,10 @@ class UnifiedBalanceService
             $warehouses[$key]['name'] = (string) ($row['name'] ?? $warehouses[$key]['name']);
             $warehouses[$key]['type'] = (string) ($row['type'] ?? $warehouses[$key]['type']);
             $warehouses[$key]['legacy_quantity'] = (float) ($row['legacy_quantity'] ?? $warehouses[$key]['legacy_quantity']);
-            // Transfers imported into the Desktop ledger are already reflected
-            // in this snapshot. Keep that delta separate from opening stock.
-            $warehouses[$key]['transfer_quantity'] = (float) ($row['transfer_quantity'] ?? $warehouses[$key]['transfer_quantity'] ?? 0);
+            // Transfer deltas are intentionally not read from the replaceable
+            // Desktop snapshot. The auto-approved transfer row below is the
+            // canonical, edit-aware record; trusting snapshot deltas here lets
+            // a stale periodic upload revert an explicit transfer edit.
             if (array_key_exists('opening_stock_approved', $row)) {
                 $warehouses[$key]['opening_stock_approved'] = $includeUnapproved || (bool) $row['opening_stock_approved'];
             }
@@ -221,9 +222,11 @@ class UnifiedBalanceService
         foreach (DB::table('warehouse_transfers as t')
             ->join('warehouses as fw', 'fw.id', '=', 't.from_warehouse_id')
             ->join('warehouses as tw', 'tw.id', '=', 't.to_warehouse_id')
+            ->whereIn('t.approval_status', ['auto-approved', 'approved'])
             ->select('t.id', 't.quantity', 'fw.id as from_id', 'fw.external_id as from_external', 'fw.name as from_name', 'fw.type as from_type', 'tw.id as to_id', 'tw.external_id as to_external', 'tw.name as to_name', 'tw.type as to_type')
             ->get() as $transfer) {
-            if ($applied->has('warehouse_transfer:' . $transfer->id)) continue;
+            // Always derive this pair from the persisted server record. This
+            // makes snapshot replacement harmless and keeps edits authoritative.
             $fromKey = (string) ($transfer->from_external ?: $transfer->from_id);
             $toKey = (string) ($transfer->to_external ?: $transfer->to_id);
             foreach ([[$fromKey, $transfer->from_name, $transfer->from_type, -1.0],
@@ -239,13 +242,11 @@ class UnifiedBalanceService
             }
         }
 
-        // Driver inventory expenses reduce fuel stock but never cash. Keep
-        // pending expenses visible to availability checks, and skip records
-        // already represented by a Desktop snapshot to avoid double counting.
+        // Inventory expenses reduce the selected warehouse regardless of the
+        // account role. Keep pending expenses visible to availability checks,
+        // and skip records already represented by a Desktop snapshot.
         $inventoryExpenses = DB::table('pending_vouchers as v')
-            ->join('users as u', 'u.id', '=', 'v.account_id')
             ->join('warehouses as w', 'w.id', '=', 'v.warehouse_id')
-            ->where('u.role', 'distribution_driver')
             ->where('v.type', 'expense')
             ->where('v.expense_mode', 'inventory')
             ->when($includeUnapproved,

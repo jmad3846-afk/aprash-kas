@@ -315,10 +315,13 @@ class SyncService {
     var rejected = 0;
     for (final m in LocalDb.getMovements()) {
       final s = m.isInvoice ? invoiceStatuses[m.uuid] : voucherStatuses[m.uuid];
-      if (s != null && s != m.syncStatus) {
-        await LocalDb.saveMovement(m.copyWith(syncStatus: s));
-        if (s == Movement.statusApproved) approved++;
-        if (s == Movement.statusRejected) rejected++;
+      final localStatus = s == Movement.statusPending
+          ? Movement.statusSynced
+          : s;
+      if (localStatus != null && localStatus != m.syncStatus) {
+        await LocalDb.saveMovement(m.copyWith(syncStatus: localStatus));
+        if (localStatus == Movement.statusApproved) approved++;
+        if (localStatus == Movement.statusRejected) rejected++;
       }
     }
     for (final sh in LocalDb.getShifts()) {

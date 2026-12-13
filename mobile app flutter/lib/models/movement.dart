@@ -24,16 +24,19 @@ class MovementItem {
   });
 
   factory MovementItem.fromJson(Map<String, dynamic> json) {
+    final quantity = _movementNum(json['quantity'])?.toDouble() ?? 0;
+    final unitPrice = _movementNum(json['unit_price'])?.toDouble() ?? 0;
+    final total = _movementNum(json['total'])?.toDouble() ?? 0;
     return MovementItem(
-      itemId: (json['item_id'] as num?)?.toInt(),
+      itemId: _movementNum(json['item_id'])?.toInt(),
       itemName: json['item_name'] as String? ?? '',
-      quantity: (json['quantity'] as num?)?.toDouble() ?? 0,
+      quantity: quantity.isFinite ? quantity : 0,
       unit: 'لتر',
-      unitPrice: (json['unit_price'] as num?)?.toDouble() ?? 0,
-      total: (json['total'] as num?)?.toDouble() ?? 0,
-      warehouseExternalId: (json['warehouse_external_id'] as num?)?.toInt(),
-      unitPriceUsd: (json['unit_price_usd'] as num?)?.toDouble() ?? 0,
-      totalUsd: (json['total_usd'] as num?)?.toDouble() ?? 0,
+      unitPrice: unitPrice.isFinite ? unitPrice : 0,
+      total: total.isFinite ? total : 0,
+      warehouseExternalId: _movementNum(json['warehouse_external_id'])?.toInt(),
+      unitPriceUsd: _movementNum(json['unit_price_usd'])?.toDouble() ?? 0,
+      totalUsd: _movementNum(json['total_usd'])?.toDouble() ?? 0,
     );
   }
 
@@ -168,12 +171,15 @@ class Movement {
 
   factory Movement.fromJson(Map<String, dynamic> json) {
     final rawItems = json['items'];
+    final amount = _movementNum(json['amount'])?.toDouble() ?? 0;
+    final quantity = _movementNum(json['quantity'])?.toDouble() ?? 0;
+    final totalAmount = _movementNum(json['total_amount'])?.toDouble() ?? 0;
     return Movement(
       uuid: json['uuid'] as String? ?? '',
       kind: json['kind'] as String? ?? kindVoucher,
       type: json['type'] as String? ?? '',
       paymentType: json['payment_type'] as String?,
-      partyId: (json['party_id'] as num?)?.toInt(),
+      partyId: _movementNum(json['party_id'])?.toInt(),
       partyName: json['party_name'] as String?,
       items: rawItems is List
           ? rawItems
@@ -184,22 +190,22 @@ class Movement {
                 )
                 .toList()
           : const [],
-      amount: (json['amount'] as num?)?.toDouble() ?? 0,
+      amount: amount.isFinite ? amount : 0,
       expenseMode: json['expense_mode'] as String?,
-      quantity: (json['quantity'] as num?)?.toDouble() ?? 0,
-      totalAmount: (json['total_amount'] as num?)?.toDouble() ?? 0,
+      quantity: quantity.isFinite ? quantity : 0,
+      totalAmount: totalAmount.isFinite ? totalAmount : 0,
       currency: json['currency'] as String? ?? 'SYP',
       cashbox: json['cashbox'] as String?,
       payments: (json['payments'] as List? ?? [])
           .map((e) => Map<String, dynamic>.from(e as Map))
           .toList(),
-      warehouseId: (json['warehouse_id'] as num?)?.toInt(),
+      warehouseId: _movementNum(json['warehouse_id'])?.toInt(),
       shiftUuid: json['shift_uuid'] as String?,
       notes: json['notes'] as String?,
       date: json['date'] as String? ?? '',
       syncStatus: json['sync_status'] as String? ?? statusPending,
       createdAt: json['created_at'] as String? ?? '',
-      ownerAccountId: (json['owner_account_id'] as num?)?.toInt(),
+      ownerAccountId: _movementNum(json['owner_account_id'])?.toInt(),
     );
   }
 
@@ -259,4 +265,13 @@ class Movement {
     'source_created_at': createdAt,
     'notes': notes,
   };
+}
+
+num? _movementNum(Object? value) {
+  final parsed = value is num
+      ? value
+      : value is String
+      ? num.tryParse(value.trim())
+      : null;
+  return parsed != null && parsed.isFinite ? parsed : null;
 }

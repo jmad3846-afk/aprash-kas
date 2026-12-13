@@ -156,9 +156,14 @@ class AdminController extends Controller
             'net_cash_flow' => $vouchers['income']['by_status']['approved']['total'] - $vouchers['expense']['by_status']['approved']['total'],
         ];
 
+        $unifiedBalances = $balances->calculate();
+        $liveWarehouseBalances = $balances->calculate(includeUnapproved: true);
+        $unifiedBalances['warehouses'] = $liveWarehouseBalances['warehouses'] ?? [];
+        $unifiedBalances['fuel_totals'] = $liveWarehouseBalances['fuel_totals'] ?? [];
+
         return response()->json([
             'generated_at' => now()->toIso8601String(),
-            'unified_balances' => $balances->calculate(),
+            'unified_balances' => $unifiedBalances,
             'financial_summary' => $financialSummary,
             'invoices' => $invoicesByType,
             'vouchers' => $vouchers,

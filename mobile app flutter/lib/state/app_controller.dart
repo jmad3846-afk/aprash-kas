@@ -28,7 +28,10 @@ class AppController extends ChangeNotifier {
   bool syncing = false;
   Future<SyncResult?>? _syncInFlight;
   Timer? _autoSyncTimer;
+  Timer? _warehouseRefreshTimer;
   Timer? _autoSyncDebounce;
+  bool _refreshingSharedWarehouses = false;
+  int _warehouseRefreshEpoch = 0;
   String? error;
 
   /// true إذا تم تعطيل الحساب من الديسكتوب — يمنع رفع حركات جديدة
@@ -46,11 +49,21 @@ class AppController extends ChangeNotifier {
         _queueImmediateSync();
       }
     });
+    _warehouseRefreshTimer = Timer.periodic(const Duration(seconds: 5), (_) {
+      if (user != null && !syncing) {
+        if (pendingCount == 0) {
+          // Stock is shared across accounts. Refresh it even when this account
+          // has no pending work, so an incoming transfer reaches open sales forms.
+          unawaited(_refreshSharedWarehouseSnapshot());
+        }
+      }
+    });
   }
 
   @override
   void dispose() {
     _autoSyncTimer?.cancel();
+    _warehouseRefreshTimer?.cancel();
     _autoSyncDebounce?.cancel();
     super.dispose();
   }
@@ -64,6 +77,76 @@ class AppController extends ChangeNotifier {
   }
 
   ApiService get api => _api;
+
+  Future<void> _refreshSharedWarehouseSnapshot() async {
+    if (user == null || syncing || _refreshingSharedWarehouses) return;
+    _refreshingSharedWarehouses = true;
+    final requestEpoch = _warehouseRefreshEpoch;
+    try {
+      final reference = await _api.pullWarehouses();
+      if (user == null || syncing || requestEpoch != _warehouseRefreshEpoch) {
+        return;
+      }
+      final beforeWarehouses = _warehouseSignature(LocalDb.getWarehouses());
+      final warehouses = <Warehouse>[];
+      for (final row in (reference['warehouses'] as List? ?? const [])) {
+        if (row is! Map) continue;
+        try {
+          warehouses.add(Warehouse.fromJson(Map<String, dynamic>.from(row)));
+        } catch (e) {
+          debugPrint('Failed to refresh shared warehouse: $e');
+        }
+      }
+      final warehouseDataChanged =
+          warehouses.isNotEmpty &&
+          beforeWarehouses != _warehouseSignature(warehouses);
+      if (warehouseDataChanged) {
+        await LocalDb.saveWarehouses(warehouses);
+      }
+      final assigned = reference['assigned_warehouse_ids'];
+      var assignedWarehousesChanged = false;
+      if (assigned is List && user != null) {
+        final nextAssigned = assigned.map((value) => '$value').toList();
+        final currentAssigned = user!.assignedWarehouseIds ?? const <String>[];
+        assignedWarehousesChanged = !_sameStringList(
+          currentAssigned,
+          nextAssigned,
+        );
+        if (assignedWarehousesChanged) {
+          user = user!.copyWith(assignedWarehouseIds: nextAssigned);
+          await LocalDb.setUserJson(jsonEncode(user!.toJson()));
+        }
+      }
+      if (warehouseDataChanged || assignedWarehousesChanged) {
+        notifyListeners();
+      }
+    } catch (e) {
+      // Keep using the last local snapshot while offline; the next poll retries.
+      debugPrint('Shared warehouse refresh failed: $e');
+    } finally {
+      _refreshingSharedWarehouses = false;
+    }
+  }
+
+  String _warehouseSignature(List<Warehouse> warehouses) {
+    final rows = warehouses.map((warehouse) => warehouse.toJson()).toList()
+      ..sort(
+        (a, b) => '${a['external_id'] ?? a['id']}'.compareTo(
+          '${b['external_id'] ?? b['id']}',
+        ),
+      );
+    return jsonEncode(rows);
+  }
+
+  bool _sameStringList(List<String> first, List<String> second) {
+    if (first.length != second.length) return false;
+    final a = [...first]..sort();
+    final b = [...second]..sort();
+    for (var index = 0; index < a.length; index++) {
+      if (a[index] != b[index]) return false;
+    }
+    return true;
+  }
 
   String get apiServerUrl => LocalDb.serverUrl ?? ApiConfig.defaultBaseUrl;
 
@@ -170,14 +253,23 @@ class AppController extends ChangeNotifier {
 
   Future<SyncResult?> _runSync({required bool silent}) async {
     if (user == null) return null;
+    _warehouseRefreshEpoch++;
+    final initialPendingCount = pendingCount;
+    final initialAccountBlocked = accountBlocked;
+    final initialAssigned = user?.assignedWarehouseIds ?? const <String>[];
+    final initialWarehouseSignature = _warehouseSignature(
+      LocalDb.getWarehouses(),
+    );
+    SyncResult? syncResult;
     syncing = true;
     if (!silent) {
       error = null;
+      notifyListeners();
     }
-    notifyListeners();
 
     try {
       final result = await _syncService.syncNow(accountId: user?.id);
+      syncResult = result;
       try {
         await refreshWalletBalances();
       } catch (_) {
@@ -215,7 +307,20 @@ class AppController extends ChangeNotifier {
     } finally {
       syncing = false;
       pendingCount = LocalDb.pendingCountFor(user?.id);
-      notifyListeners();
+      final stateChanged =
+          pendingCount != initialPendingCount ||
+          accountBlocked != initialAccountBlocked ||
+          !_sameStringList(
+            initialAssigned,
+            user?.assignedWarehouseIds ?? const <String>[],
+          ) ||
+          initialWarehouseSignature !=
+              _warehouseSignature(LocalDb.getWarehouses()) ||
+          (syncResult != null &&
+              (syncResult.pushedCount > 0 ||
+                  syncResult.approvedCount > 0 ||
+                  syncResult.rejectedCount > 0));
+      if (!silent || stateChanged) notifyListeners();
     }
   }
 

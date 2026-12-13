@@ -251,57 +251,12 @@ class DesktopController extends Controller
                 abort(422, 'الكمية المتاحة في المستودع المصدر لا تكفي.');
             }
 
-            $oldFrom = $model->fromWarehouse;
-            $oldTo = $model->toWarehouse;
-            if (! $oldFrom || ! $oldTo) abort(422, 'تعذر العثور على مستودعات حركة النقل الأصلية.');
-            $oldQuantity = (float) $model->quantity;
             $model->update([
                 'from_warehouse_id' => $from->id,
                 'to_warehouse_id' => $to->id,
                 'quantity' => $quantity,
                 'notes' => $data['notes'] ?? null,
             ]);
-
-            // If this transfer was already represented in a Desktop snapshot,
-            // adjust that snapshot in place. The applied ID remains present so
-            // UnifiedBalanceService won't add the database movement a second time.
-            $snapshot = DB::table('desktop_balance_snapshots')
-                ->where('source_key', 'elyon-desktop-main')->lockForUpdate()->first();
-            if ($snapshot) {
-                $payload = json_decode($snapshot->payload, true) ?: [];
-                $wasApplied = collect($payload['applied_movement_ids'] ?? [])->contains(
-                    static fn ($row) => ($row['type'] ?? '') === 'warehouse_transfer' && (string) ($row['id'] ?? '') === (string) $model->id
-                );
-                if ($wasApplied) {
-                    $adjust = static function (Warehouse $warehouse, float $delta) use (&$payload): void {
-                        $key = (string) ($warehouse->external_id ?: $warehouse->id);
-                        $found = false;
-                        $payload['warehouses'] ??= [];
-                        foreach ($payload['warehouses'] as &$row) {
-                            if ((string) ($row['external_id'] ?? '') !== $key) continue;
-                            $row['transfer_quantity'] = (float) ($row['transfer_quantity'] ?? 0) + $delta;
-                            $found = true;
-                            break;
-                        }
-                        unset($row);
-                        if (! $found) {
-                            $payload['warehouses'][] = [
-                                'external_id' => $key, 'name' => $warehouse->name,
-                                'type' => $warehouse->type ?? 'مازوت', 'items' => [],
-                                'transfer_quantity' => $delta,
-                            ];
-                        }
-                    };
-                    $adjust($oldFrom, $oldQuantity);
-                    $adjust($oldTo, -$oldQuantity);
-                    $adjust($from, -$quantity);
-                    $adjust($to, $quantity);
-                    DB::table('desktop_balance_snapshots')->where('source_key', 'elyon-desktop-main')->update([
-                        'payload' => json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR),
-                        'updated_at' => now(),
-                    ]);
-                }
-            }
             return response()->json(['transfer' => $model->fresh(['fromWarehouse', 'toWarehouse', 'account', 'shift'])]);
         });
     }

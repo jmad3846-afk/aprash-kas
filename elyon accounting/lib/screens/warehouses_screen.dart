@@ -1,8 +1,12 @@
+import 'dart:async';
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'package:drift/drift.dart' show Variable;
 import '../providers/database_provider.dart';
+import '../providers/warehouse_stock_provider.dart';
 import '../services/sync_service.dart';
 import '../services/sync_api_service.dart';
 
@@ -17,24 +21,43 @@ class WarehousesScreen extends ConsumerStatefulWidget {
 
 class _WarehousesScreenState extends ConsumerState<WarehousesScreen> {
   bool _loading = true;
+  bool _loadInProgress = false;
   List<Map<String, Object?>> _warehouses = [];
+  Timer? _refreshTimer;
   final Map<int, Map<String, TextEditingController>> _ctrls = {};
 
   @override
   void initState() {
     super.initState();
-    _load();
+    unawaited(_load());
+    // An incoming transfer changes the local ledger while this screen may
+    // stay open. Refresh quietly; identical snapshots do not trigger rebuilds.
+    _refreshTimer = Timer.periodic(const Duration(seconds: 5), (_) {
+      unawaited(_load());
+    });
   }
 
   Future<void> _load() async {
-    final db = ref.read(databaseProvider);
-    final wh = await db.rows('SELECT w.*,w.quantity+COALESCE((SELECT SUM(s.quantity) FROM warehouse_product_stock s WHERE s.warehouse_id=w.id),0)+COALESCE((SELECT SUM(t.quantity_delta) FROM warehouse_transfer_deltas t WHERE t.warehouse_id=w.id),0) AS available_quantity FROM warehouses w ORDER BY w.name');
-    if (!mounted) return;
-    setState(() {
-      _warehouses = wh;
-      _loading = false;
-    });
-    _ensureControllers();
+    if (_loadInProgress) return;
+    _loadInProgress = true;
+    try {
+      final db = ref.read(databaseProvider);
+      final wh = await db.rows(
+        'SELECT w.*,w.quantity+'
+        'COALESCE((SELECT SUM(s.quantity) FROM warehouse_product_stock s WHERE s.warehouse_id=w.id),0)+'
+        'COALESCE((SELECT SUM(t.quantity_delta) FROM warehouse_transfer_deltas t WHERE t.warehouse_id=w.id),0) '
+        'AS available_quantity FROM warehouses w ORDER BY w.name',
+      );
+      if (!mounted) return;
+      if (!_loading && jsonEncode(wh) == jsonEncode(_warehouses)) return;
+      setState(() {
+        _warehouses = wh;
+        _loading = false;
+      });
+      _ensureControllers();
+    } finally {
+      _loadInProgress = false;
+    }
   }
 
   void _ensureControllers() {
@@ -49,16 +72,21 @@ class _WarehousesScreenState extends ConsumerState<WarehousesScreen> {
             'cost_usd': TextEditingController(text: '${(w['cost_usd'] as num?)?.toDouble() ?? 0}'),
           });
       // sync text if not focused? keep simple: set initial only
-      _ctrls[id]!['name']!.text = '${w['name'] ?? ''}';
-      _ctrls[id]!['qty']!.text = '${(w['quantity'] as num?)?.toDouble() ?? 0}';
-      _ctrls[id]!['sale_syp']!.text = '${(w['sale_syp'] as num?)?.toDouble() ?? 0}';
-      _ctrls[id]!['sale_usd']!.text = '${(w['sale_usd'] as num?)?.toDouble() ?? 0}';
-      _ctrls[id]!['cost_syp']!.text = '${(w['cost_syp'] as num?)?.toDouble() ?? 0}';
-      _ctrls[id]!['cost_usd']!.text = '${(w['cost_usd'] as num?)?.toDouble() ?? 0}';
     }
     // remove controllers for deleted
     final ids = _warehouses.map((w) => (w['id'] as num).toInt()).toSet();
     _ctrls.removeWhere((k, v) => !ids.contains(k));
+  }
+
+  @override
+  void dispose() {
+    _refreshTimer?.cancel();
+    for (final fields in _ctrls.values) {
+      for (final controller in fields.values) {
+        controller.dispose();
+      }
+    }
+    super.dispose();
   }
 
   Future<void> _addWarehouse() async {
@@ -242,6 +270,7 @@ class _WarehousesScreenState extends ConsumerState<WarehousesScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final remoteAdjustments = ref.watch(warehouseLiveStockProvider).remoteAdjustments;
     if (_loading) {
       return const Center(child: CircularProgressIndicator());
     }
@@ -303,12 +332,16 @@ class _WarehousesScreenState extends ConsumerState<WarehousesScreen> {
                   final id = (w['id'] as num).toInt();
                   final c = _ctrls[id]!;
                   final isApproved = ((w['approved'] as num?)?.toInt() ?? 0) == 1;
+                  final localAvailable =
+                      (w['available_quantity'] as num?)?.toDouble() ?? 0;
+                  final available =
+                      localAvailable + (remoteAdjustments[id] ?? 0);
                   return DataRow(cells: [
                     DataCell(SizedBox(width: 140, child: TextField(controller: c['name']))),
                     DataCell(Text('${w['type'] ?? 'مازوت'}')),
                     const DataCell(Text('لتر')),
                     DataCell(SizedBox(width: 90, child: TextField(controller: c['qty'], keyboardType: TextInputType.number, enabled: !isApproved))),
-                    DataCell(Text('${(w['available_quantity'] as num?)?.toStringAsFixed(2) ?? '0.00'}')),
+                    DataCell(Text(available.toStringAsFixed(2))),
                     DataCell(SizedBox(width: 90, child: TextField(controller: c['sale_syp'], keyboardType: TextInputType.number))),
                     DataCell(SizedBox(width: 90, child: TextField(controller: c['sale_usd'], keyboardType: TextInputType.number))),
                     DataCell(SizedBox(width: 90, child: TextField(controller: c['cost_syp'], keyboardType: TextInputType.number))),
@@ -334,4 +367,5 @@ class _WarehousesScreenState extends ConsumerState<WarehousesScreen> {
       ),
     );
   }
+
 }

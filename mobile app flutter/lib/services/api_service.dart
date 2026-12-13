@@ -116,6 +116,9 @@ class ApiService {
   Future<Map<String, dynamic>> pullReference() =>
       _request(() => _dio.get('/sync/reference'));
 
+  Future<Map<String, dynamic>> pullWarehouses() =>
+      _request(() => _dio.get('/sync/warehouses'));
+
   Future<Map<String, dynamic>> pushMovements({
     required List<Map<String, dynamic>> invoices,
     required List<Map<String, dynamic>> vouchers,

@@ -66,19 +66,19 @@ class Warehouse {
   });
 
   Warehouse copyWith({double? quantity, String? type}) => Warehouse(
-        id: id,
-        externalId: externalId,
-        name: name,
-        type: type == null ? this.type : normalizeType(type),
-        isActive: isActive,
-        prices: prices,
-        quantity: quantity ?? this.quantity,
-        salePriceSyp: salePriceSyp,
-        salePriceUsd: salePriceUsd,
-        purchasePriceSyp: purchasePriceSyp,
-        purchasePriceUsd: purchasePriceUsd,
-        approved: approved,
-      );
+    id: id,
+    externalId: externalId,
+    name: name,
+    type: type == null ? this.type : normalizeType(type),
+    isActive: isActive,
+    prices: prices,
+    quantity: quantity ?? this.quantity,
+    salePriceSyp: salePriceSyp,
+    salePriceUsd: salePriceUsd,
+    purchasePriceSyp: purchasePriceSyp,
+    purchasePriceUsd: purchasePriceUsd,
+    approved: approved,
+  );
 
   static String normalizeType(Object? value) {
     final raw = '$value'.trim();
@@ -90,14 +90,14 @@ class Warehouse {
   }
 
   /// معرّف فريد مستقر (external_id إن وُجد، وإلا id).
-  String get uniqueKey =>
-      (externalId != null && externalId!.trim().isNotEmpty)
-          ? externalId!.trim()
-          : id.toString();
+  String get uniqueKey => (externalId != null && externalId!.trim().isNotEmpty)
+      ? externalId!.trim()
+      : id.toString();
 
   @override
   bool operator ==(Object other) =>
-      identical(this, other) || (other is Warehouse && other.uniqueKey == uniqueKey);
+      identical(this, other) ||
+      (other is Warehouse && other.uniqueKey == uniqueKey);
 
   @override
   int get hashCode => uniqueKey.hashCode;
@@ -111,11 +111,13 @@ class Warehouse {
 
   factory Warehouse.fromJson(Map<String, dynamic> json) {
     final raw = json['prices'] as List?;
-    final rawType = [json['type'], json['warehouse_type']]
-        .where((value) => value != null && '$value'.trim().isNotEmpty)
-        .firstOrNull;
+    final rawType = [
+      json['type'],
+      json['warehouse_type'],
+    ].where((value) => value != null && '$value'.trim().isNotEmpty).firstOrNull;
     final normalizedType = normalizeType(rawType);
-    final rawQuantity = json['available_quantity'] ??
+    final rawQuantity =
+        json['available_quantity'] ??
         json['current_quantity'] ??
         json['quantity'] ??
         json['legacy_quantity'];
@@ -128,9 +130,11 @@ class Warehouse {
       prices: raw == null
           ? const []
           : raw
-              .whereType<Map>()
-              .map((e) => WarehousePrice.fromJson(Map<String, dynamic>.from(e)))
-              .toList(),
+                .whereType<Map>()
+                .map(
+                  (e) => WarehousePrice.fromJson(Map<String, dynamic>.from(e)),
+                )
+                .toList(),
       quantity: _asNum(rawQuantity)?.toDouble() ?? 0,
       salePriceSyp: _asNum(json['sale_price_syp'])?.toDouble() ?? 0,
       salePriceUsd: _asNum(json['sale_price_usd'])?.toDouble() ?? 0,
@@ -141,33 +145,38 @@ class Warehouse {
   }
 
   Map<String, dynamic> toJson() => {
-        'id': id,
-        'external_id': externalId,
-        'name': name,
-        'type': type,
-        'is_active': isActive,
-        'quantity': quantity,
-        'sale_price_syp': salePriceSyp,
-        'sale_price_usd': salePriceUsd,
-        'purchase_price_syp': purchasePriceSyp,
-        'purchase_price_usd': purchasePriceUsd,
-        'approved': approved,
-        'prices': prices
-            .map((p) => {
-                  'item_id': p.itemId,
-                  'sale_price_syp': p.salePriceSyp,
-                  'sale_price_usd': p.salePriceUsd,
-                  'purchase_price_syp': p.purchasePriceSyp,
-                  'purchase_price_usd': p.purchasePriceUsd,
-                  'updated_at': p.updatedAt?.toIso8601String(),
-                })
-            .toList(),
-      };
+    'id': id,
+    'external_id': externalId,
+    'name': name,
+    'type': type,
+    'is_active': isActive,
+    'quantity': quantity,
+    'sale_price_syp': salePriceSyp,
+    'sale_price_usd': salePriceUsd,
+    'purchase_price_syp': purchasePriceSyp,
+    'purchase_price_usd': purchasePriceUsd,
+    'approved': approved,
+    'prices': prices
+        .map(
+          (p) => {
+            'item_id': p.itemId,
+            'sale_price_syp': p.salePriceSyp,
+            'sale_price_usd': p.salePriceUsd,
+            'purchase_price_syp': p.purchasePriceSyp,
+            'purchase_price_usd': p.purchasePriceUsd,
+            'updated_at': p.updatedAt?.toIso8601String(),
+          },
+        )
+        .toList(),
+  };
 }
 
 num? _asNum(dynamic v) {
-  if (v is num) return v;
-  if (v is String) return num.tryParse(v);
+  if (v is num) return v.isFinite ? v : null;
+  if (v is String) {
+    final parsed = num.tryParse(v.trim());
+    return parsed != null && parsed.isFinite ? parsed : null;
+  }
   if (v is bool) return v ? 1 : 0;
   return null;
 }

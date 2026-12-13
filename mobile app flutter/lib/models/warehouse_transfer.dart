@@ -92,8 +92,14 @@ class WarehouseTransfer {
   };
 }
 
-int _transferInt(Object? value) =>
-    value is num ? value.toInt() : int.tryParse('$value') ?? 0;
+int _transferInt(Object? value) {
+  if (value is num) return value.isFinite ? value.toInt() : 0;
+  return int.tryParse('$value'.trim()) ?? 0;
+}
 
-double _transferNum(Object? value) =>
-    value is num ? value.toDouble() : double.tryParse('$value') ?? 0;
+double _transferNum(Object? value) {
+  final parsed = value is num
+      ? value.toDouble()
+      : double.tryParse('$value'.trim());
+  return parsed != null && parsed.isFinite ? parsed : 0;
+}
