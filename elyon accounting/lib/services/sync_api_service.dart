@@ -283,6 +283,17 @@ class SyncApiService {
   Future<Map<String, dynamic>> fetchUnifiedBalances() =>
       _request('GET', '/admin/balances');
 
+  Future<Map<String, dynamic>> fetchDailyReport(String date) =>
+      _request('GET', '/desktop/daily-report/${Uri.encodeComponent(date)}');
+
+  Future<Map<String, dynamic>> saveDailyReport(
+          String date, Map<String, dynamic> snapshot) =>
+      _request(
+        'PUT',
+        '/desktop/daily-report/${Uri.encodeComponent(date)}',
+        body: {'snapshot': snapshot},
+      );
+
   Future<Map<String, dynamic>> publishDesktopBalances(
     Map<String, dynamic> snapshot,
   ) =>

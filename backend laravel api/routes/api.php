@@ -53,6 +53,9 @@ Route::middleware(['auth:sanctum', 'account.active', 'admin'])->prefix('desktop'
     Route::post('/approve', [DesktopController::class, 'approve']);
     Route::post('/approve-batch', [DesktopController::class, 'approveBatch']);
 
+    Route::get('/daily-report/{date}', [DesktopController::class, 'dailyReport']);
+    Route::put('/daily-report/{date}', [DesktopController::class, 'saveDailyReport']);
+
     Route::get('/shifts', [DesktopController::class, 'shifts']);
     Route::get('/wallet', [DesktopController::class, 'wallet']);
     Route::get('/mtn/balance', [DesktopController::class, 'mtnBalance']);

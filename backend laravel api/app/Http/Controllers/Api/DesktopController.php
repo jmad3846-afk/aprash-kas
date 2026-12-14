@@ -828,6 +828,133 @@ class DesktopController extends Controller
      * GET /api/desktop/shifts
      * أرشيف الورديات المغلقة (للعرض في صفحة مخصّصة): توقيتات، قراءات عدّاد، فرق، حالة تسوية.
      */
+    public function dailyReport(Request $request, string $date)
+    {
+        if (! preg_match('/^\d{4}-\d{2}-\d{2}$/', $date)) {
+            abort(422, 'صيغة تاريخ التقرير غير صالحة.');
+        }
+        $next = date('Y-m-d', strtotime($date.' +1 day'));
+        $num = static fn ($value): float => is_numeric($value) ? (float) $value : 0.0;
+
+        $vouchers = [];
+        foreach (PendingVoucher::with('account')->whereBetween('voucher_date', [$date, $next])
+            ->where('approval_status', PendingVoucher::STATUS_APPROVED)->get() as $row) {
+            $vouchers[] = [
+                'id' => $row->id,
+                'server_id' => $row->id,
+                'kind' => $row->type,
+                'type' => $row->type === 'receipt' ? 'سند قبض' : ($row->type === 'payment' ? 'سند دفع' : $row->type),
+                'party' => $row->account?->name,
+                'amount' => $num($row->amount),
+                'currency' => $row->currency,
+                'date' => substr((string) $row->voucher_date, 0, 10),
+                'notes' => $row->notes,
+            ];
+        }
+
+        $invoices = [];
+        foreach (PendingInvoice::with(['account', 'party', 'items'])->whereBetween('invoice_date', [$date, $next])
+            ->where('approval_status', PendingInvoice::STATUS_APPROVED)->get() as $row) {
+            $isMtn = in_array($row->type, ['mtn_sale', 'mtn_return'], true);
+            $invoices[] = [
+                'id' => $row->id,
+                'server_id' => $row->id,
+                'kind' => $row->type,
+                'type' => $isMtn ? ($row->type === 'mtn_return' ? 'مرتجع MTN' : 'فاتورة MTN') :
+                    ($row->type === 'sale' ? 'فاتورة بيع' : 'فاتورة عامة'),
+                'party' => $row->party?->name ?? $row->account?->name,
+                'amount' => $num($row->total_amount),
+                'currency' => $row->currency,
+                'quantity' => $num($row->items->sum('quantity')),
+                'date' => substr((string) $row->invoice_date, 0, 10),
+                'notes' => $row->notes,
+            ];
+        }
+
+        $shifts = [];
+        foreach (Shift::with(['account', 'readings', 'warehouseTransfers'])->where(function ($query) use ($date, $next) {
+            $query->whereBetween('started_at', [$date.' 00:00:00', $next.' 00:00:00'])
+                ->orWhereBetween('closed_at', [$date.' 00:00:00', $next.' 00:00:00']);
+        })->get() as $row) {
+            $shifts[] = [
+                'id' => $row->id,
+                'server_id' => $row->id,
+                'worker' => $row->worker_name ?? $row->account?->name,
+                'station' => $row->station_name,
+                'status' => $row->status,
+                'started_at' => optional($row->started_at)->toIso8601String(),
+                'closed_at' => optional($row->closed_at)->toIso8601String(),
+                'meter_quantity' => $num($row->meter_quantity),
+                'variance' => $num($row->variance),
+                'sales_syp' => $num($row->sales_syp),
+                'sales_usd' => $num($row->sales_usd),
+                'sold_mazout' => $num($row->sold_mazout),
+                'sold_benzine' => $num($row->sold_benzine),
+                'settlement_status' => $row->settlement_status,
+                'approval_status' => $row->approval_status,
+            ];
+        }
+
+        $transfers = [];
+        foreach (WarehouseTransfer::with(['fromWarehouse', 'toWarehouse'])->whereBetween('occurred_at', [$date.' 00:00:00', $next.' 00:00:00'])->get() as $row) {
+            $transfers[] = [
+                'id' => $row->id,
+                'server_id' => $row->id,
+                'date' => substr((string) $row->occurred_at, 0, 10),
+                'quantity' => $num($row->quantity),
+                'from' => $row->fromWarehouse?->name,
+                'to' => $row->toWarehouse?->name,
+                'notes' => $row->notes,
+            ];
+        }
+
+        $mtnMovements = [];
+        foreach (DB::table('mtn_balance_topups')->whereBetween('occurred_at', [$date.' 00:00:00', $next.' 00:00:00'])->get() as $row) {
+            $mtnMovements[] = ['id' => 'topup-'.$row->uuid, 'server_id' => 'topup-'.$row->uuid, 'type' => 'تعبئة رصيد MTN', 'amount' => $num($row->amount), 'currency' => $row->currency, 'quantity' => 0, 'date' => substr((string) $row->occurred_at, 0, 10), 'notes' => $row->notes];
+        }
+        foreach (DB::table('mtn_balance_movements')->whereBetween('occurred_at', [$date.' 00:00:00', $next.' 00:00:00'])->get() as $row) {
+            $mtnMovements[] = ['id' => $row->source_type.'-'.$row->source_id, 'server_id' => $row->source_type.'-'.$row->source_id, 'type' => $row->movement_type, 'amount' => $num($row->amount), 'currency' => $row->currency, 'quantity' => $num($row->quantity), 'date' => substr((string) $row->occurred_at, 0, 10), 'notes' => $row->notes];
+        }
+
+        $snapshot = [
+            'reportDate' => $date,
+            'updatedAt' => now()->toIso8601String(),
+            'source' => 'online',
+            'sections' => [
+                'vouchers' => $vouchers,
+                'invoices' => $invoices,
+                'mtn' => $mtnMovements,
+                'shifts' => $shifts,
+                'warehouseTransfers' => $transfers,
+            ],
+        ];
+        $saved = DB::table('daily_reports')->where('report_date', $date)->value('snapshot_json');
+        if (is_string($saved) && $saved !== '') {
+            $decoded = json_decode($saved, true);
+            if (is_array($decoded)) {
+                $snapshot['snapshot'] = $decoded;
+            }
+        }
+        return response()->json($snapshot);
+    }
+
+    public function saveDailyReport(Request $request, string $date)
+    {
+        if (! preg_match('/^\d{4}-\d{2}-\d{2}$/', $date)) {
+            abort(422, 'صيغة تاريخ التقرير غير صالحة.');
+        }
+        $snapshot = $request->input('snapshot');
+        if (! is_array($snapshot)) {
+            abort(422, 'بيانات التقرير غير صالحة.');
+        }
+        $now = now();
+        DB::table('daily_reports')->updateOrInsert(
+            ['report_date' => $date],
+            ['snapshot_json' => json_encode($snapshot, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES), 'created_at' => $now, 'updated_at' => $now]
+        );
+        return response()->json(['message' => 'تم حفظ التقرير اليومي.', 'report_date' => $date, 'updated_at' => $now->toIso8601String()]);
+    }
+
     public function shifts()
     {
         $shifts = Shift::with(['readings', 'account', 'approver', 'invoices.items.warehouse', 'warehouseTransfers.fromWarehouse', 'warehouseTransfers.toWarehouse'])

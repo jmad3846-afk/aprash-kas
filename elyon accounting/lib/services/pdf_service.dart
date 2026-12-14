@@ -1947,6 +1947,255 @@ class PdfService {
         'تقرير-سائق-${driver['name'] ?? 'توزيع'}.pdf', 'تقرير سائق التوزيع');
   }
 
+  static Future<void> showDailyReportPreview(
+    BuildContext context,
+    Map<String, Object?> snapshot, {
+    Map<String, Object?> center = const {},
+  }) async {
+    final font = await _font();
+    final doc = pw.Document();
+    final reportDate = '${snapshot['reportDate'] ?? ''}';
+    final updatedAtText =
+        '${snapshot['updatedAt'] ?? ''}'.replaceFirst('T', ' ').trim();
+    final updatedAt = updatedAtText.isEmpty
+        ? 'غير متوفر'
+        : (updatedAtText.length <= 19
+            ? updatedAtText
+            : updatedAtText.substring(0, 19));
+    final summary = Map<String, Object?>.from(
+      snapshot['summary'] as Map? ?? const {},
+    );
+    final sections = Map<String, Object?>.from(
+      snapshot['sections'] as Map? ?? const {},
+    );
+    const titles = <String, String>{
+      'receipts': 'سندات القبض',
+      'payments': 'سندات الدفع',
+      'salesInvoices': 'فواتير البيع',
+      'generalInvoices': 'الفواتير العامة',
+      'mtnInvoices': 'فواتير MTN',
+      'mtnReturns': 'مرتجعات MTN',
+      'mtnExpenses': 'مصاريف MTN',
+      'otherInvoices': 'سائر الفواتير والحركات',
+      'expenses': 'المصاريف',
+      'revenues': 'الإيرادات',
+      'cashMovements': 'حركات الصندوق',
+      'profitWithdrawals': 'سحب الأرباح',
+      'warehouseTransfers': 'نقل المستودعات',
+      'shifts': 'الورديات وحركاتها',
+      'cashboxes': 'ملخص الصناديق',
+      'accounts': 'ملخص الحسابات',
+    };
+
+    double safeNum(Object? value) => value is num
+        ? value.toDouble()
+        : double.tryParse('${value ?? ''}'.replaceAll(',', '').trim()) ?? 0;
+
+    pw.Widget tableFor(List<Map<String, Object?>> rows) {
+      final tableRows = <pw.TableRow>[
+        pw.TableRow(
+          decoration: const pw.BoxDecoration(color: _teal),
+          children: [
+            for (final label in ['المبلغ', 'الكمية', 'الطرف', 'البيان'])
+              pw.Container(
+                padding: const pw.EdgeInsets.all(5),
+                alignment: pw.Alignment.center,
+                child: pw.Text(label,
+                    style: _ts(font,
+                        size: 8.5, color: PdfColors.white, bold: true)),
+              ),
+          ],
+        ),
+      ];
+      for (final row in rows) {
+        tableRows.add(pw.TableRow(
+          decoration: pw.BoxDecoration(
+            border: pw.Border(bottom: pw.BorderSide(color: _line, width: .5)),
+          ),
+          children: [
+            pw.Container(
+              padding: const pw.EdgeInsets.all(5),
+              alignment: pw.Alignment.center,
+              child: pw.Text(
+                '${safeNum(row['amount']).toStringAsFixed(2)} ${row['currency'] ?? ''}',
+                textAlign: pw.TextAlign.center,
+                style: _ts(font, size: 8),
+              ),
+            ),
+            pw.Container(
+              padding: const pw.EdgeInsets.all(5),
+              alignment: pw.Alignment.center,
+              child: pw.Text(
+                row['quantity'] == null ? '—' : safeNum(row['quantity']).toStringAsFixed(3),
+                textAlign: pw.TextAlign.center,
+                style: _ts(font, size: 8),
+              ),
+            ),
+            pw.Container(
+              padding: const pw.EdgeInsets.all(5),
+              child: pw.Text('${row['party'] ?? '—'}',
+                  textAlign: pw.TextAlign.right, style: _ts(font, size: 8)),
+            ),
+            pw.Container(
+              padding: const pw.EdgeInsets.all(5),
+              child: pw.Text(
+                '${row['type'] ?? ''}${row['notes'] == null || '${row['notes']}'.isEmpty ? '' : ' — ${row['notes']}'}',
+                textAlign: pw.TextAlign.right,
+                style: _ts(font, size: 8),
+              ),
+            ),
+          ],
+        ));
+      }
+      return pw.Table(
+        border: pw.TableBorder.all(color: _lineStrong, width: .6),
+        columnWidths: const {
+          0: pw.FixedColumnWidth(100),
+          1: pw.FixedColumnWidth(58),
+          2: pw.FixedColumnWidth(145),
+          3: pw.FixedColumnWidth(247),
+        },
+        children: tableRows,
+      );
+    }
+
+    final widgets = <pw.Widget>[
+      pw.Directionality(
+        textDirection: pw.TextDirection.rtl,
+        child: pw.Column(
+          crossAxisAlignment: pw.CrossAxisAlignment.stretch,
+          children: [
+            pw.Container(
+              padding: const pw.EdgeInsets.all(10),
+              decoration: pw.BoxDecoration(
+                color: _teal,
+                borderRadius: pw.BorderRadius.circular(8),
+              ),
+              child: pw.Column(
+                crossAxisAlignment: pw.CrossAxisAlignment.end,
+                children: [
+                  pw.Text('التقرير اليومي',
+                      style: _ts(font,
+                          size: 20, color: PdfColors.white, bold: true)),
+                  pw.SizedBox(height: 3),
+                  pw.Text('تاريخ التقرير: $reportDate',
+                      style: _ts(font,
+                          size: 9, color: PdfColors.white)),
+                  pw.Text('آخر تحديث: $updatedAt',
+                      style: _ts(font,
+                          size: 8.5, color: PdfColors.white)),
+                ],
+              ),
+            ),
+            pw.SizedBox(height: 10),
+            pw.Container(
+              padding: const pw.EdgeInsets.all(8),
+              decoration: pw.BoxDecoration(
+                color: _tealBg,
+                border: pw.Border.all(color: _tealBorder),
+                borderRadius: pw.BorderRadius.circular(6),
+              ),
+              child: pw.Row(
+                mainAxisAlignment: pw.MainAxisAlignment.spaceAround,
+                children: [
+                  pw.Text(
+                    'عدد الحركات: ${summary['movementCount'] ?? 0}',
+                    style: _ts(font, size: 9, bold: true),
+                  ),
+                  pw.Text(
+                    'ل.س: ${safeNum(summary['totalSyp']).toStringAsFixed(2)}',
+                    style: _ts(font, size: 9, bold: true),
+                  ),
+                  pw.Text(
+                    'USD: ${safeNum(summary['totalUsd']).toStringAsFixed(2)}',
+                    style: _ts(font, size: 9, bold: true),
+                  ),
+                ],
+              ),
+            ),
+            pw.SizedBox(height: 12),
+          ],
+        ),
+      ),
+    ];
+
+    for (final entry in titles.entries) {
+      final raw = sections[entry.key];
+      final rows = raw is List
+          ? raw
+              .whereType<Map>()
+              .map((row) => Map<String, Object?>.from(row))
+              .toList()
+          : <Map<String, Object?>>[];
+      double total = 0;
+      for (final row in rows) total += safeNum(row['amount']);
+      widgets.add(pw.Directionality(
+        textDirection: pw.TextDirection.rtl,
+        child: pw.Column(
+          crossAxisAlignment: pw.CrossAxisAlignment.stretch,
+          children: [
+            pw.Container(
+              width: double.infinity,
+              margin: const pw.EdgeInsets.only(bottom: 5),
+              padding: const pw.EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+              decoration: const pw.BoxDecoration(color: _surfaceAlt),
+              child: pw.Row(
+                mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+                children: [
+                  pw.Text(entry.value,
+                      style: _ts(font, size: 11.5, color: _navy, bold: true)),
+                  pw.Text(
+                    '${rows.length} حركة • ${total.toStringAsFixed(2)}',
+                    style: _ts(font, size: 8.5, color: _muted, bold: true),
+                  ),
+                ],
+              ),
+            ),
+            rows.isEmpty
+                ? pw.Container(
+                    padding: const pw.EdgeInsets.all(6),
+                    child: pw.Text('لا توجد حركات في هذا القسم.',
+                        style: _ts(font, size: 8.5, color: _muted)),
+                  )
+                : tableFor(rows),
+            pw.SizedBox(height: 10),
+          ],
+        ),
+      ));
+    }
+
+    doc.addPage(pw.MultiPage(
+      pageFormat: PdfPageFormat.a4,
+      margin: const pw.EdgeInsets.fromLTRB(22, 18, 22, 24),
+      theme: pw.ThemeData.withFont(
+        base: font,
+        bold: font,
+        italic: font,
+        boldItalic: font,
+        fontFallback: _fallback,
+      ),
+      textDirection: pw.TextDirection.rtl,
+      footer: (context) => pw.Directionality(
+        textDirection: pw.TextDirection.rtl,
+        child: pw.Container(
+          alignment: pw.Alignment.center,
+          padding: const pw.EdgeInsets.only(top: 5),
+          child: pw.Text(
+            'التقرير اليومي • $reportDate • صفحة ${context.pageNumber}',
+            style: _ts(font, size: 8, color: _muted),
+          ),
+        ),
+      ),
+      build: (_) => widgets,
+    ));
+    await _showPreview(
+      context,
+      await doc.save(),
+      'التقرير_اليومي_$reportDate.pdf',
+      'معاينة التقرير اليومي • $reportDate',
+    );
+  }
+
   static Future<void> showInvoicePreview(
     BuildContext context,
     Map<String, Object?> invoice,

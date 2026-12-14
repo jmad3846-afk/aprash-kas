@@ -22,6 +22,7 @@ import 'super_manager_activity_screen.dart';
 import 'distribution_vehicles_screen.dart';
 import 'profit_withdrawals_screen.dart';
 import '../services/backup_service.dart';
+import 'daily_report_screen.dart';
 
 num? _homeNum(Object? value) => value is num
     ? value
@@ -41,6 +42,7 @@ enum Module {
   revenues,
   cash,
   reports,
+  dailyReport,
   profitWithdrawals,
   statistics,
   unifiedBalances,
@@ -68,6 +70,7 @@ const moduleNames = <Module, String>{
   Module.revenues: 'الإيرادات المتنوعة',
   Module.cash: 'الصندوق',
   Module.reports: 'الأرباح والدخل',
+  Module.dailyReport: 'التقرير اليومي',
   Module.profitWithdrawals: 'سحب الأرباح',
   Module.statistics: 'الإحصائيات',
   Module.unifiedBalances: 'الأرصدة الموحدة (مباشر)',
@@ -94,6 +97,7 @@ const moduleIcons = <Module, IconData>{
   Module.revenues: Icons.trending_up,
   Module.cash: Icons.account_balance_wallet_outlined,
   Module.reports: Icons.query_stats,
+  Module.dailyReport: Icons.today_outlined,
   Module.profitWithdrawals: Icons.savings_outlined,
   Module.statistics: Icons.analytics_outlined,
   Module.unifiedBalances: Icons.account_balance_wallet_outlined,
@@ -1088,6 +1092,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                 const SizedBox(width: 8),
                 if (active != Module.cash &&
                     active != Module.reports &&
+                    active != Module.dailyReport &&
                     active != Module.profitWithdrawals &&
                     active != Module.statistics &&
                     active != Module.unifiedBalances &&
@@ -1112,6 +1117,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                 Module.settings,
                 Module.cash,
                 Module.reports,
+                Module.dailyReport,
                 Module.profitWithdrawals,
                 Module.statistics,
                 Module.unifiedBalances,
@@ -1138,6 +1144,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
           Expanded(
             child: active == Module.settings
                 ? _settingsPage(db)
+                : active == Module.dailyReport
+                    ? const DailyReportScreen()
                 : active == Module.reports
                     ? _reports(db)
                     : active == Module.profitWithdrawals

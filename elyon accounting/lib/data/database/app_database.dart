@@ -13,7 +13,7 @@ num? _databaseNum(Object? value) => value is num
 class AppDatabase extends _$AppDatabase {
   AppDatabase() : super(driftDatabase(name: 'elyon_accounting'));
   @override
-  int get schemaVersion => 29;
+  int get schemaVersion => 30;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -43,6 +43,8 @@ class AppDatabase extends _$AppDatabase {
               'CREATE TABLE IF NOT EXISTS mtn_balance_movements(id INTEGER PRIMARY KEY AUTOINCREMENT,source_type TEXT NOT NULL,source_id TEXT NOT NULL,account_id INTEGER,driver_name TEXT,vehicle_name TEXT,movement_type TEXT NOT NULL,amount REAL NOT NULL,currency TEXT NOT NULL DEFAULT \'SYP\',quantity REAL NOT NULL DEFAULT 0,unit_price REAL NOT NULL DEFAULT 0,notes TEXT,occurred_at TEXT NOT NULL,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,UNIQUE(source_type,source_id))');
           await customStatement('CREATE TABLE IF NOT EXISTS mtn_locations(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL UNIQUE,rate REAL NOT NULL DEFAULT 0)');
           await customStatement('CREATE TABLE IF NOT EXISTS profit_withdrawals(id INTEGER PRIMARY KEY AUTOINCREMENT,person_id INTEGER NOT NULL REFERENCES persons(id),amount REAL NOT NULL,currency TEXT NOT NULL,cashbox TEXT NOT NULL,memo TEXT,voucher_id INTEGER REFERENCES vouchers(id) ON DELETE SET NULL,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)');
+          await customStatement(
+              'CREATE TABLE IF NOT EXISTS daily_reports(report_date TEXT PRIMARY KEY,snapshot_json TEXT NOT NULL,updated_at TEXT NOT NULL)');
           await customStatement('ALTER TABLE mtn_driver_jobs ADD COLUMN location_id INTEGER REFERENCES mtn_locations(id) ON DELETE SET NULL');
           await customStatement('ALTER TABLE mtn_driver_jobs ADD COLUMN location_rate REAL NOT NULL DEFAULT 0');
           await customStatement(
@@ -443,6 +445,11 @@ class AppDatabase extends _$AppDatabase {
             await customStatement('CREATE TABLE IF NOT EXISTS profit_withdrawals(id INTEGER PRIMARY KEY AUTOINCREMENT,person_id INTEGER NOT NULL REFERENCES persons(id),amount REAL NOT NULL,currency TEXT NOT NULL,cashbox TEXT NOT NULL,memo TEXT,voucher_id INTEGER REFERENCES vouchers(id) ON DELETE SET NULL,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)');
             await addColumnIfMissing('mtn_driver_jobs', 'location_id', 'ALTER TABLE mtn_driver_jobs ADD COLUMN location_id INTEGER REFERENCES mtn_locations(id) ON DELETE SET NULL');
             await addColumnIfMissing('mtn_driver_jobs', 'location_rate', 'ALTER TABLE mtn_driver_jobs ADD COLUMN location_rate REAL NOT NULL DEFAULT 0');
+          }
+          if (from < 30) {
+            await customStatement(
+              'CREATE TABLE IF NOT EXISTS daily_reports(report_date TEXT PRIMARY KEY,snapshot_json TEXT NOT NULL,updated_at TEXT NOT NULL)'
+            );
           }
           if (from < 22) {
             await addColumnIfMissing('cash_movements', 'source_account',
@@ -2348,6 +2355,27 @@ class AppDatabase extends _$AppDatabase {
     );
     return result.isEmpty ? null : result.first;
   }
+
+  Future<void> saveDailyReportSnapshot({
+    required String reportDate,
+    required String snapshotJson,
+  }) async {
+    await customStatement(
+      'INSERT INTO daily_reports(report_date,snapshot_json,updated_at) VALUES(?,?,CURRENT_TIMESTAMP) ON CONFLICT(report_date) DO UPDATE SET snapshot_json=excluded.snapshot_json,updated_at=CURRENT_TIMESTAMP',
+      [Variable(reportDate), Variable(snapshotJson)],
+    );
+  }
+
+  Future<Map<String, Object?>?> getDailyReportSnapshot(String reportDate) async {
+    final rows = await this.rows(
+      'SELECT report_date,snapshot_json,updated_at FROM daily_reports WHERE report_date=? LIMIT 1',
+      [Variable(reportDate)],
+    );
+    return rows.isEmpty ? null : rows.first;
+  }
+
+  Future<List<Map<String, Object?>>> listDailyReportDates() async =>
+      rows('SELECT report_date,updated_at FROM daily_reports ORDER BY report_date DESC');
 
   Future<int> ensurePerson(String name, {String type = 'كلاهما'}) async {
     final existing = await findPersonByName(name);
