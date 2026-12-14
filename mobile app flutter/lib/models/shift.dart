@@ -155,9 +155,12 @@ class Shift {
       readings: raw == null
           ? const []
           : raw.map((e) => ShiftMeterReading.fromJson(Map<String, dynamic>.from(e as Map))).toList(),
-      ownerAccountId: (json['owner_account_id'] as num?)?.toInt(),
+      ownerAccountId: _shiftNumberOrNull(json['owner_account_id'])?.toInt(),
     );
   }
 }
 
 double _shiftNumber(dynamic value) => value is num ? value.toDouble() : double.tryParse('$value') ?? 0;
+num? _shiftNumberOrNull(Object? value) => value is num
+    ? value
+    : (value == null ? null : num.tryParse(value.toString().trim()));

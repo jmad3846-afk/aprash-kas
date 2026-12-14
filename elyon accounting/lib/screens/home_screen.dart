@@ -20,6 +20,12 @@ import 'warehouses_screen.dart';
 import 'unified_balances_screen.dart';
 import 'super_manager_activity_screen.dart';
 import 'distribution_vehicles_screen.dart';
+import 'profit_withdrawals_screen.dart';
+import '../services/backup_service.dart';
+
+num? _homeNum(Object? value) => value is num
+    ? value
+    : (value == null ? null : num.tryParse(value.toString().trim().replaceAll(',', '')));
 
 enum Module {
   overview,
@@ -35,6 +41,7 @@ enum Module {
   revenues,
   cash,
   reports,
+  profitWithdrawals,
   statistics,
   unifiedBalances,
   mtn,
@@ -61,6 +68,7 @@ const moduleNames = <Module, String>{
   Module.revenues: 'الإيرادات المتنوعة',
   Module.cash: 'الصندوق',
   Module.reports: 'الأرباح والدخل',
+  Module.profitWithdrawals: 'سحب الأرباح',
   Module.statistics: 'الإحصائيات',
   Module.unifiedBalances: 'الأرصدة الموحدة (مباشر)',
   Module.mtn: 'MTN',
@@ -86,6 +94,7 @@ const moduleIcons = <Module, IconData>{
   Module.revenues: Icons.trending_up,
   Module.cash: Icons.account_balance_wallet_outlined,
   Module.reports: Icons.query_stats,
+  Module.profitWithdrawals: Icons.savings_outlined,
   Module.statistics: Icons.analytics_outlined,
   Module.unifiedBalances: Icons.account_balance_wallet_outlined,
   Module.mtn: Icons.local_shipping_outlined,
@@ -136,6 +145,88 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   bool _warehouseStockFetchInProgress = false;
   final TextEditingController _dailyUsdRateCtrl = TextEditingController();
   bool _dailyRateLoaded = false;
+  bool _backupBusy = false;
+
+  Future<void> _exportBackup(AppDatabase db) async {
+    if (_backupBusy) return;
+    setState(() => _backupBusy = true);
+    try {
+      final package = await BackupService(db).createPackage();
+      final stamp = DateTime.now().toIso8601String().replaceAll(':', '-');
+      final path = await FilePicker.platform.saveFile(
+        dialogTitle: 'تصدير نسخة احتياطية كاملة',
+        fileName: 'elyon_backup_$stamp.json',
+        type: FileType.custom,
+        allowedExtensions: const ['json'],
+        bytes: utf8.encode(const JsonEncoder.withIndent('  ').convert(package)),
+      );
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(path == null ? 'تم إلغاء التصدير.' : 'تم إنشاء النسخة الاحتياطية الكاملة.'),
+      ));
+    } catch (error) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('تعذر إنشاء النسخة الاحتياطية: $error')));
+    } finally {
+      if (mounted) setState(() => _backupBusy = false);
+    }
+  }
+
+  Future<void> _restoreBackup(AppDatabase db) async {
+    if (_backupBusy) return;
+    try {
+      final picked = await FilePicker.platform.pickFiles(
+        dialogTitle: 'اختر نسخة احتياطية للاستعادة',
+        type: FileType.custom,
+        allowedExtensions: const ['json'],
+        withData: true,
+      );
+      final bytes = picked?.files.single.bytes;
+      if (bytes == null || !mounted) return;
+      final service = BackupService(db);
+      final summary = await service.inspect(bytes);
+      var exportCurrentFirst = false;
+      final confirmed = await showDialog<bool>(context: context, builder: (dialogContext) => StatefulBuilder(builder: (dialogContext, refresh) => AlertDialog(
+        title: const Text('استعادة نسخة احتياطية'),
+        content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text('سيتم استبدال جميع البيانات الحالية بلقطة ${summary.createdAt.toLocal()}.'),
+          const SizedBox(height: 8),
+          Text('عدد الجداول المسجلة: ${summary.recordCounts.length} • إجمالي السجلات: ${summary.recordCounts.values.fold<int>(0, (a, b) => a + b)}'),
+          const SizedBox(height: 8),
+          const Text('سيُنشأ تلقائياً ملف pre_restore_backup قبل بدء الاستعادة. يمكنك أيضاً حفظ نسخة حالية في مكان تختاره.'),
+          CheckboxListTile(contentPadding: EdgeInsets.zero, value: exportCurrentFirst, title: const Text('تصدير نسخة من البيانات الحالية إلى ملف'), onChanged: (value) => refresh(() => exportCurrentFirst = value ?? false)),
+        ]),
+        actions: [TextButton(onPressed: () => Navigator.pop(dialogContext, false), child: const Text('إلغاء')), FilledButton(onPressed: () => Navigator.pop(dialogContext, true), child: const Text('استبدال واستعادة'))],
+      )));
+      if (confirmed != true || !mounted) return;
+      if (exportCurrentFirst) {
+        final currentPath = await FilePicker.platform.saveFile(
+          dialogTitle: 'حفظ نسخة من البيانات الحالية',
+          fileName: 'elyon_pre_restore_${DateTime.now().toIso8601String().replaceAll(':', '-')}.json',
+          type: FileType.custom,
+          allowedExtensions: const ['json'],
+          bytes: utf8.encode(const JsonEncoder.withIndent('  ').convert(await service.createPackage())),
+        );
+        if (currentPath == null) return;
+      }
+      setState(() => _backupBusy = true);
+      await service.restore(bytes);
+      if (!mounted) return;
+      // Recreate the database provider and every FutureBuilder-backed module.
+      ref.invalidate(databaseProvider);
+      ref.invalidate(warehouseLiveStockProvider);
+      setState(() {
+        active = Module.overview;
+        selectedPerson = null;
+        selectedEmployee = null;
+        listSearch = '';
+      });
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('تمت استعادة ${summary.recordCounts.values.fold<int>(0, (a, b) => a + b)} سجلاً من لقطة ${summary.createdAt.toLocal()} بنجاح.')));
+    } catch (error) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('أُلغيت الاستعادة دون تغيير البيانات: $error'), backgroundColor: Colors.red));
+    } finally {
+      if (mounted) setState(() => _backupBusy = false);
+    }
+  }
 
   @override
   void initState() {
@@ -390,6 +481,23 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                       content: Text('تُحفظ كل قيمة عند مغادرة الحقل'))),
               child: const Text('تم')),
           const SizedBox(height: 28),
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                const Text('تأمين واسترجاع البيانات', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 17)),
+                const SizedBox(height: 6),
+                const Text('نسخة ذاتية التحقق تشمل جميع جداول قاعدة البيانات والإعدادات والعلاقات.'),
+                if (_backupBusy) const Padding(padding: EdgeInsets.symmetric(vertical: 10), child: LinearProgressIndicator()),
+                const SizedBox(height: 10),
+                Wrap(spacing: 8, runSpacing: 8, children: [
+                  OutlinedButton.icon(onPressed: _backupBusy ? null : () => _exportBackup(db), icon: const Icon(Icons.backup_outlined), label: const Text('تصدير / تأمين البيانات')),
+                  FilledButton.tonalIcon(onPressed: _backupBusy ? null : () => _restoreBackup(db), icon: const Icon(Icons.settings_backup_restore), label: const Text('استعادة نسخة')),
+                ]),
+              ]),
+            ),
+          ),
+          const SizedBox(height: 12),
           OutlinedButton.icon(
             icon: const Icon(Icons.delete_forever_outlined, color: Colors.red),
             label: const Text('تصفير بيانات البرنامج'),
@@ -980,6 +1088,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                 const SizedBox(width: 8),
                 if (active != Module.cash &&
                     active != Module.reports &&
+                    active != Module.profitWithdrawals &&
                     active != Module.statistics &&
                     active != Module.unifiedBalances &&
                     active != Module.mtn &&
@@ -1003,6 +1112,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                 Module.settings,
                 Module.cash,
                 Module.reports,
+                Module.profitWithdrawals,
                 Module.statistics,
                 Module.unifiedBalances,
                 Module.mtn,
@@ -1030,6 +1140,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                 ? _settingsPage(db)
                 : active == Module.reports
                     ? _reports(db)
+                    : active == Module.profitWithdrawals
+                        ? ProfitWithdrawalsScreen(db: db)
                     : active == Module.cash
                         ? _cash(db)
                         : active == Module.statistics
@@ -1282,7 +1394,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
         : <Map<String, Object?>>[];
     final opening = {
       for (final row in oldRows)
-        '${row['cashbox']}': (row['amount'] as num).toDouble()
+        '${row['cashbox']}': _homeNum(row['amount'])!.toDouble()
     };
     final syp = TextEditingController(text: '${opening['GENERAL_SYP'] ?? ''}'),
         usd = TextEditingController(text: '${opening['GENERAL_USD'] ?? ''}'),
@@ -1399,8 +1511,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     final matches = people.where((person) => person['id'] == personId);
     if (matches.isEmpty) return false;
     final person = matches.first;
-    final syp = (person['balance_syp'] as num?)?.toDouble() ?? 0;
-    final usd = (person['balance_usd'] as num?)?.toDouble() ?? 0;
+    final syp = _homeNum(person['balance_syp'])?.toDouble() ?? 0;
+    final usd = _homeNum(person['balance_usd'])?.toDouble() ?? 0;
     return syp.abs() > 0.000001 && usd.abs() > 0.000001;
   }
 
@@ -1480,6 +1592,11 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
         trailing: Row(mainAxisSize: MainAxisSize.min, children: [
           if (active == Module.persons)
             IconButton(
+                tooltip: 'تعديل بيانات الشخص',
+                onPressed: () => _editPerson(db, r),
+                icon: const Icon(Icons.edit_outlined)),
+          if (active == Module.persons)
+            IconButton(
                 tooltip: 'فتح كشف الحساب',
                 onPressed: () => setState(() {
                       selectedPerson = r['id'] as int;
@@ -1527,7 +1644,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
       if (amounts.containsKey(wallet)) {
         final old = double.tryParse(amounts[wallet]!.text) ?? 0;
         amounts[wallet]!.text =
-            '${old + ((p['amount'] as num?)?.toDouble() ?? 0)}';
+            '${old + (_homeNum(p['amount'])?.toDouble() ?? 0)}';
       }
     }
     final initialRate =
@@ -2243,13 +2360,13 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                         double operating = 0, other = 0;
                         for (final ex in expenses) {
                           if (ex['name'] == 'المصاريف التشغيلية')
-                            operating = (ex['amount'] as num).toDouble();
+                            operating = _homeNum(ex['amount'])!.toDouble();
                           else
-                            other += (ex['amount'] as num).toDouble();
+                            other += _homeNum(ex['amount'])!.toDouble();
                         }
-                        final gross = (r['sales'] as num) - (r['cogs'] as num);
+                        final gross = _homeNum(r['sales'])! - _homeNum(r['cogs'])!;
                         final net =
-                            gross + (revenue as num) - operating - other;
+                            gross + _homeNum(revenue)! - operating - other;
                         return Card(
                           child: Padding(
                             padding: const EdgeInsets.all(18),
@@ -2322,6 +2439,34 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
           ],
         ),
       );
+  Future<void> _editPerson(AppDatabase db, Map<String, Object?> person) async {
+    final name = TextEditingController(text: '${person['name'] ?? ''}');
+    final phone = TextEditingController(text: '${person['phone'] ?? ''}');
+    final address = TextEditingController(text: '${person['address'] ?? ''}');
+    final notes = TextEditingController(text: '${person['notes'] ?? ''}');
+    var type = '${person['type'] ?? 'كلاهما'}';
+    final saved = await showDialog<bool>(context: context, builder: (ctx) => StatefulBuilder(builder: (ctx, refresh) => AlertDialog(
+      title: const Text('تعديل بيانات الشخص'),
+      content: Column(mainAxisSize: MainAxisSize.min, children: [
+        TextField(controller: name, decoration: const InputDecoration(labelText: 'الاسم الكامل')),
+        TextField(controller: phone, decoration: const InputDecoration(labelText: 'رقم الهاتف')),
+        TextField(controller: address, decoration: const InputDecoration(labelText: 'العنوان')),
+        DropdownButtonFormField<String>(value: type, items: const ['عميل', 'مورد', 'كلاهما'].map((v) => DropdownMenuItem(value: v, child: Text(v))).toList(), onChanged: (v) => refresh(() => type = v ?? type)),
+        TextField(controller: notes, decoration: const InputDecoration(labelText: 'ملاحظات')),
+      ]),
+      actions: [TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('إلغاء')), FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('حفظ'))],
+    )));
+    if (saved == true) {
+      try {
+        await db.updatePerson(id: _homeNum(person['id'])!.toInt(), name: name.text, phone: phone.text, address: address.text, type: type, notes: notes.text);
+        if (mounted) setState(() {});
+      } catch (e) {
+        if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString().replaceFirst('Exception: ', ''))));
+      }
+    }
+    name.dispose(); phone.dispose(); address.dispose(); notes.dispose();
+  }
+
   Widget _personDetails(
     AppDatabase db,
   ) =>
@@ -2385,7 +2530,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                               context,
                               person['name'].toString(),
                               s.data!,
-                              personId: (person['id'] as num?)?.toInt(),
+                              personId: _homeNum(person['id'])?.toInt(),
                               personType: '${person['type'] ?? ''}',
                               personPhone: '${person['phone'] ?? ''}',
                               personAddress: '${person['address'] ?? ''}',
@@ -2441,7 +2586,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     final widgets = <Widget>[];
     for (final r in rows) {
       final currency = '${r['currency'] ?? 'SYP'}';
-      final delta = (r['balance_delta'] as num?)?.toDouble() ?? 0;
+      final delta = _homeNum(r['balance_delta'])?.toDouble() ?? 0;
       final balance = (cumulative[currency] ?? 0) + delta;
       cumulative[currency] = balance;
       if (!'${r['memo']} ${r['kind']}'
@@ -2631,8 +2776,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
       'cash': true,
     };
     if (people.isNotEmpty) {
-      final initialSyp = (people.first['balance_syp'] as num?)?.toDouble() ?? 0;
-      final initialUsd = (people.first['balance_usd'] as num?)?.toDouble() ?? 0;
+      final initialSyp = _homeNum(people.first['balance_syp'])?.toDouble() ?? 0;
+      final initialUsd = _homeNum(people.first['balance_usd'])?.toDouble() ?? 0;
       if (initialSyp.abs() < 0.000001 && initialUsd.abs() > 0.000001)
         state['accountCurrency'] = 'USD';
     }
@@ -2786,10 +2931,10 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                           final match =
                               people.where((p) => p['id'] == state['person']);
                           if (match.isNotEmpty) {
-                            final syp = (match.first['balance_syp'] as num?)
+                            final syp = _homeNum(match.first['balance_syp'])
                                     ?.toDouble() ??
                                 0;
-                            final usd = (match.first['balance_usd'] as num?)
+                            final usd = _homeNum(match.first['balance_usd'])
                                     ?.toDouble() ??
                                 0;
                             if (syp.abs() < 0.000001 && usd.abs() > 0.000001)
@@ -3043,7 +3188,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                                             invoiceItems[i]['price'] =
                                                 double.tryParse(v) ?? 0))),
                                 Text(
-                                    ' ${(invoiceItems[i]['quantity'] as num) * (invoiceItems[i]['price'] as num)}'),
+                                    ' ${_homeNum(invoiceItems[i]['quantity'])! * _homeNum(invoiceItems[i]['price'])!}'),
                                 IconButton(
                                     onPressed: () =>
                                         refresh(() => invoiceItems.removeAt(i)),
@@ -3100,7 +3245,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                             double.tryParse(unitPriceCtrl.text) ?? 0;
                         final q = double.tryParse(qtyCtrl.text) ?? 0;
                         return Consumer(builder: (context, ref, _) {
-                          final id = (p['warehouse_id'] as num?)?.toInt();
+                          final id = _homeNum(p['warehouse_id'])?.toInt();
                           final adjustment = id == null
                               ? 0.0
                               : ref
@@ -3108,7 +3253,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                                       .remoteAdjustments[id] ??
                                   0.0;
                           final available =
-                              ((p['available_quantity'] as num?)?.toDouble() ??
+                              (_homeNum(p['available_quantity'])?.toDouble() ??
                                   0) + adjustment;
                           return Padding(
                               padding: const EdgeInsets.symmetric(vertical: 6),
@@ -3137,10 +3282,10 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                                   : p['warehouse_cost_syp']);
                           final unitPrice =
                               double.tryParse(unitPriceCtrl.text) ??
-                                  (selectedPrice as num? ?? 0).toDouble();
-                          final cost = (state['currency'] == 'USD'
+                                  (_homeNum(selectedPrice) ?? 0).toDouble();
+                          final cost = _homeNum(state['currency'] == 'USD'
                                   ? p['warehouse_cost_usd']
-                                  : p['warehouse_cost_syp']) as num? ??
+                                  : p['warehouse_cost_syp']) ??
                               0;
                           refresh(
                             () => invoiceItems.add({
@@ -3162,7 +3307,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                     Text('عدد الأصناف: ${invoiceItems.length}'),
                     if (invoiceItems.isNotEmpty)
                       Text(
-                          'الإجمالي: ${invoiceItems.fold<double>(0, (a, x) => a + (x['quantity'] as num) * (x['price'] as num))} • الصافي بعد الخصم: ${invoiceItems.fold<double>(0, (a, x) => a + (x['quantity'] as num) * (x['price'] as num)) - (double.tryParse(discountCtrl.text) ?? 0)}'),
+                          'الإجمالي: ${invoiceItems.fold<double>(0, (a, x) => a + (_homeNum(x['quantity']) ?? 0).toDouble() * (_homeNum(x['price']) ?? 0).toDouble())} • الصافي بعد الخصم: ${invoiceItems.fold<double>(0, (a, x) => a + (_homeNum(x['quantity']) ?? 0).toDouble() * (_homeNum(x['price']) ?? 0).toDouble()) - (double.tryParse(discountCtrl.text) ?? 0)}'),
                     FilledButton.icon(
                       icon: const Icon(Icons.payments_outlined),
                       label: Text(
@@ -3172,7 +3317,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                             0,
                             (sum, x) =>
                                 sum +
-                                (x['quantity'] as num) * (x['price'] as num));
+                                (_homeNum(x['quantity']) ?? 0).toDouble() *
+                                    (_homeNum(x['price']) ?? 0).toDouble());
                         final total =
                             gross - (double.tryParse(discountCtrl.text) ?? 0);
                         final entered = await _showInvoicePayments(

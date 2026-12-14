@@ -1027,7 +1027,7 @@ class _SuperManagerDashboardScreenState
         : groupByName[_sourceFilter];
     final allCount = groups.fold<int>(
       0,
-      (sum, row) => sum + ((row['count'] as num?)?.toInt() ?? 0),
+      (sum, row) => sum + (_n(row['count']).toInt() ?? 0),
     );
     final allSummary =
         'ل.س ${_money(groups.fold<double>(0, (sum, row) => sum + _n(row['net_syp'])), 'SYP', signed: groups.fold<double>(0, (sum, row) => sum + _n(row['net_syp'])) < 0)}  •  دولار ${_money(groups.fold<double>(0, (sum, row) => sum + _n(row['net_usd'])), 'USD', signed: groups.fold<double>(0, (sum, row) => sum + _n(row['net_usd'])) < 0)}';
@@ -1216,7 +1216,7 @@ class _SuperManagerDashboardScreenState
                           _accountFilterChip(
                             label: 'Desktop',
                             count:
-                                (groupByName['Desktop']?['count'] as num?)
+                                _n(groupByName['Desktop']?['count'])
                                     ?.toInt() ??
                                 0,
                             summary:
@@ -1230,7 +1230,7 @@ class _SuperManagerDashboardScreenState
                             _accountFilterChip(
                               label:
                                   '${group['source_account_name'] ?? 'غير معروف'}',
-                              count: (group['count'] as num?)?.toInt() ?? 0,
+                              count: _n(group['count']).toInt() ?? 0,
                               summary:
                                   'ل.س ${_money(group['net_syp'], 'SYP', signed: _n(group['net_syp']) < 0)}  •  دولار ${_money(group['net_usd'], 'USD', signed: _n(group['net_usd']) < 0)}',
                               selected:

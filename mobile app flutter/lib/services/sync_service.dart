@@ -315,9 +315,14 @@ class SyncService {
     var rejected = 0;
     for (final m in LocalDb.getMovements()) {
       final s = m.isInvoice ? invoiceStatuses[m.uuid] : voucherStatuses[m.uuid];
-      final localStatus = s == Movement.statusPending
-          ? Movement.statusSynced
-          : s;
+      // Approval is an irreversible local state. Ignore a stale pending
+      // snapshot so an older server response cannot make an approved row
+      // editable or eligible for another financial/stock application.
+      final localStatus = m.syncStatus == Movement.statusApproved
+          ? Movement.statusApproved
+          : s == Movement.statusPending
+              ? Movement.statusSynced
+              : s;
       if (localStatus != null && localStatus != m.syncStatus) {
         await LocalDb.saveMovement(m.copyWith(syncStatus: localStatus));
         if (localStatus == Movement.statusApproved) approved++;

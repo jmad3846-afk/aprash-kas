@@ -10,6 +10,10 @@ import '../models/shift.dart';
 import '../models/warehouse.dart';
 import '../models/warehouse_transfer.dart';
 
+num? _localDbNum(Object? value) => value is num
+    ? value
+    : (value == null ? null : num.tryParse(value.toString().trim()));
+
 /// طبقة التخزين المحلي (Offline-First) باستخدام Hive CE.
 ///
 /// تعمل على Chrome (IndexedDB) وAndroid (ملفات) بنفس الكود — بدون أي
@@ -141,8 +145,17 @@ class LocalDb {
     return list;
   }
 
-  static Future<void> saveMovement(Movement movement) =>
-      _movements.put(movement.uuid, movement.toJson());
+  static Future<void> saveMovement(Movement movement) async {
+    final stored = _movements.get(movement.uuid);
+    if (stored is Map) {
+      final previous = Movement.fromJson(Map<String, dynamic>.from(stored));
+      if (previous.syncStatus == Movement.statusApproved &&
+          movement.syncStatus != Movement.statusApproved) {
+        movement = movement.copyWith(syncStatus: Movement.statusApproved);
+      }
+    }
+    await _movements.put(movement.uuid, movement.toJson());
+  }
 
   static Future<void> claimUnownedRecords(int accountId) async {
     for (final movement in getMovements().where(
@@ -190,7 +203,7 @@ class LocalDb {
 
   static int pendingCountFor(int? accountId) {
     bool belongsTo(Map row) {
-      final owner = (row['owner_account_id'] as num?)?.toInt();
+      final owner = _localDbNum(row['owner_account_id'])?.toInt();
       return owner == null || owner == accountId;
     }
 

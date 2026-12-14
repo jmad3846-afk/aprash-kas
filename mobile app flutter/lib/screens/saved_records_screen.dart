@@ -9,6 +9,10 @@ import '../services/local_db.dart';
 import 'invoice_form_screen.dart';
 import 'voucher_form_screen.dart';
 
+num? _savedRecordNum(Object? value) => value is num
+    ? value
+    : (value == null ? null : num.tryParse(value.toString().trim().replaceAll(',', '')));
+
 class SavedRecordsScreen extends StatelessWidget {
   const SavedRecordsScreen({super.key});
 
@@ -198,10 +202,10 @@ class SavedRecordsScreen extends StatelessWidget {
         .map((entry) => Map<String, dynamic>.from(entry))
         .toList();
     final outgoing = entries.where((entry) =>
-        ((entry['amount'] as num?)?.toDouble() ?? 0) < 0).firstOrNull;
+        (_savedRecordNum(entry['amount'])?.toDouble() ?? 0) < 0).firstOrNull;
     final incoming = entries.where((entry) =>
-        ((entry['amount'] as num?)?.toDouble() ?? 0) > 0).firstOrNull;
-    final amount = ((outgoing?['amount'] as num?)?.toDouble() ?? 0).abs();
+        (_savedRecordNum(entry['amount'])?.toDouble() ?? 0) > 0).firstOrNull;
+    final amount = (_savedRecordNum(outgoing?['amount'])?.toDouble() ?? 0).abs();
     final currency = '${outgoing?['currency'] ?? ''}';
     final memo = '${outgoing?['memo'] ?? 'تحويل بين صناديق المحفظة'}';
     return Card(

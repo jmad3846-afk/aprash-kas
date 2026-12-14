@@ -3,11 +3,17 @@ import 'package:drift_flutter/drift_flutter.dart';
 
 part 'app_database.g.dart';
 
+num? _databaseNum(Object? value) => value is num
+    ? value
+    : (value == null
+        ? null
+        : num.tryParse(value.toString().trim().replaceAll(',', '')));
+
 @DriftDatabase(tables: [])
 class AppDatabase extends _$AppDatabase {
   AppDatabase() : super(driftDatabase(name: 'elyon_accounting'));
   @override
-  int get schemaVersion => 28;
+  int get schemaVersion => 29;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -35,6 +41,10 @@ class AppDatabase extends _$AppDatabase {
               'CREATE TABLE mtn_vehicle_refuels(id INTEGER PRIMARY KEY AUTOINCREMENT,vehicle_id INTEGER NOT NULL REFERENCES mtn_vehicles(id) ON DELETE CASCADE,quantity REAL NOT NULL,refuel_date TEXT NOT NULL,memo TEXT,job_id INTEGER REFERENCES mtn_driver_jobs(id) ON DELETE SET NULL)');
           await customStatement(
               'CREATE TABLE IF NOT EXISTS mtn_balance_movements(id INTEGER PRIMARY KEY AUTOINCREMENT,source_type TEXT NOT NULL,source_id TEXT NOT NULL,account_id INTEGER,driver_name TEXT,vehicle_name TEXT,movement_type TEXT NOT NULL,amount REAL NOT NULL,currency TEXT NOT NULL DEFAULT \'SYP\',quantity REAL NOT NULL DEFAULT 0,unit_price REAL NOT NULL DEFAULT 0,notes TEXT,occurred_at TEXT NOT NULL,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,UNIQUE(source_type,source_id))');
+          await customStatement('CREATE TABLE IF NOT EXISTS mtn_locations(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL UNIQUE,rate REAL NOT NULL DEFAULT 0)');
+          await customStatement('CREATE TABLE IF NOT EXISTS profit_withdrawals(id INTEGER PRIMARY KEY AUTOINCREMENT,person_id INTEGER NOT NULL REFERENCES persons(id),amount REAL NOT NULL,currency TEXT NOT NULL,cashbox TEXT NOT NULL,memo TEXT,voucher_id INTEGER REFERENCES vouchers(id) ON DELETE SET NULL,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)');
+          await customStatement('ALTER TABLE mtn_driver_jobs ADD COLUMN location_id INTEGER REFERENCES mtn_locations(id) ON DELETE SET NULL');
+          await customStatement('ALTER TABLE mtn_driver_jobs ADD COLUMN location_rate REAL NOT NULL DEFAULT 0');
           await customStatement(
             "INSERT INTO units(name) VALUES ('لتر')",
           );
@@ -176,8 +186,8 @@ class AppDatabase extends _$AppDatabase {
             for (final row in invoices) {
               final invoice = row.data;
               final paid = invoice['payment'] == 'نقدي'
-                  ? (invoice['total'] as num).toDouble()
-                  : ((invoice['first_payment'] as num?)?.toDouble() ?? 0);
+                  ? _databaseNum(invoice['total'])!.toDouble()
+                  : (_databaseNum(invoice['first_payment'])?.toDouble() ?? 0);
               if (paid <= 0) continue;
               final currency = '${invoice['currency']}';
               final legacyBox = '${invoice['cashbox'] ?? 'GENERAL_$currency'}';
@@ -428,6 +438,12 @@ class AppDatabase extends _$AppDatabase {
             await customStatement(
                 'CREATE TABLE IF NOT EXISTS mtn_balance_movements(id INTEGER PRIMARY KEY AUTOINCREMENT,source_type TEXT NOT NULL,source_id TEXT NOT NULL,account_id INTEGER,driver_name TEXT,vehicle_name TEXT,movement_type TEXT NOT NULL,amount REAL NOT NULL,currency TEXT NOT NULL DEFAULT \'SYP\',quantity REAL NOT NULL DEFAULT 0,unit_price REAL NOT NULL DEFAULT 0,notes TEXT,occurred_at TEXT NOT NULL,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,UNIQUE(source_type,source_id))');
           }
+          if (from < 29) {
+            await customStatement('CREATE TABLE IF NOT EXISTS mtn_locations(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL UNIQUE,rate REAL NOT NULL DEFAULT 0)');
+            await customStatement('CREATE TABLE IF NOT EXISTS profit_withdrawals(id INTEGER PRIMARY KEY AUTOINCREMENT,person_id INTEGER NOT NULL REFERENCES persons(id),amount REAL NOT NULL,currency TEXT NOT NULL,cashbox TEXT NOT NULL,memo TEXT,voucher_id INTEGER REFERENCES vouchers(id) ON DELETE SET NULL,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)');
+            await addColumnIfMissing('mtn_driver_jobs', 'location_id', 'ALTER TABLE mtn_driver_jobs ADD COLUMN location_id INTEGER REFERENCES mtn_locations(id) ON DELETE SET NULL');
+            await addColumnIfMissing('mtn_driver_jobs', 'location_rate', 'ALTER TABLE mtn_driver_jobs ADD COLUMN location_rate REAL NOT NULL DEFAULT 0');
+          }
           if (from < 22) {
             await addColumnIfMissing('cash_movements', 'source_account',
                 "ALTER TABLE cash_movements ADD COLUMN source_account TEXT NOT NULL DEFAULT 'Desktop'");
@@ -545,17 +561,93 @@ class AppDatabase extends _$AppDatabase {
     String address,
     String type,
     String notes,
-  ) async =>
-      exec(
+  ) async {
+    final normalized = name.trim().replaceAll(RegExp(r'\s+'), ' ');
+    if (normalized.isEmpty) throw Exception('أدخل اسم الشخص');
+    final existing = await rows('SELECT id,name FROM persons');
+    final key = normalized.toLowerCase();
+    if (existing.any((row) =>
+        '${row['name'] ?? ''}'.trim().replaceAll(RegExp(r'\s+'), ' ').toLowerCase() == key)) {
+      throw Exception('يوجد شخص مسجل بهذا الاسم مسبقاً');
+    }
+    await exec(
         'INSERT INTO persons(name,phone,address,type,notes) VALUES(?,?,?,?,?)',
         [
-          Variable(name),
+          Variable(normalized),
           Variable(phone),
           Variable(address),
           Variable(type),
           Variable(notes),
         ],
       );
+  }
+
+  Future<void> updatePerson({required int id, required String name, required String phone, required String address, required String type, required String notes}) async {
+    final normalized = name.trim().replaceAll(RegExp(r'\s+'), ' ');
+    if (normalized.isEmpty) throw Exception('أدخل اسم الشخص');
+    final existing = await rows('SELECT id,name FROM persons WHERE id<>?', [Variable(id)]);
+    final key = normalized.toLowerCase();
+    if (existing.any((row) => '${row['name'] ?? ''}'.trim().replaceAll(RegExp(r'\s+'), ' ').toLowerCase() == key)) {
+      throw Exception('يوجد شخص آخر مسجل بهذا الاسم');
+    }
+    await exec('UPDATE persons SET name=?,phone=?,address=?,type=?,notes=? WHERE id=?', [Variable(normalized), Variable(phone), Variable(address), Variable(type), Variable(notes), Variable(id)]);
+  }
+
+  Future<void> addProfitWithdrawal({required int personId, required double amount, required String currency, required String cashbox, required String memo, DateTime? date}) async {
+    if (!amount.isFinite || amount <= 0) throw Exception('أدخل مبلغاً صحيحاً للسحب');
+    _validateWallet(cashbox, currency);
+    await transaction(() async {
+      final result = await rows('SELECT id FROM persons WHERE id=?', [Variable(personId)]);
+      if (result.isEmpty) throw Exception('الشخص المحدد غير موجود');
+      await exec('INSERT INTO profit_withdrawals(person_id,amount,currency,cashbox,memo,created_at) VALUES(?,?,?,?,?,?)', [Variable(personId), Variable(amount), Variable(currency), Variable(cashbox), Variable(memo), Variable(date?.toIso8601String() ?? DateTime.now().toIso8601String())]);
+      final id = (await rows('SELECT last_insert_rowid() id')).first['id'];
+      await exec('INSERT INTO vouchers(kind,person_id,amount,currency,memo) VALUES(?,?,?,?,?)', [const Variable('سحب أرباح'), Variable(personId), Variable(amount), Variable(currency), Variable('سحب أرباح #$id • ${memo.trim()}')]);
+      final voucherId = (await rows('SELECT last_insert_rowid() id')).first['id'];
+      await exec('UPDATE profit_withdrawals SET voucher_id=? WHERE id=?', [Variable(voucherId), Variable(id)]);
+      final column = currency == 'USD' ? 'balance_usd' : 'balance_syp';
+      await exec('UPDATE persons SET $column=$column+? WHERE id=?', [Variable(amount), Variable(personId)]);
+      await exec('INSERT INTO cash_movements(kind,amount,currency,cashbox,memo,source_account) VALUES(?,?,?,?,?,?)', [const Variable('سحب أرباح'), Variable(-amount), Variable(currency), Variable(cashbox), Variable('سحب أرباح #$id • ${memo.trim()}'), const Variable('سحب الأرباح')]);
+    });
+  }
+
+  Future<void> editProfitWithdrawal({required int id, required int personId, required double amount, required String currency, required String cashbox, required String memo, DateTime? date}) async {
+    if (!amount.isFinite || amount <= 0) throw Exception('أدخل مبلغاً صحيحاً للسحب');
+    _validateWallet(cashbox, currency);
+    await transaction(() async {
+      final oldRows = await rows('SELECT * FROM profit_withdrawals WHERE id=?', [Variable(id)]);
+      if (oldRows.isEmpty) throw Exception('عملية السحب غير موجودة');
+      final old = oldRows.first;
+      final oldAmount = _databaseNum(old['amount'])?.toDouble() ?? 0;
+      final oldPerson = _databaseNum(old['person_id'])?.toInt();
+      if (oldPerson == null) throw StateError('بيانات الشخص في السحب غير صالحة');
+      final oldCurrency = '${old['currency']}';
+      final result = await rows('SELECT id FROM persons WHERE id=?', [Variable(personId)]);
+      if (result.isEmpty) throw Exception('الشخص المحدد غير موجود');
+      await exec('UPDATE profit_withdrawals SET person_id=?,amount=?,currency=?,cashbox=?,memo=?,created_at=? WHERE id=?', [Variable(personId), Variable(amount), Variable(currency), Variable(cashbox), Variable(memo), Variable(date?.toIso8601String() ?? DateTime.now().toIso8601String()), Variable(id)]);
+      if (old['voucher_id'] != null) await exec('UPDATE vouchers SET person_id=?,amount=?,currency=?,memo=? WHERE id=?', [Variable(personId), Variable(amount), Variable(currency), Variable('سحب أرباح #$id • ${memo.trim()}'), Variable(old['voucher_id'])]);
+      final oldColumn = oldCurrency == 'USD' ? 'balance_usd' : 'balance_syp';
+      final newColumn = currency == 'USD' ? 'balance_usd' : 'balance_syp';
+      await exec('UPDATE persons SET $oldColumn=$oldColumn-? WHERE id=?', [Variable(oldAmount), Variable(oldPerson)]);
+      await exec('UPDATE persons SET $newColumn=$newColumn+? WHERE id=?', [Variable(amount), Variable(personId)]);
+      await exec('INSERT INTO cash_movements(kind,amount,currency,cashbox,memo,source_account) VALUES(?,?,?,?,?,?)', [const Variable('عكس تعديل سحب أرباح'), Variable(oldAmount), Variable(oldCurrency), Variable(old['cashbox']), Variable('عكس تعديل سحب أرباح #$id'), const Variable('سحب الأرباح')]);
+      await exec('INSERT INTO cash_movements(kind,amount,currency,cashbox,memo,source_account) VALUES(?,?,?,?,?,?)', [const Variable('سحب أرباح'), Variable(-amount), Variable(currency), Variable(cashbox), Variable('سحب أرباح #$id • ${memo.trim()}'), const Variable('سحب الأرباح')]);
+    });
+  }
+
+  Future<void> deleteProfitWithdrawal(int id) async => transaction(() async {
+    final oldRows = await rows('SELECT * FROM profit_withdrawals WHERE id=?', [Variable(id)]);
+    if (oldRows.isEmpty) return;
+    final old = oldRows.first;
+    final amount = _databaseNum(old['amount'])?.toDouble() ?? 0;
+    final personId = _databaseNum(old['person_id'])?.toInt();
+    if (personId == null) throw StateError('بيانات الشخص في السحب غير صالحة');
+    final currency = '${old['currency']}';
+    final column = currency == 'USD' ? 'balance_usd' : 'balance_syp';
+    await exec('UPDATE persons SET $column=$column-? WHERE id=?', [Variable(amount), Variable(personId)]);
+    await exec('INSERT INTO cash_movements(kind,amount,currency,cashbox,memo,source_account) VALUES(?,?,?,?,?,?)', [const Variable('عكس حذف سحب أرباح'), Variable(amount), Variable(currency), Variable(old['cashbox']), Variable('عكس حذف سحب أرباح #$id'), const Variable('سحب الأرباح')]);
+    if (old['voucher_id'] != null) await exec('DELETE FROM vouchers WHERE id=?', [Variable(old['voucher_id'])]);
+    await exec('DELETE FROM profit_withdrawals WHERE id=?', [Variable(id)]);
+  });
   Future<void> addOldDebt(int person, double amount, String direction,
           [String currency = 'SYP']) async =>
       transaction(() async {
@@ -649,7 +741,7 @@ class AppDatabase extends _$AppDatabase {
     await exec("INSERT OR IGNORE INTO units(name) VALUES('لتر')");
     final result = await rows("SELECT id FROM units WHERE name='لتر' LIMIT 1");
     if (result.isEmpty) throw Exception('تعذر تهيئة وحدة اللتر');
-    return (result.first['id'] as num).toInt();
+    return _databaseNum(result.first['id'])!.toInt();
   }
 
   Future<void> resetAllData() async => transaction(() async {
@@ -775,7 +867,7 @@ class AppDatabase extends _$AppDatabase {
             ]);
         if (openingQuantity != null) {
           final delta =
-              openingQuantity - ((old.first['quantity'] as num).toDouble());
+              openingQuantity - (_databaseNum(old.first['quantity'])!.toDouble());
           await exec(
               'INSERT INTO warehouse_product_stock(warehouse_id,product_id,quantity) VALUES((SELECT id FROM warehouses ORDER BY id LIMIT 1),?,?) ON CONFLICT(warehouse_id,product_id) DO UPDATE SET quantity=quantity+excluded.quantity',
               [Variable(id), Variable(delta)]);
@@ -846,9 +938,9 @@ class AppDatabase extends _$AppDatabase {
         final remainingByProduct = <int, double>{};
         double gross = 0;
         for (final i in items) {
-          final q = (i['quantity'] as num).toDouble();
-          final p = (i['price'] as num).toDouble();
-          final warehouseId = (i['warehouse'] as num?)?.toInt();
+          final q = _databaseNum(i['quantity'])!.toDouble();
+          final p = _databaseNum(i['price'])!.toDouble();
+          final warehouseId = _databaseNum(i['warehouse'])?.toInt();
           if (warehouseId != null) {
             final linked = await rows(
               'SELECT w.id FROM warehouses w WHERE w.id=? AND '
@@ -865,7 +957,7 @@ class AppDatabase extends _$AppDatabase {
               throw Exception(
                   'الصنف المحدد غير مرتبط بالمستودع المختار. حدّث بيانات المستودعات ثم أعد الاعتماد.');
           }
-          final productId = (i['product'] as num).toInt();
+          final productId = _databaseNum(i['product'])!.toInt();
           if (warehouseId != null) {
             final available = remainingByWarehouse[warehouseId] ??
                 (await _warehouseAvailableQuantity(warehouseId)) +
@@ -882,7 +974,7 @@ class AppDatabase extends _$AppDatabase {
                 [Variable(productId)]);
             if (stock.isEmpty) throw Exception('المستودع المحدد غير موجود');
             final available = remainingByProduct[productId] ??
-                ((stock.first['quantity'] as num?)?.toDouble() ?? 0);
+                (_databaseNum(stock.first['quantity'])?.toDouble() ?? 0);
             if (stockDirection < 0 && available + 0.000001 < q) {
               throw Exception('الكمية المتوفرة غير كافية للصنف ${i['name']}');
             }
@@ -897,13 +989,13 @@ class AppDatabase extends _$AppDatabase {
         final preparedPayments = <Map<String, Object?>>[];
         var paidTotal = 0.0;
         for (final p in payments) {
-          final amount = (p['amount'] as num?)?.toDouble() ?? 0;
+          final amount = _databaseNum(p['amount'])?.toDouble() ?? 0;
           if (amount <= 0) continue;
           final wallet = '${p['wallet'] ?? ''}';
           if (!['GENERAL_SYP', 'GENERAL_USD', 'SHAM_SYP', 'SHAM_USD']
               .contains(wallet)) throw Exception('الصندوق المحدد غير صحيح');
           final paidCurrency = wallet.endsWith('_USD') ? 'USD' : 'SYP';
-          final rate = (p['exchange_rate'] as num?)?.toDouble();
+          final rate = _databaseNum(p['exchange_rate'])?.toDouble();
           double invoiceAmount;
           if (paidCurrency == currency) {
             invoiceAmount = amount;
@@ -939,9 +1031,9 @@ class AppDatabase extends _$AppDatabase {
         final id =
             (await rows('SELECT last_insert_rowid() AS id')).first['id'] as int;
         for (final i in items) {
-          final q = (i['quantity'] as num).toDouble();
-          final price = (i['price'] as num).toDouble();
-          final rawCost = (i['cost'] as num).toDouble();
+          final q = _databaseNum(i['quantity'])!.toDouble();
+          final price = _databaseNum(i['price'])!.toDouble();
+          final rawCost = _databaseNum(i['cost'])!.toDouble();
           final cost = kind == 'توريد' && gross > 0
               ? rawCost * (gross - discount) / gross
               : rawCost;
@@ -972,7 +1064,7 @@ class AppDatabase extends _$AppDatabase {
               'UPDATE products SET quantity=quantity ${stockDirection < 0 ? '-' : '+'} ? WHERE id=?',
               [Variable(q), Variable(i['product'])],
             );
-            final warehouseId = (i['warehouse'] as num?)?.toInt();
+            final warehouseId = _databaseNum(i['warehouse'])?.toInt();
             if (warehouseId != null) {
               await exec(
                   'INSERT INTO warehouse_product_stock(warehouse_id,product_id,quantity) VALUES(?,?,?) ON CONFLICT(warehouse_id,product_id) DO UPDATE SET quantity=quantity+excluded.quantity',
@@ -998,7 +1090,7 @@ class AppDatabase extends _$AppDatabase {
                   Variable(currency),
                   Variable(i['product'])
                 ]);
-            final warehouseId = (i['warehouse'] as num?)?.toInt();
+            final warehouseId = _databaseNum(i['warehouse'])?.toInt();
             if (warehouseId != null) {
               await exec(
                   'UPDATE warehouses SET $costColumn=?,$saleColumn=? WHERE id=?',
@@ -1046,7 +1138,7 @@ class AppDatabase extends _$AppDatabase {
               'INSERT INTO cash_movements(kind,amount,currency,cashbox,memo,invoice_id,source_account) VALUES(?,?,?,?,?,?,?)',
               [
                 Variable('دفعة فاتورة'),
-                Variable((p['amount'] as num) * cashSign),
+                Variable((_databaseNum(p['amount']) ?? 0) * cashSign),
                 Variable(paidCurrency),
                 Variable(wallet),
                 Variable(_paymentMemo(id, p, currency)),
@@ -1088,15 +1180,15 @@ class AppDatabase extends _$AppDatabase {
         [Variable(id)]);
     final oldDirection = _stockDirection('${invoice['kind']}');
     for (final item in oldItems) {
-      final qty = (item['quantity'] as num).toDouble();
-      var warehouseId = (item['warehouse_id'] as num?)?.toInt();
+      final qty = _databaseNum(item['quantity'])!.toDouble();
+      var warehouseId = _databaseNum(item['warehouse_id'])?.toInt();
       if (warehouseId == null) {
         final fallback = await rows(
           'SELECT id FROM warehouses WHERE product_id=? LIMIT 1',
           [Variable(item['product_id'])],
         );
         if (fallback.isNotEmpty) {
-          warehouseId = (fallback.first['id'] as num).toInt();
+          warehouseId = _databaseNum(fallback.first['id'])!.toInt();
         }
       }
       if (oldDirection > 0) {
@@ -1107,7 +1199,7 @@ class AppDatabase extends _$AppDatabase {
         final availableQuantity = warehouseId == null
             ? (available.isEmpty
                 ? 0.0
-                : ((available.first['quantity'] as num?)?.toDouble() ?? 0))
+                : (_databaseNum(available.first['quantity'])?.toDouble() ?? 0))
             : (await _warehouseAvailableQuantity(warehouseId)) +
                 (warehouseStockAdjustments[warehouseId] ?? 0);
         if (availableQuantity + 0.000001 < qty)
@@ -1139,10 +1231,10 @@ class AppDatabase extends _$AppDatabase {
         final current = await rows(
             'SELECT $oldCostColumn,$oldSaleColumn FROM products WHERE id=?',
             [Variable(item['product_id'])]);
-        if ((current.first[oldCostColumn] as num).toDouble() ==
-                (item['cost_price'] as num).toDouble() &&
-            (current.first[oldSaleColumn] as num).toDouble() ==
-                (item['unit_price'] as num).toDouble()) {
+        if (_databaseNum(current.first[oldCostColumn])!.toDouble() ==
+                _databaseNum(item['cost_price'])!.toDouble() &&
+            _databaseNum(current.first[oldSaleColumn])!.toDouble() ==
+                _databaseNum(item['unit_price'])!.toDouble()) {
           await exec(
               'UPDATE products SET $oldCostColumn=?,$oldSaleColumn=?,cost_price=?,sale_price=?,currency=? WHERE id=?',
               [
@@ -1165,8 +1257,8 @@ class AppDatabase extends _$AppDatabase {
         }
       }
     }
-    final total = (invoice['total'] as num).toDouble();
-    final paid = (invoice['first_payment'] as num?)?.toDouble() ?? 0;
+    final total = _databaseNum(invoice['total'])!.toDouble();
+    final paid = _databaseNum(invoice['first_payment'])?.toDouble() ?? 0;
     final due = invoice['payment'] == 'نقدي' ? 0.0 : (total - paid);
     final receivableSign = switch ('${invoice['kind']}') {
       'بيع' => 1.0,
@@ -1182,7 +1274,7 @@ class AppDatabase extends _$AppDatabase {
         'SELECT cashbox,currency,SUM(amount) AS amount FROM cash_movements WHERE invoice_id=? GROUP BY cashbox,currency',
         [Variable(id)]);
     for (final movement in movements) {
-      final amount = (movement['amount'] as num?)?.toDouble() ?? 0;
+      final amount = _databaseNum(movement['amount'])?.toDouble() ?? 0;
       if (amount.abs() < 0.000001) continue;
       await exec(
           'INSERT INTO cash_movements(kind,amount,currency,cashbox,memo,invoice_id) VALUES(?,?,?,?,?,?)',
@@ -1205,13 +1297,13 @@ class AppDatabase extends _$AppDatabase {
     var paidTotal = 0.0;
     final prepared = <Map<String, Object?>>[];
     for (final p in payments) {
-      final amount = (p['amount'] as num?)?.toDouble() ?? 0;
+      final amount = _databaseNum(p['amount'])?.toDouble() ?? 0;
       if (amount <= 0) continue;
       final wallet = '${p['wallet'] ?? ''}';
       if (!['GENERAL_SYP', 'GENERAL_USD', 'SHAM_SYP', 'SHAM_USD']
           .contains(wallet)) throw Exception('الصندوق المحدد غير صحيح');
       final paidCurrency = wallet.endsWith('_USD') ? 'USD' : 'SYP';
-      final rate = (p['exchange_rate'] as num?)?.toDouble();
+      final rate = _databaseNum(p['exchange_rate'])?.toDouble();
       final invoiceAmount = paidCurrency == currency
           ? amount
           : (currency == 'USD' ? amount / (rate ?? 0) : amount * (rate ?? 0));
@@ -1250,7 +1342,7 @@ class AppDatabase extends _$AppDatabase {
           'INSERT INTO cash_movements(kind,amount,currency,cashbox,memo,invoice_id) VALUES(?,?,?,?,?,?)',
           [
             const Variable('دفعة فاتورة'),
-            Variable((p['amount'] as num) * sign),
+            Variable((_databaseNum(p['amount']) ?? 0) * sign),
             Variable(paidCurrency),
             Variable(wallet),
             Variable(_paymentMemo(id, p, currency)),
@@ -1283,9 +1375,9 @@ class AppDatabase extends _$AppDatabase {
         final remainingByWarehouse = <int, double>{};
         final remainingByProduct = <int, double>{};
         for (final item in items) {
-          final qty = (item['quantity'] as num).toDouble();
-          final warehouseId = (item['warehouse'] as num?)?.toInt();
-          final productId = (item['product'] as num).toInt();
+          final qty = _databaseNum(item['quantity'])!.toDouble();
+          final warehouseId = _databaseNum(item['warehouse'])?.toInt();
+          final productId = _databaseNum(item['product'])!.toInt();
           if (warehouseId != null) {
             final available = remainingByWarehouse[warehouseId] ??
                 (await _warehouseAvailableQuantity(warehouseId)) +
@@ -1302,14 +1394,14 @@ class AppDatabase extends _$AppDatabase {
                 [Variable(productId)]);
             if (stock.isEmpty) throw Exception('المستودع المحدد غير موجود');
             final available = remainingByProduct[productId] ??
-                ((stock.first['quantity'] as num?)?.toDouble() ?? 0);
+                (_databaseNum(stock.first['quantity'])?.toDouble() ?? 0);
             if (stockDirection < 0 && available + 0.000001 < qty) {
               throw Exception('الكمية المتوفرة غير كافية للصنف ${item['name']}');
             }
             remainingByProduct[productId] =
                 stockDirection < 0 ? available - qty : available;
           }
-          gross += qty * (item['price'] as num).toDouble();
+          gross += qty * _databaseNum(item['price'])!.toDouble();
         }
         if (discount < 0 || discount > gross)
           throw Exception('قيمة الخصم غير صالحة');
@@ -1330,9 +1422,9 @@ class AppDatabase extends _$AppDatabase {
         await exec(
             'DELETE FROM invoice_items WHERE invoice_id=?', [Variable(id)]);
         for (final item in items) {
-          final qty = (item['quantity'] as num).toDouble();
-          final price = (item['price'] as num).toDouble();
-          final rawCost = (item['cost'] as num).toDouble();
+          final qty = _databaseNum(item['quantity'])!.toDouble();
+          final price = _databaseNum(item['price'])!.toDouble();
+          final rawCost = _databaseNum(item['cost'])!.toDouble();
           final effectiveCost = kind == 'توريد' && gross > 0
               ? rawCost * (gross - discount) / gross
               : rawCost;
@@ -1361,13 +1453,13 @@ class AppDatabase extends _$AppDatabase {
             await exec(
                 'UPDATE products SET quantity=quantity ${stockDirection < 0 ? '-' : '+'} ? WHERE id=?',
                 [Variable(qty), Variable(item['product'])]);
-            var warehouseId = (item['warehouse'] as num?)?.toInt();
+            var warehouseId = _databaseNum(item['warehouse'])?.toInt();
             if (warehouseId == null) {
               final linkedWarehouse = await rows(
                   'SELECT id FROM warehouses WHERE product_id=? LIMIT 1',
                   [Variable(item['product'])]);
               if (linkedWarehouse.isNotEmpty) {
-                warehouseId = (linkedWarehouse.first['id'] as num).toInt();
+                warehouseId = _databaseNum(linkedWarehouse.first['id'])!.toInt();
               }
             }
             if (warehouseId != null) {
@@ -1395,14 +1487,14 @@ class AppDatabase extends _$AppDatabase {
                   Variable(currency),
                   Variable(item['product'])
                 ]);
-            var linkedWarehouseId = (item['warehouse'] as num?)?.toInt();
+            var linkedWarehouseId = _databaseNum(item['warehouse'])?.toInt();
             if (linkedWarehouseId == null) {
               final linkedWarehouse = await rows(
                   'SELECT id FROM warehouses WHERE product_id=? LIMIT 1',
                   [Variable(item['product'])]);
               if (linkedWarehouse.isNotEmpty) {
                 linkedWarehouseId =
-                    (linkedWarehouse.first['id'] as num).toInt();
+                    _databaseNum(linkedWarehouse.first['id'])!.toInt();
               }
             }
             if (linkedWarehouseId != null)
@@ -1416,11 +1508,11 @@ class AppDatabase extends _$AppDatabase {
           }
         }
         final paid = payments.fold<double>(0, (sum, p) {
-          final amount = (p['amount'] as num?)?.toDouble() ?? 0;
+          final amount = _databaseNum(p['amount'])?.toDouble() ?? 0;
           final wallet = '${p['wallet'] ?? ''}';
           final walletCurrency = wallet.endsWith('_USD') ? 'USD' : 'SYP';
           if (walletCurrency == currency) return sum + amount;
-          final rate = (p['exchange_rate'] as num?)?.toDouble() ?? 0;
+          final rate = _databaseNum(p['exchange_rate'])?.toDouble() ?? 0;
           return sum +
               (currency == 'USD'
                   ? amount / (rate == 0 ? 1 : rate)
@@ -1485,16 +1577,16 @@ class AppDatabase extends _$AppDatabase {
             receiptAllocations != null &&
             receiptAllocations.isNotEmpty) {
           final allocations = receiptAllocations
-              .where((item) => ((item['amount'] as num?)?.toDouble() ?? 0) > 0)
+              .where((item) => (_databaseNum(item['amount'])?.toDouble() ?? 0) > 0)
               .toList();
           final allocatedTotal = allocations.fold<double>(
-              0, (sum, item) => sum + (item['amount'] as num).toDouble());
+              0, (sum, item) => sum + _databaseNum(item['amount'])!.toDouble());
           if ((allocatedTotal - amount).abs() > 0.000001)
             throw Exception('توزيع القبض يجب أن يساوي إجمالي المبلغ المقبوض');
           for (final item in allocations) {
-            final part = (item['amount'] as num).toDouble();
+            final part = _databaseNum(item['amount'])!.toDouble();
             final settledCurrency = '${item['account_currency']}';
-            final partRate = (item['exchange_rate'] as num?)?.toDouble();
+            final partRate = _databaseNum(item['exchange_rate'])?.toDouble();
             if (!['SYP', 'USD'].contains(settledCurrency))
               throw Exception('عملة رصيد الحساب غير صحيحة');
             if (settledCurrency != currency &&
@@ -1635,18 +1727,18 @@ class AppDatabase extends _$AppDatabase {
         );
         if (rows.isEmpty) throw Exception('المستودع المحدد غير موجود');
         final warehouse = rows.first;
-        final stock = (warehouse['quantity'] as num?)?.toDouble() ?? 0;
-        final delta = (warehouse['stock_delta'] as num?)?.toDouble() ?? 0;
+        final stock = _databaseNum(warehouse['quantity'])?.toDouble() ?? 0;
+        final delta = _databaseNum(warehouse['stock_delta'])?.toDouble() ?? 0;
         if (stock + delta + 0.000001 < quantity) {
           throw Exception('الكمية المتاحة في المستودع لا تكفي');
         }
-        final productId = (warehouse['product_id'] as num?)?.toInt();
+        final productId = _databaseNum(warehouse['product_id'])?.toInt();
         if (productId == null)
           throw Exception('المستودع غير مرتبط بمادة مخزنية');
         final currencyCode = currency == 'USD' ? 'USD' : 'SYP';
         final unitCost = currencyCode == 'USD'
-            ? (warehouse['cost_usd'] as num?)?.toDouble() ?? 0
-            : (warehouse['cost_syp'] as num?)?.toDouble() ?? 0;
+            ? _databaseNum(warehouse['cost_usd'])?.toDouble() ?? 0
+            : _databaseNum(warehouse['cost_syp'])?.toDouble() ?? 0;
         final amount = double.parse((quantity * unitCost).toStringAsFixed(2));
         await exec(
           'INSERT INTO expenses(category_id,amount,currency,memo) VALUES(?,?,?,?)',
@@ -1870,18 +1962,23 @@ class AppDatabase extends _$AppDatabase {
 
   Future<void> recordDriverJob(
           int driver, String date, double taskQty, double actualQty,
-          {required String assistant, required int vehicle}) async =>
+          {required String assistant, required int vehicle, int? locationId, double locationRate = 0}) async =>
       exec(
-        'INSERT INTO mtn_driver_jobs(driver_id,job_date,task_qty,actual_dabol_qty,assistant_name,vehicle_id) VALUES(?,?,?,?,?,?)',
+        'INSERT INTO mtn_driver_jobs(driver_id,job_date,task_qty,actual_dabol_qty,assistant_name,vehicle_id,location_id,location_rate) VALUES(?,?,?,?,?,?,?,?)',
         [
           Variable(driver),
           Variable(date),
           Variable(taskQty),
           Variable(actualQty),
           Variable(assistant),
-          Variable(vehicle)
+          Variable(vehicle), Variable(locationId), Variable(locationRate)
         ],
       );
+
+  Future<void> updateDriverJob({required int id, required int driver, required String date, required double taskQty, required double actualQty, required String assistant, required int vehicle, int? locationId, required double locationRate}) => exec(
+    'UPDATE mtn_driver_jobs SET driver_id=?,job_date=?,task_qty=?,actual_dabol_qty=?,assistant_name=?,vehicle_id=?,location_id=?,location_rate=? WHERE id=? AND settled=0',
+    [Variable(driver), Variable(date), Variable(taskQty), Variable(actualQty), Variable(assistant), Variable(vehicle), Variable(locationId), Variable(locationRate), Variable(id)],
+  );
 
   Future<void> payDriverJobs(
           {required int driver,
@@ -2254,7 +2351,7 @@ class AppDatabase extends _$AppDatabase {
 
   Future<int> ensurePerson(String name, {String type = 'كلاهما'}) async {
     final existing = await findPersonByName(name);
-    if (existing != null) return (existing['id'] as num).toInt();
+    if (existing != null) return _databaseNum(existing['id'])!.toInt();
     await addPerson(name, '', '', type, 'أُنشئ تلقائياً لمزامنة الموبايل');
     return (await rows('SELECT last_insert_rowid() AS id')).first['id'] as int;
   }
@@ -2264,7 +2361,7 @@ class AppDatabase extends _$AppDatabase {
       'SELECT id FROM expense_categories WHERE name=? LIMIT 1',
       [Variable(name)],
     );
-    if (existing.isNotEmpty) return (existing.first['id'] as num).toInt();
+    if (existing.isNotEmpty) return _databaseNum(existing.first['id'])!.toInt();
     await exec(
       'INSERT INTO expense_categories(name,is_default) VALUES(?,0)',
       [Variable(name)],
@@ -2277,7 +2374,7 @@ class AppDatabase extends _$AppDatabase {
       'SELECT id FROM revenue_categories WHERE name=? LIMIT 1',
       [Variable(name)],
     );
-    if (existing.isNotEmpty) return (existing.first['id'] as num).toInt();
+    if (existing.isNotEmpty) return _databaseNum(existing.first['id'])!.toInt();
     await exec(
         'INSERT INTO revenue_categories(name) VALUES(?)', [Variable(name)]);
     return (await rows('SELECT last_insert_rowid() AS id')).first['id'] as int;

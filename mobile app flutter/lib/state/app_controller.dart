@@ -17,6 +17,10 @@ import '../services/api_service.dart';
 import '../services/local_db.dart';
 import '../services/sync_service.dart';
 
+num? _controllerNum(Object? value) => value is num
+    ? value
+    : (value == null ? null : num.tryParse(value.toString().trim().replaceAll(',', '')));
+
 /// المتحكم الرئيسي للتطبيق: المصادقة + المزامنة + حالة الحساب.
 class AppController extends ChangeNotifier {
   final ApiService _api = ApiService();
@@ -531,7 +535,7 @@ class AppController extends ChangeNotifier {
             if (totals.containsKey(code))
               totals[code] =
                   totals[code]! +
-                  direction * ((entry['amount'] as num?)?.toDouble() ?? 0);
+                  direction * (_controllerNum(entry['amount'])?.toDouble() ?? 0);
           }
         } else {
           final code = movement.cashbox ?? '';

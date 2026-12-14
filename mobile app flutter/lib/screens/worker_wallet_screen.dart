@@ -4,6 +4,10 @@ import 'package:uuid/uuid.dart';
 
 import '../state/app_controller.dart';
 
+num? _walletNum(Object? value) => value is num
+    ? value
+    : (value == null ? null : num.tryParse(value.toString().trim().replaceAll(',', '')));
+
 class WorkerWalletScreen extends StatefulWidget {
   const WorkerWalletScreen({super.key});
 
@@ -260,8 +264,8 @@ class _WorkerWalletScreenState extends State<WorkerWalletScreen> {
       final code = '${entry['cashbox_code']}';
       final index = nextBalances.indexWhere((row) => row['cashbox_code'] == code);
       if (index >= 0) {
-        final current = (nextBalances[index]['balance'] as num?)?.toDouble() ?? 0;
-        final change = (entry['amount'] as num?)?.toDouble() ?? 0;
+        final current = _walletNum(nextBalances[index]['balance'])?.toDouble() ?? 0;
+        final change = _walletNum(entry['amount'])?.toDouble() ?? 0;
         nextBalances[index]['balance'] = current + change;
       }
     }

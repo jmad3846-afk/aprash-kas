@@ -391,7 +391,10 @@ class DesktopController extends Controller
     public function pending()
     {
         $invoices = PendingInvoice::with(['items.item', 'items.warehouse', 'payments', 'party', 'account'])
-            ->where('approval_status', PendingInvoice::STATUS_PENDING)
+            // Keep approved movements in the review list so their one-time
+            // approval remains visible after refresh. Rejected movements stay
+            // hidden; only pending rows are actionable.
+            ->whereIn('approval_status', [PendingInvoice::STATUS_PENDING, PendingInvoice::STATUS_APPROVED])
             ->orderBy('created_at')
             ->get();
 
@@ -404,7 +407,7 @@ class DesktopController extends Controller
         }
 
         $vouchers = PendingVoucher::with(['party', 'account', 'warehouse'])
-            ->where('approval_status', PendingVoucher::STATUS_PENDING)
+            ->whereIn('approval_status', [PendingVoucher::STATUS_PENDING, PendingVoucher::STATUS_APPROVED])
             ->orderBy('created_at')
             ->get();
 
@@ -419,16 +422,7 @@ class DesktopController extends Controller
                         ->where('approval_status', Shift::APPROVAL_PENDING);
                 })->orWhere(function ($active) {
                     $active->where('status', Shift::STATUS_OPEN)
-                        ->where('start_approval_status', Shift::APPROVAL_APPROVED)
-                        ->where(function ($activity) {
-                            $activity->whereHas('invoices', function ($query) {
-                                $query->where('approval_status', PendingInvoice::STATUS_PENDING);
-                            })->orWhereHas('vouchers', function ($query) {
-                                $query->where('approval_status', PendingVoucher::STATUS_PENDING);
-                            })->orWhereHas('transfers', function ($query) {
-                                $query->where('status', CashboxTransfer::STATUS_PENDING);
-                            })->orWhereHas('warehouseTransfers');
-                        });
+                        ->where('start_approval_status', Shift::APPROVAL_APPROVED);
                 });
             })
             ->orderBy('created_at')
@@ -478,7 +472,7 @@ class DesktopController extends Controller
         }
 
         $transfers = CashboxTransfer::with(['account'])
-            ->where('status', CashboxTransfer::STATUS_PENDING)
+            ->whereIn('status', [CashboxTransfer::STATUS_PENDING, CashboxTransfer::STATUS_APPROVED])
             ->orderBy('created_at')
             ->get();
 
@@ -546,10 +540,13 @@ class DesktopController extends Controller
         return response()->json([
             'accounts' => $accounts,
             'summary' => [
-                'total_pending_invoices' => $invoices->count(),
-                'total_pending_vouchers' => $vouchers->count(),
-                'total_pending_shifts' => $shifts->count(),
-                'total_pending_transfers' => $transfers->count(),
+                'total_pending_invoices' => $invoices->where('approval_status', PendingInvoice::STATUS_PENDING)->count(),
+                'total_pending_vouchers' => $vouchers->where('approval_status', PendingVoucher::STATUS_PENDING)->count(),
+                'total_pending_shifts' => $shifts->filter(static fn ($shift) =>
+                    ($shift->status === Shift::STATUS_OPEN && $shift->start_approval_status === Shift::APPROVAL_PENDING)
+                    || ($shift->status === Shift::STATUS_CLOSED && $shift->approval_status === Shift::APPROVAL_PENDING)
+                )->count(),
+                'total_pending_transfers' => $transfers->where('status', CashboxTransfer::STATUS_PENDING)->count(),
                 'accounts_with_pending' => count($grouped),
             ],
         ]);

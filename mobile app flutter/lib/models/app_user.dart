@@ -1,4 +1,8 @@
 /// بيانات حساب المستخدم (من /api/auth/login أو /api/auth/me).
+num? _userNum(Object? value) => value is num
+    ? value
+    : (value == null ? null : num.tryParse(value.toString().trim()));
+
 class AppUser {
   final int id;
   final String name;
@@ -61,7 +65,7 @@ class AppUser {
 
   factory AppUser.fromJson(Map<String, dynamic> json) {
     return AppUser(
-      id: (json['id'] as num?)?.toInt() ?? 0,
+      id: _userNum(json['id'])?.toInt() ?? 0,
       name: json['name'] as String? ?? '',
       username: json['username'] as String? ?? '',
       role: _normalizeRole(json['role'] as String?),

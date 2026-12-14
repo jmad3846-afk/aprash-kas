@@ -10,6 +10,10 @@ import '../services/local_db.dart';
 import '../state/app_controller.dart';
 import 'widgets/party_picker.dart';
 
+num? _invoiceFormNum(Object? value) => value is num
+    ? value
+    : (value == null ? null : num.tryParse(value.toString().trim().replaceAll(',', '')));
+
 /// شاشة إضافة فاتورة بيع/شراء.
 class InvoiceFormScreen extends StatefulWidget {
   final String type; // sale | purchase
@@ -209,7 +213,7 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
       ? _grandTotal
       : _payments.fold<double>(
           0,
-          (s, p) => s + ((p['invoice_amount'] as num?)?.toDouble() ?? 0),
+          (s, p) => s + (_invoiceFormNum(p['invoice_amount'])?.toDouble() ?? 0),
         );
 
   Future<void> _recordPayment() async {

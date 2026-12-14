@@ -149,6 +149,7 @@ class _OnlineSyncScreenState extends ConsumerState<OnlineSyncScreen> {
   }
 
   Future<void> _approveInvoice(Map<String, dynamic> invoice) async {
+    if (invoice['approval_status'] == 'approved') return;
     final id = _asInt(invoice['id']) ?? 0;
     final key = 'invoice-$id';
     final confirmed = await _confirm(
@@ -242,6 +243,7 @@ class _OnlineSyncScreenState extends ConsumerState<OnlineSyncScreen> {
   }
 
   Future<void> _approveVoucher(Map<String, dynamic> voucher) async {
+    if (voucher['approval_status'] == 'approved') return;
     final id = _asInt(voucher['id']) ?? 0;
     final key = 'voucher-$id';
     final confirmed = await _confirm(
@@ -289,9 +291,42 @@ class _OnlineSyncScreenState extends ConsumerState<OnlineSyncScreen> {
     if (confirmed != true) return;
     setState(() => _busy.add(key));
     try {
-      final msg = isStartRequest
-          ? await _sync.approveShiftStart(shift)
-          : await _sync.approveShift(shift);
+      var msg = '';
+      if (isStartRequest) {
+        msg = await _sync.approveShiftStart(shift);
+      } else {
+        // Approve only still-pending activities belonging to this shift.
+        // Each importer is idempotent, so activities approved earlier are not
+        // applied to balances or stock a second time.
+        final account = _accounts.cast<Map<String, dynamic>?>().firstWhere(
+          (row) => (row?['shifts'] as List? ?? const []).whereType<Map>().any(
+            (candidate) => _asInt(candidate['id']) == id,
+          ),
+          orElse: () => null,
+        );
+        final pendingInvoices = (account?['invoices'] as List? ?? const [])
+            .whereType<Map>()
+            .map((row) => Map<String, dynamic>.from(row))
+            .where((row) => _asInt(row['shift_id']) == id && row['approval_status'] == 'pending');
+        for (final invoice in pendingInvoices) {
+          await _sync.approveInvoice(invoice);
+        }
+        final pendingVouchers = (account?['vouchers'] as List? ?? const [])
+            .whereType<Map>()
+            .map((row) => Map<String, dynamic>.from(row))
+            .where((row) => _asInt(row['shift_id']) == id && row['approval_status'] == 'pending');
+        for (final voucher in pendingVouchers) {
+          await _sync.approveVoucher(voucher);
+        }
+        final pendingTransfers = (account?['transfers'] as List? ?? const [])
+            .whereType<Map>()
+            .map((row) => Map<String, dynamic>.from(row))
+            .where((row) => _asInt(row['shift_id']) == id && row['status'] == 'pending');
+        for (final transfer in pendingTransfers) {
+          await _sync.approveTransfer(transfer);
+        }
+        msg = await _sync.approveShift(shift);
+      }
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
       await _loadPending();
@@ -313,6 +348,7 @@ class _OnlineSyncScreenState extends ConsumerState<OnlineSyncScreen> {
   }
 
   Future<void> _approveTransfer(Map<String, dynamic> transfer) async {
+    if (transfer['status'] == 'approved') return;
     final id = _asInt(transfer['id']) ?? 0;
     final key = 'transfer-$id';
     final confirmed = await _confirm(
@@ -417,14 +453,16 @@ class _OnlineSyncScreenState extends ConsumerState<OnlineSyncScreen> {
   }
 
   Future<void> _approveAll(Map<String, dynamic> account) async {
-    final invoices =
-        (account['invoices'] as List? ?? []).cast<Map<String, dynamic>>();
-    final vouchers =
-        (account['vouchers'] as List? ?? []).cast<Map<String, dynamic>>();
+    final invoices = (account['invoices'] as List? ?? [])
+        .cast<Map<String, dynamic>>()
+        .where((row) => row['approval_status'] == 'pending').toList();
+    final vouchers = (account['vouchers'] as List? ?? [])
+        .cast<Map<String, dynamic>>()
+        .where((row) => row['approval_status'] == 'pending').toList();
     final shifts =
         (account['shifts'] as List? ?? []).cast<Map<String, dynamic>>();
     final transfers =
-        (account['transfers'] as List? ?? []).cast<Map<String, dynamic>>();
+        (account['transfers'] as List? ?? []).cast<Map<String, dynamic>>().where((row) => row['status'] == 'pending').toList();
     final actionableShifts = shifts
         .where((shift) =>
             (shift['status'] == 'open' &&
@@ -1548,6 +1586,7 @@ class _TransferCard extends StatelessWidget {
       required this.onReject});
   @override
   Widget build(BuildContext context) {
+    final approved = transfer['status'] == 'approved';
     return Card(
       margin: const EdgeInsets.symmetric(vertical: 6),
       child: Padding(
@@ -1561,16 +1600,17 @@ class _TransferCard extends StatelessWidget {
             Text(
                 'من: ${transfer['from_cashbox_code']} → إلى: ${transfer['to_cashbox_code']}'),
             if (transfer['notes'] != null) Text('${transfer['notes']}'),
+            if (approved) const _ApprovalStatusChip(label: 'معتمدة'),
             const SizedBox(height: 8),
             Row(
               children: [
                 FilledButton.icon(
-                    onPressed: busy ? null : onApprove,
+                    onPressed: busy || approved ? null : onApprove,
                     icon: const Icon(Icons.check, size: 16),
-                    label: Text(busy ? '...' : 'اعتماد')),
+                    label: Text(approved ? 'لا يمكن اعتمادها مرة أخرى' : busy ? '...' : 'اعتماد')),
                 const SizedBox(width: 8),
                 OutlinedButton.icon(
-                    onPressed: busy ? null : onReject,
+                    onPressed: busy || approved ? null : onReject,
                     icon: const Icon(Icons.close, size: 16),
                     label: const Text('رفض')),
               ],
@@ -1997,6 +2037,7 @@ class _InvoiceCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final type = '${invoice['type']}';
+    final approved = invoice['approval_status'] == 'approved';
     final party = invoice['party'] as Map<String, dynamic>?;
     final partyName = party?['name'] as String? ?? '—';
     final paymentType = '${invoice['payment_type'] ?? 'cash'}';
@@ -2048,6 +2089,10 @@ class _InvoiceCard extends StatelessWidget {
                         fontWeight: FontWeight.bold, fontSize: 16)),
               ],
             ),
+            if (approved) ...[
+              const SizedBox(height: 7),
+              const _ApprovalStatusChip(label: 'معتمدة'),
+            ],
             const SizedBox(height: 6),
             Wrap(
               spacing: 12,
@@ -2091,13 +2136,13 @@ class _InvoiceCard extends StatelessWidget {
             Row(
               children: [
                 OutlinedButton.icon(
-                    onPressed: busy ? null : onEdit,
+                    onPressed: busy || approved ? null : onEdit,
                     icon: const Icon(Icons.edit_outlined, size: 18),
                     label: const Text('تعديل')),
                 const SizedBox(width: 8),
                 Expanded(
                   child: FilledButton.icon(
-                    onPressed: busy ? null : onApprove,
+                    onPressed: busy || approved ? null : onApprove,
                     icon: busy
                         ? const SizedBox(
                             width: 16,
@@ -2105,14 +2150,16 @@ class _InvoiceCard extends StatelessWidget {
                             child: CircularProgressIndicator(
                                 strokeWidth: 2, color: Colors.white))
                         : const Icon(Icons.check, size: 18),
-                    label: Text(busy ? 'جارٍ الاعتماد...' : 'اعتماد'),
+                    label: Text(approved
+                        ? 'لا يمكن اعتمادها مرة أخرى'
+                        : busy ? 'جارٍ الاعتماد...' : 'اعتماد'),
                     style:
                         FilledButton.styleFrom(backgroundColor: Colors.green),
                   ),
                 ),
                 const SizedBox(width: 8),
                 OutlinedButton.icon(
-                  onPressed: busy ? null : onReject,
+                  onPressed: busy || approved ? null : onReject,
                   icon: const Icon(Icons.close, size: 18, color: Colors.red),
                   label: const Text('رفض', style: TextStyle(color: Colors.red)),
                 ),
@@ -2345,6 +2392,7 @@ class _VoucherCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final type = '${voucher['type']}';
+    final approved = voucher['approval_status'] == 'approved';
     final party = voucher['party'] as Map<String, dynamic>?;
     final partyName = party?['name'] as String? ?? '—';
     final amount = _asNum(voucher['amount'])?.toDouble() ?? 0;
@@ -2385,6 +2433,10 @@ class _VoucherCard extends StatelessWidget {
                         fontWeight: FontWeight.bold, fontSize: 16)),
               ],
             ),
+            if (approved) ...[
+              const SizedBox(height: 7),
+              const _ApprovalStatusChip(label: 'معتمدة'),
+            ],
             const SizedBox(height: 6),
             Wrap(
               spacing: 12,
@@ -2410,7 +2462,7 @@ class _VoucherCard extends StatelessWidget {
               children: [
                 if (canEdit) ...[
                   OutlinedButton.icon(
-                    onPressed: busy ? null : onEdit,
+                    onPressed: busy || approved ? null : onEdit,
                     icon: const Icon(Icons.edit_outlined, size: 18),
                     label: const Text('تعديل'),
                   ),
@@ -2418,7 +2470,7 @@ class _VoucherCard extends StatelessWidget {
                 ],
                 Expanded(
                   child: FilledButton.icon(
-                    onPressed: busy ? null : onApprove,
+                    onPressed: busy || approved ? null : onApprove,
                     icon: busy
                         ? const SizedBox(
                             width: 16,
@@ -2426,14 +2478,16 @@ class _VoucherCard extends StatelessWidget {
                             child: CircularProgressIndicator(
                                 strokeWidth: 2, color: Colors.white))
                         : const Icon(Icons.check, size: 18),
-                    label: Text(busy ? 'جارٍ الاعتماد...' : 'اعتماد'),
+                    label: Text(approved
+                        ? 'لا يمكن اعتمادها مرة أخرى'
+                        : busy ? 'جارٍ الاعتماد...' : 'اعتماد'),
                     style:
                         FilledButton.styleFrom(backgroundColor: Colors.green),
                   ),
                 ),
                 const SizedBox(width: 8),
                 OutlinedButton.icon(
-                  onPressed: busy ? null : onReject,
+                  onPressed: busy || approved ? null : onReject,
                   icon: const Icon(Icons.close, size: 18, color: Colors.red),
                   label: const Text('رفض', style: TextStyle(color: Colors.red)),
                 ),
@@ -2444,6 +2498,19 @@ class _VoucherCard extends StatelessWidget {
       ),
     );
   }
+}
+
+class _ApprovalStatusChip extends StatelessWidget {
+  final String label;
+  const _ApprovalStatusChip({required this.label});
+
+  @override
+  Widget build(BuildContext context) => Chip(
+        avatar: const Icon(Icons.verified, size: 16, color: Colors.green),
+        label: Text(label),
+        visualDensity: VisualDensity.compact,
+        side: BorderSide(color: Colors.green.withValues(alpha: .35)),
+      );
 }
 
 class _MetaChip extends StatelessWidget {

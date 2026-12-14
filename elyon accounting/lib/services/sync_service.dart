@@ -462,7 +462,8 @@ class SyncService {
 
   /// يعتمد سنداً وارداً من الموبايل.
   Future<String> approveVoucher(Map<String, dynamic> voucher) async {
-    final serverId = (voucher['id'] as num).toInt();
+    final serverId = _integer(voucher['id']);
+    if (serverId == null) throw SyncApiException('معرّف السند غير صالح.');
     final serverType = 'voucher';
 
     if (await db.syncRecordExists(serverType, serverId)) {
@@ -520,7 +521,7 @@ class SyncService {
                   '${voucher['warehouse'] is Map ? (voucher['warehouse'] as Map)['name'] ?? '' : ''}'
                       .trim();
             }).firstOrNull;
-            final localWarehouseId = (match?['id'] as num?)?.toInt();
+            final localWarehouseId = _integer(match?['id']);
             final quantity = _number(voucher['quantity']);
             if (localWarehouseId == null || quantity == null || quantity <= 0) {
               throw SyncApiException(
@@ -647,13 +648,15 @@ class SyncService {
 
   /// يعتمد وردية مغلقة: أرشفة محلياً (قراءات + فرق + تسوية) ثم تأكيد السيرفر.
   Future<String> approveShiftStart(Map<String, dynamic> shift) async {
-    final serverId = (shift['id'] as num).toInt();
+    final serverId = _integer(shift['id']);
+    if (serverId == null) throw SyncApiException('معرّف الوردية غير صالح.');
     await api.approve(type: 'shift_start', id: serverId, status: 'approved');
     return 'تمت الموافقة على بدء الوردية. أصبح بإمكان العامل تسجيل الحركات.';
   }
 
   Future<String> approveShift(Map<String, dynamic> shift) async {
-    final serverId = (shift['id'] as num).toInt();
+    final serverId = _integer(shift['id']);
+    if (serverId == null) throw SyncApiException('معرّف الوردية غير صالح.');
     final serverType = 'shift';
     await _importAutoApprovedWarehouseTransfers([
       {
@@ -736,10 +739,10 @@ class SyncService {
       for (final r in readings) {
         if (r is! Map) continue;
         final m = r.cast<String, dynamic>();
-        final start = (m['start_reading'] as num?)?.toDouble() ?? 0;
-        final end = (m['end_reading'] as num?)?.toDouble() ?? 0;
-        final qty = (m['quantity'] as num?)?.toDouble() ?? (end - start);
-        final expected = (m['expected_quantity'] as num?)?.toDouble() ?? 0;
+        final start = _number(m['start_reading']) ?? 0;
+        final end = _number(m['end_reading']) ?? 0;
+        final qty = _number(m['quantity']) ?? (end - start);
+        final expected = _number(m['expected_quantity']) ?? 0;
         final diff = qty - expected;
         await db.exec(
           'INSERT INTO shift_archive_readings(shift_archive_id,pump_name,start_reading,end_reading,quantity,expected_quantity,variance,notes) VALUES(?,?,?,?,?,?,?,?)',
@@ -756,7 +759,7 @@ class SyncService {
         );
       }
       for (final row in walletSettlement) {
-        final amount = (row['amount'] as num?)?.toDouble() ?? 0;
+        final amount = _number(row['amount']) ?? 0;
         if (amount.abs() <= 0.000001) continue;
         await db.exec(
           'INSERT INTO cash_movements(kind,amount,currency,cashbox,memo,source_account) VALUES(?,?,?,?,?,?)',
@@ -856,7 +859,7 @@ class SyncService {
         [Variable(externalLocalId)],
       );
       if (byExternalId.isNotEmpty) {
-        return (byExternalId.first['id'] as num).toInt();
+        return _integer(byExternalId.first['id'])!;
       }
     }
     final name = '${warehouse['name'] ?? ''}'.trim();
@@ -865,7 +868,7 @@ class SyncService {
         'SELECT id FROM warehouses WHERE name=? LIMIT 1',
         [Variable(name)],
       );
-      if (byName.isNotEmpty) return (byName.first['id'] as num).toInt();
+      if (byName.isNotEmpty) return _integer(byName.first['id'])!;
     }
     final directId = _integer(warehouse['id']);
     if (directId != null) {
@@ -873,7 +876,7 @@ class SyncService {
         'SELECT id FROM warehouses WHERE id=? LIMIT 1',
         [Variable(directId)],
       );
-      if (byId.isNotEmpty) return (byId.first['id'] as num).toInt();
+      if (byId.isNotEmpty) return _integer(byId.first['id'])!;
     }
     return null;
   }
@@ -952,7 +955,8 @@ class SyncService {
 
   /// يعتمد مناقلة/تسليم صندوق: إدخال في دفتر المحفظة ثم تأكيد السيرفر.
   Future<String> approveTransfer(Map<String, dynamic> transfer) async {
-    final serverId = (transfer['id'] as num).toInt();
+    final serverId = _integer(transfer['id']);
+    if (serverId == null) throw SyncApiException('معرّف المناقلة غير صالح.');
     final serverType = 'transfer';
     if (await db.syncRecordExists(serverType, serverId)) {
       await _confirmWithServer(serverType, serverId);
@@ -960,7 +964,7 @@ class SyncService {
     }
     final from = '${transfer['from_cashbox_code']}';
     final to = '${transfer['to_cashbox_code']}';
-    final amount = (transfer['amount'] as num).toDouble();
+    final amount = _number(transfer['amount']) ?? 0;
     final currency = '${transfer['currency'] ?? 'SYP'}';
     final kind = '${transfer['transfer_type'] ?? 'transfer'}' == 'handover'
         ? 'handover'
@@ -1139,28 +1143,28 @@ class SyncService {
         final matches = await db.rows('SELECT id FROM warehouses WHERE name=?',
             [Variable('${item['warehouse_name']}')]);
         if (matches.isNotEmpty)
-          warehouseId = (matches.first['id'] as num).toInt();
+          warehouseId = _integer(matches.first['id']);
       }
       if (warehouseId == null) {
         final matches = await db.rows(
             'SELECT id FROM warehouses WHERE product_id=? ORDER BY id LIMIT 1',
             [Variable(localProductId)]);
         if (matches.isNotEmpty)
-          warehouseId = (matches.first['id'] as num).toInt();
+          warehouseId = _integer(matches.first['id']);
       }
       if (warehouseId == null) {
         final matches = await db.rows(
             'SELECT warehouse_id AS id FROM warehouse_product_stock WHERE product_id=? ORDER BY warehouse_id LIMIT 1',
             [Variable(localProductId)]);
         if (matches.isNotEmpty)
-          warehouseId = (matches.first['id'] as num).toInt();
+          warehouseId = _integer(matches.first['id']);
       }
       if (warehouseId == null) {
         final matches = await db.rows(
             'SELECT warehouse_id AS id FROM warehouse_product_prices WHERE product_id=? ORDER BY warehouse_id LIMIT 1',
             [Variable(localProductId)]);
         if (matches.isNotEmpty)
-          warehouseId = (matches.first['id'] as num).toInt();
+          warehouseId = _integer(matches.first['id']);
       }
       if (warehouseId == null) {
         throw SyncApiException(
@@ -1204,7 +1208,9 @@ class SyncService {
     final rows =
         await db.rows('SELECT id FROM $table ORDER BY id DESC LIMIT 1');
     if (rows.isEmpty) return 0;
-    return (rows.first['id'] as num).toInt();
+    final id = _integer(rows.first['id']);
+    if (id == null) throw StateError('تعذر قراءة معرّف السجل المحلي.');
+    return id;
   }
 
   // ===== إدارة الحسابات =====
@@ -1328,8 +1334,8 @@ class SyncService {
                 'balance_usd': 0.0,
               });
       final key = currencyCode == 'USD' ? 'balance_usd' : 'balance_syp';
-      entry[key] = (entry[key] as num).toDouble() +
-          ((row['balance'] as num?)?.toDouble() ?? 0);
+      entry[key] = _number(entry[key])! +
+          (_number(row['balance']) ?? 0);
     }
     final walletRows = await db.rows(
       "SELECT cashbox_code,currency,SUM(amount) balance FROM worker_wallet_ledger WHERE approval_status!='rejected' GROUP BY cashbox_code,currency",
@@ -1345,8 +1351,8 @@ class SyncService {
                 'balance_usd': 0.0,
               });
       final key = '${row['currency']}' == 'USD' ? 'balance_usd' : 'balance_syp';
-      entry[key] = (entry[key] as num).toDouble() +
-          ((row['balance'] as num?)?.toDouble() ?? 0);
+      entry[key] = _number(entry[key])! +
+          (_number(row['balance']) ?? 0);
     }
 
     final warehouseRows = await db.rows(
@@ -1365,12 +1371,12 @@ class SyncService {
     );
     final transferDeltas = <int, double>{
       for (final row in transferDeltaRows)
-        (row['warehouse_id'] as num).toInt():
-            (row['quantity_delta'] as num?)?.toDouble() ?? 0,
+        _integer(row['warehouse_id'])!:
+            _number(row['quantity_delta']) ?? 0,
     };
     final warehouses = <String, Map<String, dynamic>>{};
     for (final row in warehouseRows) {
-      final id = (row['warehouse_id'] as num).toInt();
+      final id = _integer(row['warehouse_id'])!;
       final key = 'desktop_warehouse_$id';
       final warehouse = warehouses.putIfAbsent(
           key,
@@ -1379,17 +1385,17 @@ class SyncService {
                 'name': '${row['warehouse_name']}',
                 'type': '${row['warehouse_type'] ?? 'مازوت'}',
                 'opening_stock_approved':
-                    ((row['opening_approved'] as num?)?.toInt() ?? 0) == 1,
+                    (_integer(row['opening_approved']) ?? 0) == 1,
                 'legacy_quantity':
-                    (row['opening_quantity'] as num?)?.toDouble() ?? 0,
+                    _number(row['opening_quantity']) ?? 0,
                 'legacy_cost_syp':
-                    (row['legacy_cost_syp'] as num?)?.toDouble() ?? 0,
+                    _number(row['legacy_cost_syp']) ?? 0,
                 'legacy_cost_usd':
-                    (row['legacy_cost_usd'] as num?)?.toDouble() ?? 0,
+                    _number(row['legacy_cost_usd']) ?? 0,
                 'legacy_sale_syp':
-                    (row['legacy_sale_syp'] as num?)?.toDouble() ?? 0,
+                    _number(row['legacy_sale_syp']) ?? 0,
                 'legacy_sale_usd':
-                    (row['legacy_sale_usd'] as num?)?.toDouble() ?? 0,
+                    _number(row['legacy_sale_usd']) ?? 0,
                 'transfer_quantity': transferDeltas[id] ?? 0.0,
                 'items': <Map<String, dynamic>>[],
               });
@@ -1398,11 +1404,11 @@ class SyncService {
         'item_external_id': 'desktop_item_${row['item_id']}',
         'name': '${row['item_name']}',
         'unit': '${row['unit_name'] ?? 'لتر'}',
-        'quantity': (row['quantity'] as num?)?.toDouble() ?? 0,
-        'cost_syp': (row['cost_syp'] as num?)?.toDouble() ?? 0,
-        'cost_usd': (row['cost_usd'] as num?)?.toDouble() ?? 0,
-        'sale_syp': (row['sale_syp'] as num?)?.toDouble() ?? 0,
-        'sale_usd': (row['sale_usd'] as num?)?.toDouble() ?? 0,
+        'quantity': _number(row['quantity']) ?? 0,
+        'cost_syp': _number(row['cost_syp']) ?? 0,
+        'cost_usd': _number(row['cost_usd']) ?? 0,
+        'sale_syp': _number(row['sale_syp']) ?? 0,
+        'sale_usd': _number(row['sale_usd']) ?? 0,
       });
     }
 
@@ -1416,7 +1422,7 @@ class SyncService {
       'applied_movement_ids': appliedRows
           .map((row) => {
                 'type': '${row['server_type']}',
-                'id': (row['server_id'] as num).toInt(),
+                'id': _integer(row['server_id'])!,
               })
           .toList(),
     };
@@ -1430,8 +1436,8 @@ class SyncService {
     );
     unified['_desktop_local_warehouse_stock'] = {
       for (final row in localStockRows)
-        (row['id'] as num).toInt().toString():
-            (row['quantity'] as num?)?.toDouble() ?? 0,
+        _integer(row['id'])!.toString():
+            _number(row['quantity']) ?? 0,
     };
     return unified;
   }
@@ -1453,8 +1459,8 @@ class SyncService {
     );
     unified['_desktop_local_warehouse_stock'] = {
       for (final row in localStockRows)
-        (row['id'] as num).toInt().toString():
-            (row['quantity'] as num?)?.toDouble() ?? 0,
+        _integer(row['id'])!.toString():
+            _number(row['quantity']) ?? 0,
     };
     return unified;
   }
@@ -1477,26 +1483,26 @@ class SyncService {
 
     final parties = persons.map((p) {
       final type = _mapPersonType('${p['type']}');
-      final id = (p['id'] as num).toInt();
+      final id = _integer(p['id'])!;
       return <String, dynamic>{
         'id': id,
         'external_id': 'desktop_party_$id',
         'name': '${p['name']}',
         'type': type,
         'phone': '${p['phone'] ?? ''}',
-        'balance': (p['balance_syp'] as num?)?.toDouble() ?? 0,
-        'balance_usd': (p['balance_usd'] as num?)?.toDouble() ?? 0,
+        'balance': _number(p['balance_syp']) ?? 0,
+        'balance_usd': _number(p['balance_usd']) ?? 0,
       };
     }).toList();
 
     final items = products.map((p) {
-      final saleSyp = (p['sale_syp'] as num?)?.toDouble() ?? 0;
-      final costSyp = (p['cost_syp'] as num?)?.toDouble() ?? 0;
-      final saleLegacy = (p['sale_price'] as num?)?.toDouble() ?? 0;
-      final costLegacy = (p['cost_price'] as num?)?.toDouble() ?? 0;
-      final saleUsd = (p['sale_usd'] as num?)?.toDouble() ?? 0;
-      final costUsd = (p['cost_usd'] as num?)?.toDouble() ?? 0;
-      final id = (p['id'] as num).toInt();
+      final saleSyp = _number(p['sale_syp']) ?? 0;
+      final costSyp = _number(p['cost_syp']) ?? 0;
+      final saleLegacy = _number(p['sale_price']) ?? 0;
+      final costLegacy = _number(p['cost_price']) ?? 0;
+      final saleUsd = _number(p['sale_usd']) ?? 0;
+      final costUsd = _number(p['cost_usd']) ?? 0;
+      final id = _integer(p['id'])!;
       return <String, dynamic>{
         'id': id,
         'external_id': 'desktop_item_$id',
@@ -1510,18 +1516,18 @@ class SyncService {
     }).toList();
 
     final warehousePayload = warehouses.map((w) {
-      final id = (w['id'] as num).toInt();
+      final id = _integer(w['id'])!;
       return <String, dynamic>{
         'id': id,
         'external_id': 'desktop_warehouse_$id',
         'name': '${w['name']}',
         'type': '${w['type'] ?? 'مازوت'}',
-        'quantity': (w['quantity'] as num?)?.toDouble() ?? 0,
-        'sale_price_syp': (w['sale_syp'] as num?)?.toDouble() ?? 0,
-        'sale_price_usd': (w['sale_usd'] as num?)?.toDouble() ?? 0,
-        'purchase_price_syp': (w['cost_syp'] as num?)?.toDouble() ?? 0,
-        'purchase_price_usd': (w['cost_usd'] as num?)?.toDouble() ?? 0,
-        'approved': ((w['approved'] as num?)?.toInt() ?? 0) == 1,
+        'quantity': _number(w['quantity']) ?? 0,
+        'sale_price_syp': _number(w['sale_syp']) ?? 0,
+        'sale_price_usd': _number(w['sale_usd']) ?? 0,
+        'purchase_price_syp': _number(w['cost_syp']) ?? 0,
+        'purchase_price_usd': _number(w['cost_usd']) ?? 0,
+        'approved': (_integer(w['approved']) ?? 0) == 1,
       };
     }).toList();
 
@@ -1529,10 +1535,10 @@ class SyncService {
       return <String, dynamic>{
         'warehouse_external_id': 'desktop_warehouse_${pr['warehouse_id']}',
         'item_external_id': 'desktop_item_${pr['product_id']}',
-        'sale_price_syp': (pr['sale_syp'] as num?)?.toDouble() ?? 0,
-        'sale_price_usd': (pr['sale_usd'] as num?)?.toDouble() ?? 0,
-        'purchase_price_syp': (pr['cost_syp'] as num?)?.toDouble() ?? 0,
-        'purchase_price_usd': (pr['cost_usd'] as num?)?.toDouble() ?? 0,
+        'sale_price_syp': _number(pr['sale_syp']) ?? 0,
+        'sale_price_usd': _number(pr['sale_usd']) ?? 0,
+        'purchase_price_syp': _number(pr['cost_syp']) ?? 0,
+        'purchase_price_usd': _number(pr['cost_usd']) ?? 0,
       };
     }).toList();
 
@@ -1555,10 +1561,10 @@ class SyncService {
     );
     return ReferenceSyncResult(
       partiesSent:
-          (data['parties_received'] as num?)?.toInt() ?? parties.length,
-      itemsSent: (data['items_received'] as num?)?.toInt() ?? items.length,
+          _integer(data['parties_received']) ?? parties.length,
+      itemsSent: _integer(data['items_received']) ?? items.length,
       warehousesSent:
-          (data['warehouses_received'] as num?)?.toInt() ?? warehouses.length,
+          _integer(data['warehouses_received']) ?? warehouses.length,
       message: '${data['message'] ?? 'تم تحديث البيانات المرجعية بنجاح.'}',
     );
   }
