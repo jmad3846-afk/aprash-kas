@@ -1999,10 +1999,26 @@ class AppDatabase extends _$AppDatabase {
           throw Exception('حدد سجلاً واحداً ومبلغاً صحيحاً');
         final marks = List.filled(jobs.length, '?').join(',');
         final eligible = await rows(
-            'SELECT id FROM mtn_driver_jobs WHERE driver_id=? AND settled=0 AND id IN ($marks)',
+            'SELECT j.id,COALESCE(l.rate,j.location_rate) AS live_location_rate '
+            'FROM mtn_driver_jobs j '
+            'LEFT JOIN mtn_locations l ON l.id=j.location_id '
+            'WHERE j.driver_id=? AND j.settled=0 AND j.id IN ($marks)',
             [Variable(driver), ...jobs.map((x) => Variable(x))]);
         if (eligible.length != jobs.length)
           throw Exception('بعض السجلات تمت محاسبتها مسبقاً');
+        double taskRate(Object? value) {
+          if (value is num) return value.toDouble();
+          return double.tryParse('${value ?? ''}'.trim().replaceAll(',', '')) ?? 0;
+        }
+        final expectedAmount = eligible.fold<double>(
+          0,
+          (sum, row) => sum + taskRate(row['live_location_rate']),
+        );
+        if ((expectedAmount - amount).abs() > 0.001) {
+          throw Exception(
+            'إجمالي أجور المهمات تغيّر؛ المتوقع ${expectedAmount.toStringAsFixed(2)}',
+          );
+        }
         await exec(
             'UPDATE mtn_driver_jobs SET settled=1 WHERE driver_id=? AND id IN ($marks)',
             [Variable(driver), ...jobs.map((x) => Variable(x))]);

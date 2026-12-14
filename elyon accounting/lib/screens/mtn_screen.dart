@@ -9,6 +9,15 @@ num? _mtnNum(Object? value) => value is num
     ? value
     : (value == null ? null : num.tryParse(value.toString().trim().replaceAll(',', '')));
 int? _mtnInt(Object? value) => _mtnNum(value)?.toInt();
+double _mtnTaskRate(Map<String, Object?> job) =>
+    _mtnNum(job['live_location_rate'] ?? job['location_rate'])?.toDouble() ?? 0;
+double _mtnSelectedTasksTotal(
+  List<Map<String, Object?>> jobs,
+  Set<int> selected,
+) =>
+    jobs
+        .where((job) => selected.contains(_mtnInt(job['id']) ?? -1))
+        .fold<double>(0, (sum, job) => sum + _mtnTaskRate(job));
 
 class MtnScreen extends ConsumerStatefulWidget {
   const MtnScreen({super.key});
@@ -88,7 +97,7 @@ class _MtnScreenState extends ConsumerState<MtnScreen> with SingleTickerProvider
   Future<void> _locations() async {
     final db=ref.read(databaseProvider);
     final name=TextEditingController(),rate=TextEditingController();
-    await showDialog<void>(context:context,builder:(c)=>StatefulBuilder(builder:(c,refresh)=>AlertDialog(title:const Text('المواقع وتسعيرتها'),content:SizedBox(width:440,child:Column(mainAxisSize:MainAxisSize.min,children:[_field(name,'اسم الموقع'),_field(rate,'تسعيرة الموقع لكل وحدة',numeric:true),const SizedBox(height:8),SizedBox(height:240,child:FutureBuilder<List<Map<String,Object?>>>(future:db.rows('SELECT * FROM mtn_locations ORDER BY name'),builder:(c,s)=>!s.hasData?const Center(child:CircularProgressIndicator()):ListView(children:s.data!.map((row)=>ListTile(title:Text('${row['name']}'),subtitle:Text('التسعيرة: ${row['rate']}'),trailing:IconButton(icon:const Icon(Icons.delete_outline),onPressed:()async{await db.exec('DELETE FROM mtn_locations WHERE id=?',[Variable(row['id'])]);refresh((){});}))).toList())))])),actions:[TextButton(onPressed:()=>Navigator.pop(c),child:const Text('إغلاق')),FilledButton(onPressed:()async{final value=double.tryParse(rate.text.trim());if(name.text.trim().isEmpty||value==null||value<0)return;await db.exec('INSERT INTO mtn_locations(name,rate) VALUES(?,?) ON CONFLICT(name) DO UPDATE SET rate=excluded.rate',[Variable(name.text.trim()),Variable(value)]);name.clear();rate.clear();refresh((){});},child:const Text('حفظ الموقع'))])));
+    await showDialog<void>(context:context,builder:(c)=>StatefulBuilder(builder:(c,refresh)=>AlertDialog(title:const Text('المواقع وتسعيرتها'),content:SizedBox(width:440,child:Column(mainAxisSize:MainAxisSize.min,children:[_field(name,'اسم الموقع'),_field(rate,'تسعيرة الموقع للمهمة الواحدة',numeric:true),const SizedBox(height:8),SizedBox(height:240,child:FutureBuilder<List<Map<String,Object?>>>(future:db.rows('SELECT * FROM mtn_locations ORDER BY name'),builder:(c,s)=>!s.hasData?const Center(child:CircularProgressIndicator()):ListView(children:s.data!.map((row)=>ListTile(title:Text('${row['name']}'),subtitle:Text('سعر المهمة الواحدة: ${row['rate']}'),trailing:IconButton(icon:const Icon(Icons.delete_outline),onPressed:()async{await db.exec('DELETE FROM mtn_locations WHERE id=?',[Variable(row['id'])]);refresh((){});}))).toList())))])),actions:[TextButton(onPressed:()=>Navigator.pop(c),child:const Text('إغلاق')),FilledButton(onPressed:()async{final value=double.tryParse(rate.text.trim());if(name.text.trim().isEmpty||value==null||value<0)return;await db.exec('INSERT INTO mtn_locations(name,rate) VALUES(?,?) ON CONFLICT(name) DO UPDATE SET rate=excluded.rate',[Variable(name.text.trim()),Variable(value)]);name.clear();rate.clear();refresh((){});},child:const Text('حفظ الموقع'))])));
     name.dispose();rate.dispose();
   }
   Future<void> _driver([Map<String,Object?>? driver]) async {final cs=[TextEditingController(text:'${driver?['name']??''}'),TextEditingController(text:'${driver?['phone']??''}')];final ok=await showDialog<bool>(context:context,builder:(c)=>AlertDialog(title:Text(driver==null?'إضافة سائق':'تعديل السائق'),content:Column(mainAxisSize:MainAxisSize.min,children:[_field(cs[0],'اسم السائق'),_field(cs[1],'رقم الهاتف')]),actions:[TextButton(onPressed:()=>Navigator.pop(c,false),child:const Text('إلغاء')),FilledButton(onPressed:()=>Navigator.pop(c,true),child:const Text('حفظ'))]));if(ok==true&&cs[0].text.trim().isNotEmpty){if(driver==null)await ref.read(databaseProvider).exec('INSERT INTO mtn_drivers(name,phone) VALUES(?,?)',cs.map((x)=>Variable(x.text.trim())).toList());else await ref.read(databaseProvider).exec('UPDATE mtn_drivers SET name=?,phone=? WHERE id=?',[...cs.map((x)=>Variable(x.text.trim())),Variable(driver['id'])]);}for(final x in cs)x.dispose();if(mounted)setState((){});}
@@ -104,7 +113,7 @@ class _MtnScreenState extends ConsumerState<MtnScreen> with SingleTickerProvider
       _field(assistant,'اسم المعاون (اختياري)'),
       DropdownButtonFormField<int>(value:vehicleId,decoration:const InputDecoration(labelText:'السيارة'),items:vehicles.map((x)=>DropdownMenuItem(value:_mtnInt(x['id'])!,child:Text('${x['name']} • ${x['plate']??''}'))).toList(),onChanged:(x)=>refresh(()=>vehicleId=x)),
       DropdownButtonFormField<int?>(value:locationId,decoration:const InputDecoration(labelText:'الموقع (اختياري)'),items:[const DropdownMenuItem<int?>(value:null,child:Text('بدون موقع')), ...locations.map((x)=>DropdownMenuItem<int?>(value:_mtnInt(x['id'])!,child:Text('${x['name']} • تسعيرة ${x['rate']}')))],onChanged:(x)=>refresh(() {locationId=x;rate.text='${locations.where((row)=>_mtnInt(row['id'])==x).firstOrNull?['rate']??0}';})),
-      _field(rate,'تسعيرة الموقع لكل وحدة',numeric:true),
+      _field(rate,'سعر المهمة الواحدة للموقع',numeric:true),
       _field(date,'التاريخ'),_field(task,'كمية المهمة',numeric:true),_field(dabo,'كمية الدبو الفعلية',numeric:true),
     ]))),actions:[TextButton(onPressed:()=>Navigator.pop(c,false),child:const Text('إلغاء')),FilledButton(onPressed:driverId!=null&&vehicleId!=null?()=>Navigator.pop(c,true):null,child:const Text('حفظ المهمة'))])));
     if(ok==true){final args={ 'driver':driverId!, 'date':date.text,'taskQty':double.tryParse(task.text)??0,'actualQty':double.tryParse(dabo.text)??0,'assistant':assistant.text.trim(),'vehicle':vehicleId!,'locationId':locationId,'locationRate':double.tryParse(rate.text)??0};if(existing==null){await db.recordDriverJob(args['driver'] as int,args['date'] as String,args['taskQty'] as double,args['actualQty'] as double,assistant:args['assistant'] as String,vehicle:args['vehicle'] as int,locationId:locationId,locationRate:args['locationRate'] as double);}else{await db.updateDriverJob(id:_mtnInt(existing['id'])!,driver:args['driver'] as int,date:args['date'] as String,taskQty:args['taskQty'] as double,actualQty:args['actualQty'] as double,assistant:args['assistant'] as String,vehicle:args['vehicle'] as int,locationId:locationId,locationRate:args['locationRate'] as double);}}
@@ -112,7 +121,10 @@ class _MtnScreenState extends ConsumerState<MtnScreen> with SingleTickerProvider
   }
   Future<void> _pay(Map<String,Object?> d) async {
     final db = ref.read(databaseProvider);
-    final jobs = await db.rows('SELECT j.*,l.name location_name FROM mtn_driver_jobs j LEFT JOIN mtn_locations l ON l.id=j.location_id WHERE j.driver_id=? AND j.settled=0 ORDER BY j.job_date', [Variable(d['id'])]);
+    final jobs = await db.rows(
+      'SELECT j.*,l.name location_name,COALESCE(l.rate,j.location_rate) live_location_rate FROM mtn_driver_jobs j LEFT JOIN mtn_locations l ON l.id=j.location_id WHERE j.driver_id=? AND j.settled=0 ORDER BY j.job_date',
+      [Variable(d['id'])],
+    );
     if (jobs.isEmpty) { if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('لا توجد سجلات مستحقة'))); return; }
     final selected = <int>{};
     final amount = TextEditingController(text:'0');
@@ -121,9 +133,22 @@ class _MtnScreenState extends ConsumerState<MtnScreen> with SingleTickerProvider
     final ok = await showDialog<bool>(context: context, builder: (c) => StatefulBuilder(builder: (c, refresh) => AlertDialog(
       title: Text('دفع أجور • ${d['name']}'),
       content: SizedBox(width: 520, child: Column(mainAxisSize: MainAxisSize.min, children: [
-        ...jobs.map((j) => CheckboxListTile(value: selected.contains(_mtnInt(j['id'])!), title: Text('${j['job_date']} • مهمة ${j['task_qty']} • ${j['location_name']??'بدون موقع'} × ${j['location_rate']} • دبو ${j['actual_dabol_qty']}'), onChanged: (v) => refresh(() {final id=_mtnInt(j['id'])!;if(v==true){selected.add(id);}else{selected.remove(id);}final sum=jobs.where((row)=>selected.contains(_mtnInt(row['id'])!)).fold<double>(0,(s,row)=>s+((_mtnNum(row['task_qty'])?.toDouble()??0)*(_mtnNum(row['location_rate'])?.toDouble()??0)));amount.text=sum.toStringAsFixed(2);}))),
+        ...jobs.map((j) => CheckboxListTile(
+          value: selected.contains(_mtnInt(j['id']) ?? -1),
+          title: Text('${j['job_date']} • مهمة ${j['task_qty']} • ${j['location_name']??'بدون موقع'} • سعر المهمة ${_mtnTaskRate(j).toStringAsFixed(2)} • دبو ${j['actual_dabol_qty']}'),
+          onChanged: (v) => refresh(() {
+            final id = _mtnInt(j['id']);
+            if (id == null) return;
+            if (v == true) {
+              selected.add(id);
+            } else {
+              selected.remove(id);
+            }
+            amount.text = _mtnSelectedTasksTotal(jobs, selected).toStringAsFixed(2);
+          }),
+        )),
         TextField(controller:amount,readOnly:true,decoration:const InputDecoration(labelText:'إجمالي أجر المهمات المحددة')),
-        if(selected.isNotEmpty) Text(jobs.where((row)=>selected.contains(_mtnInt(row['id'])!)).fold<Map<String,double>>({},(map,row){final key='${row['location_name']??'بدون موقع'} • ${row['location_rate']}';map[key]=(map[key]??0)+((_mtnNum(row['task_qty'])?.toDouble()??0)*(_mtnNum(row['location_rate'])?.toDouble()??0));return map;}).entries.map((e)=>'${e.key}: ${e.value.toStringAsFixed(2)}').join('\n'),textAlign:TextAlign.right),
+        if(selected.isNotEmpty) Text(jobs.where((row)=>selected.contains(_mtnInt(row['id']) ?? -1)).fold<Map<String,double>>({},(map,row){final key='${row['location_name']??'بدون موقع'} • سعر المهمة ${_mtnTaskRate(row).toStringAsFixed(2)}';map[key]=(map[key]??0)+_mtnTaskRate(row);return map;}).entries.map((e)=>'${e.key}: ${e.value.toStringAsFixed(2)}').join('\n'),textAlign:TextAlign.right),
         DropdownButton<String>(value: currency, items: ['SYP', 'USD'].map((x) => DropdownMenuItem(value: x, child: Text(x == 'SYP' ? 'ليرة سورية' : 'دولار أمريكي'))).toList(), onChanged: (x) => refresh(() { currency = x ?? 'SYP'; cashbox = currency == 'USD' ? 'GENERAL_USD' : 'GENERAL_SYP'; })),
         DropdownButton<String>(value: cashbox, items: (currency == 'USD' ? ['GENERAL_USD', 'SHAM_USD'] : ['GENERAL_SYP', 'SHAM_SYP']).map((x) => DropdownMenuItem(value: x, child: Text(x == 'GENERAL_USD' ? 'عام — دولار' : x == 'SHAM_USD' ? 'شام كاش — دولار' : x == 'GENERAL_SYP' ? 'عام — ليرة سورية' : 'شام كاش — ليرة سورية'))).toList(), onChanged: (x) => refresh(() => cashbox = x ?? cashbox)),
       ])),
@@ -133,7 +158,7 @@ class _MtnScreenState extends ConsumerState<MtnScreen> with SingleTickerProvider
     amount.dispose();
     setState(() {});
   }
-  Future<void> _details(Map<String,Object?> d) async {final db=ref.read(databaseProvider);final jobs=await db.rows('SELECT j.*,v.name vehicle_name,v.plate,l.name location_name FROM mtn_driver_jobs j LEFT JOIN mtn_vehicles v ON v.id=j.vehicle_id LEFT JOIN mtn_locations l ON l.id=j.location_id WHERE j.driver_id=? ORDER BY j.job_date DESC',[Variable(d['id'])]);final wages=await db.rows('SELECT * FROM mtn_driver_payments WHERE driver_id=? ORDER BY created_at DESC',[Variable(d['id'])]);if(!mounted)return;showDialog<void>(context:context,builder:(c)=>AlertDialog(title:Text('ملف ${d['name']}'),content:SizedBox(width:560,child:ListView(shrinkWrap:true,children:[const Text('سجلات المهمات'),for(final j in jobs)ListTile(title:Text('${j['job_date']} • ${j['vehicle_name']??'بدون سيارة'} • مهمة ${j['task_qty']} • دبو ${j['actual_dabol_qty']}'),subtitle:Text('${j['assistant_name']??'لا يوجد معاون'} • ${j['location_name']??'بدون موقع'} • تسعيرة ${j['location_rate']} • ${j['settled']==1?'تمت المحاسبة':'غير محاسب'}'),trailing:j['settled']==1?null:IconButton(tooltip:'تعديل المهمة',icon:const Icon(Icons.edit_outlined),onPressed:()=>_job(null,j))),const Divider(),const Text('الأجور المدفوعة'),for(final w in wages)ListTile(title:Text('${w['amount']} ${w['currency']}'),subtitle:Text('${w['created_at']}'))])),actions:[TextButton(onPressed:()=>Navigator.pop(c),child:const Text('إغلاق'))]));}
+  Future<void> _details(Map<String,Object?> d) async {final db=ref.read(databaseProvider);final jobs=await db.rows('SELECT j.*,v.name vehicle_name,v.plate,l.name location_name,COALESCE(l.rate,j.location_rate) live_location_rate FROM mtn_driver_jobs j LEFT JOIN mtn_vehicles v ON v.id=j.vehicle_id LEFT JOIN mtn_locations l ON l.id=j.location_id WHERE j.driver_id=? ORDER BY j.job_date DESC',[Variable(d['id'])]);final wages=await db.rows('SELECT * FROM mtn_driver_payments WHERE driver_id=? ORDER BY created_at DESC',[Variable(d['id'])]);if(!mounted)return;showDialog<void>(context:context,builder:(c)=>AlertDialog(title:Text('ملف ${d['name']}'),content:SizedBox(width:560,child:ListView(shrinkWrap:true,children:[const Text('سجلات المهمات'),for(final j in jobs)ListTile(title:Text('${j['job_date']} • ${j['vehicle_name']??'بدون سيارة'} • مهمة ${j['task_qty']} • دبو ${j['actual_dabol_qty']}'),subtitle:Text('${j['assistant_name']??'لا يوجد معاون'} • ${j['location_name']??'بدون موقع'} • سعر المهمة ${_mtnTaskRate(j).toStringAsFixed(2)} • ${j['settled']==1?'تمت المحاسبة':'غير محاسب'}'),trailing:j['settled']==1?null:IconButton(tooltip:'تعديل المهمة',icon:const Icon(Icons.edit_outlined),onPressed:()=>_job(null,j))),const Divider(),const Text('الأجور المدفوعة'),for(final w in wages)ListTile(title:Text('${w['amount']} ${w['currency']}'),subtitle:Text('${w['created_at']}'))])),actions:[TextButton(onPressed:()=>Navigator.pop(c),child:const Text('إغلاق'))]));}
   Widget _categories(db,bool revenue)=>FutureBuilder<List<Map<String,Object?>>>(
     future:db.rows(revenue?"SELECT * FROM mtn_revenue_categories WHERE name<>'إيراد مخزون' ORDER BY name":'SELECT * FROM mtn_expense_categories ORDER BY name'),
     builder:(c,s){
