@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../data/database/app_database.dart';
 import '../providers/database_provider.dart';
 import '../services/sync_api_service.dart';
 import '../services/sync_service.dart';
@@ -184,7 +185,10 @@ class _OnlineSyncScreenState extends ConsumerState<OnlineSyncScreen> {
   Future<void> _editInvoice(Map<String, dynamic> invoice) async {
     final edited = await showDialog<Map<String, dynamic>>(
       context: context,
-      builder: (_) => _EditPendingInvoiceDialog(invoice: invoice),
+      builder: (_) => _EditPendingInvoiceDialog(
+        invoice: invoice,
+        db: ref.read(databaseProvider),
+      ),
     );
     if (edited == null || !mounted) return;
     final id = _asInt(invoice['id']);
@@ -213,7 +217,10 @@ class _OnlineSyncScreenState extends ConsumerState<OnlineSyncScreen> {
   Future<void> _editVoucher(Map<String, dynamic> voucher) async {
     final edited = await showDialog<Map<String, dynamic>>(
       context: context,
-      builder: (_) => _EditPendingVoucherDialog(voucher: voucher),
+      builder: (_) => _EditPendingVoucherDialog(
+        voucher: voucher,
+        db: ref.read(databaseProvider),
+      ),
     );
     if (edited == null || !mounted) return;
     final id = _asInt(voucher['id']);
@@ -299,29 +306,35 @@ class _OnlineSyncScreenState extends ConsumerState<OnlineSyncScreen> {
         // Each importer is idempotent, so activities approved earlier are not
         // applied to balances or stock a second time.
         final account = _accounts.cast<Map<String, dynamic>?>().firstWhere(
-          (row) => (row?['shifts'] as List? ?? const []).whereType<Map>().any(
-            (candidate) => _asInt(candidate['id']) == id,
-          ),
-          orElse: () => null,
-        );
+              (row) =>
+                  (row?['shifts'] as List? ?? const []).whereType<Map>().any(
+                        (candidate) => _asInt(candidate['id']) == id,
+                      ),
+              orElse: () => null,
+            );
         final pendingInvoices = (account?['invoices'] as List? ?? const [])
             .whereType<Map>()
             .map((row) => Map<String, dynamic>.from(row))
-            .where((row) => _asInt(row['shift_id']) == id && row['approval_status'] == 'pending');
+            .where((row) =>
+                _asInt(row['shift_id']) == id &&
+                row['approval_status'] == 'pending');
         for (final invoice in pendingInvoices) {
           await _sync.approveInvoice(invoice);
         }
         final pendingVouchers = (account?['vouchers'] as List? ?? const [])
             .whereType<Map>()
             .map((row) => Map<String, dynamic>.from(row))
-            .where((row) => _asInt(row['shift_id']) == id && row['approval_status'] == 'pending');
+            .where((row) =>
+                _asInt(row['shift_id']) == id &&
+                row['approval_status'] == 'pending');
         for (final voucher in pendingVouchers) {
           await _sync.approveVoucher(voucher);
         }
         final pendingTransfers = (account?['transfers'] as List? ?? const [])
             .whereType<Map>()
             .map((row) => Map<String, dynamic>.from(row))
-            .where((row) => _asInt(row['shift_id']) == id && row['status'] == 'pending');
+            .where((row) =>
+                _asInt(row['shift_id']) == id && row['status'] == 'pending');
         for (final transfer in pendingTransfers) {
           await _sync.approveTransfer(transfer);
         }
@@ -455,14 +468,18 @@ class _OnlineSyncScreenState extends ConsumerState<OnlineSyncScreen> {
   Future<void> _approveAll(Map<String, dynamic> account) async {
     final invoices = (account['invoices'] as List? ?? [])
         .cast<Map<String, dynamic>>()
-        .where((row) => row['approval_status'] == 'pending').toList();
+        .where((row) => row['approval_status'] == 'pending')
+        .toList();
     final vouchers = (account['vouchers'] as List? ?? [])
         .cast<Map<String, dynamic>>()
-        .where((row) => row['approval_status'] == 'pending').toList();
+        .where((row) => row['approval_status'] == 'pending')
+        .toList();
     final shifts =
         (account['shifts'] as List? ?? []).cast<Map<String, dynamic>>();
-    final transfers =
-        (account['transfers'] as List? ?? []).cast<Map<String, dynamic>>().where((row) => row['status'] == 'pending').toList();
+    final transfers = (account['transfers'] as List? ?? [])
+        .cast<Map<String, dynamic>>()
+        .where((row) => row['status'] == 'pending')
+        .toList();
     final actionableShifts = shifts
         .where((shift) =>
             (shift['status'] == 'open' &&
@@ -1607,7 +1624,11 @@ class _TransferCard extends StatelessWidget {
                 FilledButton.icon(
                     onPressed: busy || approved ? null : onApprove,
                     icon: const Icon(Icons.check, size: 16),
-                    label: Text(approved ? 'لا يمكن اعتمادها مرة أخرى' : busy ? '...' : 'اعتماد')),
+                    label: Text(approved
+                        ? 'لا يمكن اعتمادها مرة أخرى'
+                        : busy
+                            ? '...'
+                            : 'اعتماد')),
                 const SizedBox(width: 8),
                 OutlinedButton.icon(
                     onPressed: busy || approved ? null : onReject,
@@ -1692,38 +1713,56 @@ class _EditWarehouseTransferDialogState
 
   @override
   Widget build(BuildContext context) => AlertDialog(
-        title: const Text('تعديل نقل بين المستودعات'),
+        insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
+        titlePadding: const EdgeInsets.fromLTRB(24, 22, 24, 10),
+        contentPadding: const EdgeInsets.fromLTRB(24, 8, 24, 12),
+        actionsPadding: const EdgeInsets.fromLTRB(24, 0, 24, 20),
+        title: const Row(children: [
+          Expanded(
+            child:
+                Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text('تعديل نقل بين المستودعات'),
+              SizedBox(height: 4),
+              Text('اختر المستودعين وحدّث كمية النقل',
+                  style:
+                      TextStyle(fontSize: 13, fontWeight: FontWeight.normal)),
+            ]),
+          ),
+          Chip(label: Text('نقل مخزون')),
+        ]),
         content: SizedBox(
-          width: 440,
+          width: 600,
           child: Form(
             key: _form,
             child: Column(mainAxisSize: MainAxisSize.min, children: [
-              DropdownButtonFormField<int>(
-                value: _fromId,
-                decoration: const InputDecoration(labelText: 'من مستودع'),
-                items: widget.warehouses
-                    .map((warehouse) => DropdownMenuItem(
-                          value: _asInt(warehouse['id']),
-                          child: Text('${warehouse['name'] ?? 'مستودع'}'),
+              DropdownMenu<int>(
+                expandedInsets: EdgeInsets.zero,
+                enableFilter: true,
+                initialSelection: _fromId,
+                label: const Text('من مستودع'),
+                dropdownMenuEntries: widget.warehouses
+                    .map((warehouse) => DropdownMenuEntry<int>(
+                          value: _asInt(warehouse['id'])!,
+                          label: '${warehouse['name'] ?? 'مستودع'}',
+                          trailingIcon: Text('#${warehouse['id']}'),
                         ))
                     .toList(),
-                onChanged: (value) => setState(() => _fromId = value),
-                validator: (value) =>
-                    value == null ? 'اختر المستودع المصدر' : null,
+                onSelected: (value) => setState(() => _fromId = value),
               ),
               const SizedBox(height: 10),
-              DropdownButtonFormField<int>(
-                value: _toId,
-                decoration: const InputDecoration(labelText: 'إلى مستودع'),
-                items: widget.warehouses
-                    .map((warehouse) => DropdownMenuItem(
-                          value: _asInt(warehouse['id']),
-                          child: Text('${warehouse['name'] ?? 'مستودع'}'),
+              DropdownMenu<int>(
+                expandedInsets: EdgeInsets.zero,
+                enableFilter: true,
+                initialSelection: _toId,
+                label: const Text('إلى مستودع'),
+                dropdownMenuEntries: widget.warehouses
+                    .map((warehouse) => DropdownMenuEntry<int>(
+                          value: _asInt(warehouse['id'])!,
+                          label: '${warehouse['name'] ?? 'مستودع'}',
+                          trailingIcon: Text('#${warehouse['id']}'),
                         ))
                     .toList(),
-                onChanged: (value) => setState(() => _toId = value),
-                validator: (value) =>
-                    value == null ? 'اختر المستودع الوجهة' : null,
+                onSelected: (value) => setState(() => _toId = value),
               ),
               const SizedBox(height: 10),
               TextFormField(
@@ -1748,10 +1787,17 @@ class _EditWarehouseTransferDialogState
           ),
         ),
         actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: const Text('إلغاء')),
-          FilledButton(onPressed: _save, child: const Text('حفظ التعديل')),
+          OutlinedButton(
+            onPressed: () => Navigator.pop(context),
+            style: OutlinedButton.styleFrom(minimumSize: const Size(100, 48)),
+            child: const Text('إلغاء'),
+          ),
+          FilledButton.icon(
+            onPressed: _save,
+            style: FilledButton.styleFrom(minimumSize: const Size(180, 48)),
+            icon: const Icon(Icons.save_outlined),
+            label: const Text('حفظ التعديلات'),
+          ),
         ],
       );
 }
@@ -1835,7 +1881,8 @@ class _SectionHeader extends StatelessWidget {
 
 class _EditPendingInvoiceDialog extends StatefulWidget {
   final Map<String, dynamic> invoice;
-  const _EditPendingInvoiceDialog({required this.invoice});
+  final AppDatabase db;
+  const _EditPendingInvoiceDialog({required this.invoice, required this.db});
 
   @override
   State<_EditPendingInvoiceDialog> createState() =>
@@ -1847,9 +1894,12 @@ class _EditPendingInvoiceDialogState extends State<_EditPendingInvoiceDialog> {
   late final List<TextEditingController> _quantities;
   late final List<TextEditingController> _prices;
   late final TextEditingController _notes;
-  late final TextEditingController _warehouse;
-  late final TextEditingController _party;
-  late final TextEditingController _cashbox;
+  List<Map<String, Object?>> _warehouses = [];
+  List<Map<String, Object?>> _people = [];
+  List<Map<String, Object?>> _cashboxes = [];
+  int? _warehouseId;
+  int? _partyId;
+  String _cashboxCode = '';
   late String _payment;
 
   @override
@@ -1870,12 +1920,55 @@ class _EditPendingInvoiceDialogState extends State<_EditPendingInvoiceDialog> {
             text: '${e[priceKey] ?? e['unit_price'] ?? 0}'))
         .toList();
     _notes = TextEditingController(text: '${widget.invoice['notes'] ?? ''}');
-    _warehouse = TextEditingController(
-        text: '${widget.invoice['warehouse_external_id'] ?? ''}');
-    _party = TextEditingController(text: '${widget.invoice['party_id'] ?? ''}');
-    _cashbox =
-        TextEditingController(text: '${widget.invoice['cashbox'] ?? ''}');
+    _warehouseId = _asInt(widget.invoice['warehouse_external_id']);
+    _partyId = _asInt(widget.invoice['party_id'] ??
+        (widget.invoice['party'] is Map
+            ? (widget.invoice['party'] as Map)['id']
+            : null));
+    _cashboxCode = '${widget.invoice['cashbox'] ?? ''}';
     _payment = '${widget.invoice['payment_type'] ?? 'cash'}';
+    _loadLocalOptions();
+  }
+
+  Future<void> _loadLocalOptions() async {
+    final results = await Future.wait([
+      widget.db.rows('SELECT id,name FROM warehouses ORDER BY name'),
+      widget.db.rows('SELECT id,name FROM persons ORDER BY name'),
+      widget.db.rows('SELECT code,name,currency FROM cashboxes ORDER BY name'),
+    ]);
+    if (!mounted) return;
+    setState(() {
+      _warehouses = results[0];
+      _people = results[1];
+      _cashboxes = results[2];
+      if (_warehouseId != null &&
+          !_warehouses.any((row) => _asInt(row['id']) == _warehouseId)) {
+        _warehouses = [
+          ..._warehouses,
+          {'id': _warehouseId, 'name': 'المستودع الحالي ($_warehouseId)'},
+        ];
+      }
+      if (_partyId != null &&
+          !_people.any((row) => _asInt(row['id']) == _partyId)) {
+        final party = widget.invoice['party'];
+        _people = [
+          ..._people,
+          {
+            'id': _partyId,
+            'name': party is Map && '${party['name'] ?? ''}'.isNotEmpty
+                ? '${party['name']}'
+                : 'الطرف الحالي ($_partyId)',
+          },
+        ];
+      }
+      if (_cashboxCode.isNotEmpty &&
+          !_cashboxes.any((row) => '${row['code']}' == _cashboxCode)) {
+        _cashboxes = [
+          ..._cashboxes,
+          {'code': _cashboxCode, 'name': _cashboxCode, 'currency': ''},
+        ];
+      }
+    });
   }
 
   @override
@@ -1884,9 +1977,6 @@ class _EditPendingInvoiceDialogState extends State<_EditPendingInvoiceDialog> {
       ..._quantities,
       ..._prices,
       _notes,
-      _warehouse,
-      _party,
-      _cashbox
     ]) {
       c.dispose();
     }
@@ -1912,17 +2002,16 @@ class _EditPendingInvoiceDialogState extends State<_EditPendingInvoiceDialog> {
         'unit_price_usd': '${widget.invoice['currency']}' == 'USD'
             ? price
             : _asNum(_items[i]['unit_price_usd']),
-        'warehouse_external_id': _asInt(_warehouse.text) ??
-            _asInt(_items[i]['warehouse_external_id'])
+        'warehouse_external_id':
+            _warehouseId ?? _asInt(_items[i]['warehouse_external_id'])
       });
     }
-    final warehouseId = _asInt(_warehouse.text);
     Navigator.pop(context, {
       'payment_type': isMtn ? 'cash' : _payment,
-      'party_id': isMtn ? null : _asInt(_party.text),
+      'party_id': isMtn ? null : _partyId,
       'currency': widget.invoice['currency'] ?? 'SYP',
-      'cashbox': isMtn || _cashbox.text.trim().isEmpty ? null : _cashbox.text.trim(),
-      'warehouse_external_id': isMtn ? null : warehouseId,
+      'cashbox': isMtn || _cashboxCode.isEmpty ? null : _cashboxCode,
+      'warehouse_external_id': isMtn ? null : _warehouseId,
       'notes': _notes.text.trim(),
       'items': lines,
     });
@@ -1931,71 +2020,222 @@ class _EditPendingInvoiceDialogState extends State<_EditPendingInvoiceDialog> {
   @override
   Widget build(BuildContext context) {
     final isMtn = '${widget.invoice['type']}'.startsWith('mtn_');
+    final total = List<int>.generate(_items.length, (i) => i).fold<double>(
+      0,
+      (sum, i) =>
+          sum +
+          ((_asNum(_quantities[i].text) ?? 0) * (_asNum(_prices[i].text) ?? 0)),
+    );
+    final type = '${widget.invoice['type'] ?? ''}';
+    final typeLabel = type.startsWith('mtn_')
+        ? 'فاتورة MTN'
+        : type == 'purchase' || type == 'purchase_return'
+            ? 'فاتورة مشتريات'
+            : 'فاتورة مبيعات';
+    final currency = '${widget.invoice['currency'] ?? 'SYP'}';
     return AlertDialog(
-        title: const Text('تعديل الفاتورة المعلقة'),
-        content: SizedBox(
-            width: 520,
-            child: SingleChildScrollView(
-                child: Column(mainAxisSize: MainAxisSize.min, children: [
-              if (!isMtn) DropdownButtonFormField<String>(
-                  value: _payment,
-                  decoration: const InputDecoration(labelText: 'نوع الدفع'),
-                  items: const [
-                    DropdownMenuItem(value: 'cash', child: Text('نقدي')),
-                    DropdownMenuItem(value: 'credit', child: Text('آجل'))
+      insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
+      titlePadding: const EdgeInsets.fromLTRB(24, 22, 24, 10),
+      contentPadding: const EdgeInsets.fromLTRB(24, 8, 24, 12),
+      actionsPadding: const EdgeInsets.fromLTRB(24, 0, 24, 20),
+      title: Row(children: [
+        const Expanded(
+          child:
+              Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text('تعديل الفاتورة المعلقة'),
+            SizedBox(height: 4),
+            Text('راجع بيانات الطرف والأصناف قبل حفظ التعديلات',
+                style: TextStyle(fontSize: 13, fontWeight: FontWeight.normal)),
+          ]),
+        ),
+        Chip(label: Text(typeLabel)),
+      ]),
+      content: SizedBox(
+        width: 600,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+              maxHeight: MediaQuery.sizeOf(context).height * .68),
+          child: SingleChildScrollView(
+            child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (!isMtn) ...[
+                    const _SectionHeader(
+                        'بيانات الفاتورة', Icons.receipt_long_outlined),
+                    Wrap(spacing: 12, runSpacing: 12, children: [
+                      SizedBox(
+                        width: 270,
+                        child: DropdownButtonFormField<String>(
+                          initialValue: _payment,
+                          decoration:
+                              const InputDecoration(labelText: 'نوع الدفع'),
+                          items: const [
+                            DropdownMenuItem(
+                                value: 'cash', child: Text('نقدي')),
+                            DropdownMenuItem(
+                                value: 'credit', child: Text('آجل')),
+                          ],
+                          onChanged: (v) =>
+                              setState(() => _payment = v ?? 'cash'),
+                        ),
+                      ),
+                      SizedBox(
+                        width: 270,
+                        child: DropdownMenu<int>(
+                          expandedInsets: EdgeInsets.zero,
+                          enableFilter: true,
+                          initialSelection: _warehouseId ?? 0,
+                          label: const Text('المستودع'),
+                          dropdownMenuEntries: [
+                            const DropdownMenuEntry<int>(
+                                value: 0, label: 'بدون مستودع'),
+                            ..._warehouses.map((row) => DropdownMenuEntry<int>(
+                                  value: _asInt(row['id'])!,
+                                  label: '${row['name'] ?? 'مستودع'}',
+                                  trailingIcon: Text('#${row['id']}'),
+                                )),
+                          ],
+                          onSelected: (value) => setState(
+                              () => _warehouseId = value == 0 ? null : value),
+                        ),
+                      ),
+                      SizedBox(
+                        width: 270,
+                        child: DropdownMenu<int>(
+                          expandedInsets: EdgeInsets.zero,
+                          enableFilter: true,
+                          initialSelection: _partyId ?? 0,
+                          label: const Text('العميل / المورد'),
+                          dropdownMenuEntries: [
+                            const DropdownMenuEntry<int>(
+                                value: 0, label: 'نقدي / بدون طرف'),
+                            ..._people.map((row) => DropdownMenuEntry<int>(
+                                  value: _asInt(row['id'])!,
+                                  label: '${row['name'] ?? 'طرف'}',
+                                  trailingIcon: Text('#${row['id']}'),
+                                )),
+                          ],
+                          onSelected: (value) => setState(
+                              () => _partyId = value == 0 ? null : value),
+                        ),
+                      ),
+                      SizedBox(
+                        width: 270,
+                        child: DropdownMenu<String>(
+                          expandedInsets: EdgeInsets.zero,
+                          enableFilter: true,
+                          initialSelection: _cashboxCode,
+                          label: const Text('الصندوق'),
+                          dropdownMenuEntries: [
+                            const DropdownMenuEntry<String>(
+                                value: '', label: 'بدون صندوق'),
+                            ..._cashboxes
+                                .map((row) => DropdownMenuEntry<String>(
+                                      value: '${row['code']}',
+                                      label: '${row['name'] ?? row['code']}',
+                                      trailingIcon: Text(
+                                          '${row['currency'] ?? ''} • ${row['code']}'),
+                                    )),
+                          ],
+                          onSelected: (value) =>
+                              setState(() => _cashboxCode = value ?? ''),
+                        ),
+                      ),
+                    ]),
+                    const SizedBox(height: 12),
                   ],
-                  onChanged: (v) => setState(() => _payment = v ?? 'cash')),
-              if (!isMtn) TextField(
-                  controller: _warehouse,
-                  decoration: const InputDecoration(
-                      labelText: 'رقم المستودع (المعرّف الخارجي)'),
-                  keyboardType: TextInputType.number),
-              if (!isMtn) TextField(
-                  controller: _party,
-                  decoration:
-                      const InputDecoration(labelText: 'رقم العميل/المورد'),
-                  keyboardType: TextInputType.number),
-              if (!isMtn) TextField(
-                controller: _cashbox,
-                decoration: const InputDecoration(labelText: 'رمز الصندوق'),
-              ),
-              TextField(
-                  controller: _notes,
-                  decoration: const InputDecoration(labelText: 'ملاحظات')),
-              for (var i = 0; i < _items.length; i++)
-                Card(
-                    child: Padding(
-                        padding: const EdgeInsets.all(8),
+                  const _SectionHeader(
+                      'الأصناف / البنود', Icons.inventory_2_outlined),
+                  for (var i = 0; i < _items.length; i++)
+                    Card(
+                      margin: const EdgeInsets.only(bottom: 10),
+                      child: Padding(
+                        padding: const EdgeInsets.all(14),
                         child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
-                              Text('${_items[i]['item_name'] ?? 'بند'}'),
+                              Text('${_items[i]['item_name'] ?? 'بند'}',
+                                  style: const TextStyle(
+                                      fontWeight: FontWeight.w700)),
+                              const SizedBox(height: 8),
                               Row(children: [
                                 Expanded(
-                                    child: TextField(
-                                        controller: _quantities[i],
-                                        decoration: const InputDecoration(
-                                            labelText: 'الكمية'),
-                                        keyboardType: const TextInputType
-                                            .numberWithOptions(decimal: true))),
+                                  child: TextField(
+                                    controller: _quantities[i],
+                                    decoration: const InputDecoration(
+                                        labelText: 'الكمية'),
+                                    keyboardType:
+                                        const TextInputType.numberWithOptions(
+                                            decimal: true),
+                                    onChanged: (_) => setState(() {}),
+                                  ),
+                                ),
                                 const SizedBox(width: 12),
                                 Expanded(
-                                    child: TextField(
-                                        controller: _prices[i],
-                                        decoration: InputDecoration(
-                                            labelText: isMtn ? 'سعر الليتر' : 'سعر الوحدة'),
-                                        keyboardType: const TextInputType
-                                            .numberWithOptions(decimal: true)))
-                              ])
-                            ]))),
-            ]))),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: const Text('إلغاء')),
-          FilledButton(onPressed: _save, child: const Text('حفظ التعديلات'))
+                                  child: TextField(
+                                    controller: _prices[i],
+                                    decoration: InputDecoration(
+                                        labelText: isMtn
+                                            ? 'سعر الليتر'
+                                            : 'سعر الوحدة'),
+                                    keyboardType:
+                                        const TextInputType.numberWithOptions(
+                                            decimal: true),
+                                    onChanged: (_) => setState(() {}),
+                                  ),
+                                ),
+                              ]),
+                              const SizedBox(height: 8),
+                              Align(
+                                alignment: AlignmentDirectional.centerEnd,
+                                child: Text(
+                                  'الإجمالي: ${((_asNum(_quantities[i].text) ?? 0) * (_asNum(_prices[i].text) ?? 0)).toStringAsFixed(2)} $currency',
+                                  style: TextStyle(
+                                      color:
+                                          Theme.of(context).colorScheme.primary,
+                                      fontWeight: FontWeight.w700),
+                                ),
+                              ),
+                            ]),
+                      ),
+                    ),
+                  Card(
+                    color: Theme.of(context).colorScheme.secondaryContainer,
+                    child: Padding(
+                      padding: const EdgeInsets.all(14),
+                      child: Row(children: [
+                        const Expanded(
+                            child: Text('إجمالي الفاتورة',
+                                style: TextStyle(fontWeight: FontWeight.w700))),
+                        Text('${total.toStringAsFixed(2)} $currency',
+                            style: const TextStyle(
+                                fontWeight: FontWeight.w800, fontSize: 18)),
+                      ]),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                      controller: _notes,
+                      maxLines: 2,
+                      decoration: const InputDecoration(labelText: 'ملاحظات')),
+                ]),
+          ),
+        ),
+      ),
+      actions: [
+        OutlinedButton(
+          onPressed: () => Navigator.pop(context),
+          style: OutlinedButton.styleFrom(minimumSize: const Size(100, 48)),
+          child: const Text('إلغاء'),
+        ),
+        FilledButton.icon(
+          onPressed: _save,
+          style: FilledButton.styleFrom(minimumSize: const Size(180, 48)),
+          icon: const Icon(Icons.save_outlined),
+          label: const Text('حفظ التعديلات'),
+        ),
       ],
-      );
+    );
   }
 }
 
@@ -2152,7 +2392,9 @@ class _InvoiceCard extends StatelessWidget {
                         : const Icon(Icons.check, size: 18),
                     label: Text(approved
                         ? 'لا يمكن اعتمادها مرة أخرى'
-                        : busy ? 'جارٍ الاعتماد...' : 'اعتماد'),
+                        : busy
+                            ? 'جارٍ الاعتماد...'
+                            : 'اعتماد'),
                     style:
                         FilledButton.styleFrom(backgroundColor: Colors.green),
                   ),
@@ -2176,7 +2418,8 @@ class _InvoiceCard extends StatelessWidget {
 
 class _EditPendingVoucherDialog extends StatefulWidget {
   final Map<String, dynamic> voucher;
-  const _EditPendingVoucherDialog({required this.voucher});
+  final AppDatabase db;
+  const _EditPendingVoucherDialog({required this.voucher, required this.db});
 
   @override
   State<_EditPendingVoucherDialog> createState() =>
@@ -2187,11 +2430,14 @@ class _EditPendingVoucherDialogState extends State<_EditPendingVoucherDialog> {
   final _form = GlobalKey<FormState>();
   late final TextEditingController _amount;
   late final TextEditingController _quantity;
-  late final TextEditingController _warehouse;
-  late final TextEditingController _party;
   late final TextEditingController _notes;
   late final TextEditingController _date;
-  late final TextEditingController _cashbox;
+  List<Map<String, Object?>> _warehouses = [];
+  List<Map<String, Object?>> _people = [];
+  List<Map<String, Object?>> _cashboxes = [];
+  int? _warehouseId;
+  int? _partyId;
+  String _cashboxCode = '';
   late String _currency;
   late String _mode;
 
@@ -2202,17 +2448,51 @@ class _EditPendingVoucherDialogState extends State<_EditPendingVoucherDialog> {
     _amount = TextEditingController(text: '${_asNum(voucher['amount']) ?? 0}');
     _quantity =
         TextEditingController(text: '${_asNum(voucher['quantity']) ?? ''}');
-    _warehouse =
-        TextEditingController(text: '${voucher['warehouse_id'] ?? ''}');
-    _party = TextEditingController(text: '${voucher['party_id'] ?? ''}');
+    _warehouseId = _asInt(voucher['warehouse_id']);
+    _partyId = _asInt(voucher['party_id']);
     _notes = TextEditingController(text: '${voucher['notes'] ?? ''}');
     final rawDate = '${voucher['voucher_date'] ?? ''}';
     _date = TextEditingController(
         text: rawDate.length >= 10 ? rawDate.substring(0, 10) : rawDate);
     _currency = '${voucher['currency'] ?? 'SYP'}';
-    _cashbox =
-        TextEditingController(text: '${voucher['cashbox'] ?? 'GENERAL_SYP'}');
+    _cashboxCode = '${voucher['cashbox'] ?? 'GENERAL_SYP'}';
     _mode = '${voucher['expense_mode'] ?? 'money'}';
+    _loadLocalOptions();
+  }
+
+  Future<void> _loadLocalOptions() async {
+    final results = await Future.wait([
+      widget.db.rows('SELECT id,name FROM warehouses ORDER BY name'),
+      widget.db.rows('SELECT id,name FROM persons ORDER BY name'),
+      widget.db.rows('SELECT code,name,currency FROM cashboxes ORDER BY name'),
+    ]);
+    if (!mounted) return;
+    setState(() {
+      _warehouses = results[0];
+      _people = results[1];
+      _cashboxes = results[2];
+      if (_warehouseId != null &&
+          !_warehouses.any((row) => _asInt(row['id']) == _warehouseId)) {
+        _warehouses = [
+          ..._warehouses,
+          {'id': _warehouseId, 'name': 'المستودع الحالي ($_warehouseId)'},
+        ];
+      }
+      if (_partyId != null &&
+          !_people.any((row) => _asInt(row['id']) == _partyId)) {
+        _people = [
+          ..._people,
+          {'id': _partyId, 'name': 'الطرف الحالي ($_partyId)'},
+        ];
+      }
+      if (_cashboxCode.isNotEmpty &&
+          !_cashboxes.any((row) => '${row['code']}' == _cashboxCode)) {
+        _cashboxes = [
+          ..._cashboxes,
+          {'code': _cashboxCode, 'name': _cashboxCode, 'currency': ''},
+        ];
+      }
+    });
   }
 
   @override
@@ -2220,11 +2500,8 @@ class _EditPendingVoucherDialogState extends State<_EditPendingVoucherDialog> {
     for (final controller in [
       _amount,
       _quantity,
-      _warehouse,
-      _party,
       _notes,
       _date,
-      _cashbox
     ]) {
       controller.dispose();
     }
@@ -2241,7 +2518,7 @@ class _EditPendingVoucherDialogState extends State<_EditPendingVoucherDialog> {
             (quantity == null ||
                 !quantity.isFinite ||
                 quantity <= 0 ||
-                _asInt(_warehouse.text) == null))) {
+                _warehouseId == null))) {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
           content: Text('تحقق من المبلغ أو كمية المخزون والمستودع.')));
       return;
@@ -2249,107 +2526,175 @@ class _EditPendingVoucherDialogState extends State<_EditPendingVoucherDialog> {
     Navigator.pop(context, {
       'amount': amount ?? 0,
       'currency': _currency,
-      'cashbox': _cashbox.text.trim(),
-      'party_id': _asInt(_party.text),
+      'cashbox': _cashboxCode,
+      'party_id': _partyId,
       'notes': _notes.text.trim(),
       'voucher_date': _date.text.trim().isEmpty ? null : _date.text.trim(),
       'expense_mode': _mode,
       'quantity': quantity,
-      'warehouse_id': inventory ? _asInt(_warehouse.text) : null,
+      'warehouse_id': inventory ? _warehouseId : null,
     });
   }
 
   @override
   Widget build(BuildContext context) => AlertDialog(
-        title: const Text('تعديل سند سائق التوزيع قبل الاعتماد'),
+        insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
+        titlePadding: const EdgeInsets.fromLTRB(24, 22, 24, 10),
+        contentPadding: const EdgeInsets.fromLTRB(24, 8, 24, 12),
+        actionsPadding: const EdgeInsets.fromLTRB(24, 0, 24, 20),
+        title: const Row(children: [
+          Expanded(
+            child:
+                Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text('تعديل الحركة المعلقة'),
+              SizedBox(height: 4),
+              Text('حدّث بيانات السند ثم احفظ التغييرات',
+                  style:
+                      TextStyle(fontSize: 13, fontWeight: FontWeight.normal)),
+            ]),
+          ),
+          Chip(label: Text('سند')),
+        ]),
         content: SizedBox(
-          width: 500,
+          width: 600,
           child: Form(
             key: _form,
-            child: SingleChildScrollView(
-              child: Column(mainAxisSize: MainAxisSize.min, children: [
-                if (widget.voucher['type'] == 'expense')
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                  maxHeight: MediaQuery.sizeOf(context).height * .68),
+              child: SingleChildScrollView(
+                child: Column(mainAxisSize: MainAxisSize.min, children: [
+                  const _SectionHeader(
+                      'بيانات الحركة', Icons.receipt_long_outlined),
+                  if (widget.voucher['type'] == 'expense')
+                    DropdownButtonFormField<String>(
+                      initialValue: _mode,
+                      decoration:
+                          const InputDecoration(labelText: 'نوع المصروف'),
+                      items: const [
+                        DropdownMenuItem(
+                            value: 'money', child: Text('مصروف عام (مصاري)')),
+                        DropdownMenuItem(
+                            value: 'inventory',
+                            child: Text('مصروف من المخزون (لترات)')),
+                      ],
+                      onChanged: (value) =>
+                          setState(() => _mode = value ?? 'money'),
+                    ),
+                  if (_mode == 'inventory') ...[
+                    TextFormField(
+                        controller: _quantity,
+                        decoration:
+                            const InputDecoration(labelText: 'الكمية باللتر'),
+                        keyboardType: const TextInputType.numberWithOptions(
+                            decimal: true),
+                        validator: (value) {
+                          final number = double.tryParse((value ?? '').trim());
+                          return number == null ||
+                                  !number.isFinite ||
+                                  number <= 0
+                              ? 'أدخل كمية صحيحة'
+                              : null;
+                        }),
+                    DropdownMenu<int>(
+                      expandedInsets: EdgeInsets.zero,
+                      enableFilter: true,
+                      initialSelection: _warehouseId ?? 0,
+                      label: const Text('المستودع'),
+                      dropdownMenuEntries: [
+                        const DropdownMenuEntry<int>(
+                            value: 0, label: 'اختر مستودعاً'),
+                        ..._warehouses.map((row) => DropdownMenuEntry<int>(
+                              value: _asInt(row['id'])!,
+                              label: '${row['name'] ?? 'مستودع'}',
+                              trailingIcon: Text('#${row['id']}'),
+                            )),
+                      ],
+                      onSelected: (value) => setState(
+                          () => _warehouseId = value == 0 ? null : value),
+                    ),
+                  ] else
+                    TextFormField(
+                        controller: _amount,
+                        decoration: const InputDecoration(labelText: 'المبلغ'),
+                        keyboardType: const TextInputType.numberWithOptions(
+                            decimal: true),
+                        validator: (value) {
+                          final number = double.tryParse((value ?? '').trim());
+                          return number == null ||
+                                  !number.isFinite ||
+                                  number <= 0
+                              ? 'أدخل مبلغاً صحيحاً'
+                              : null;
+                        }),
                   DropdownButtonFormField<String>(
-                    value: _mode,
-                    decoration: const InputDecoration(labelText: 'نوع المصروف'),
+                    initialValue: _currency,
+                    decoration: const InputDecoration(labelText: 'العملة'),
                     items: const [
-                      DropdownMenuItem(
-                          value: 'money', child: Text('مصروف عام (مصاري)')),
-                      DropdownMenuItem(
-                          value: 'inventory',
-                          child: Text('مصروف من المخزون (لترات)')),
+                      DropdownMenuItem(value: 'SYP', child: Text('SYP')),
+                      DropdownMenuItem(value: 'USD', child: Text('USD'))
                     ],
                     onChanged: (value) =>
-                        setState(() => _mode = value ?? 'money'),
+                        setState(() => _currency = value ?? 'SYP'),
                   ),
-                if (_mode == 'inventory') ...[
+                  DropdownMenu<String>(
+                    expandedInsets: EdgeInsets.zero,
+                    enableFilter: true,
+                    initialSelection: _cashboxCode,
+                    label: const Text('الصندوق'),
+                    dropdownMenuEntries: [
+                      ..._cashboxes.map((row) => DropdownMenuEntry<String>(
+                            value: '${row['code']}',
+                            label: '${row['name'] ?? row['code']}',
+                            trailingIcon: Text(
+                                '${row['currency'] ?? ''} • ${row['code']}'),
+                          )),
+                    ],
+                    onSelected: (value) =>
+                        setState(() => _cashboxCode = value ?? ''),
+                  ),
+                  const SizedBox(height: 12),
+                  DropdownMenu<int>(
+                    expandedInsets: EdgeInsets.zero,
+                    enableFilter: true,
+                    initialSelection: _partyId ?? 0,
+                    label: const Text('العميل / المورد'),
+                    dropdownMenuEntries: [
+                      const DropdownMenuEntry<int>(value: 0, label: 'بدون طرف'),
+                      ..._people.map((row) => DropdownMenuEntry<int>(
+                            value: _asInt(row['id'])!,
+                            label: '${row['name'] ?? 'طرف'}',
+                            trailingIcon: Text('#${row['id']}'),
+                          )),
+                    ],
+                    onSelected: (value) =>
+                        setState(() => _partyId = value == 0 ? null : value),
+                  ),
                   TextFormField(
-                      controller: _quantity,
-                      decoration:
-                          const InputDecoration(labelText: 'الكمية باللتر'),
-                      keyboardType:
-                          const TextInputType.numberWithOptions(decimal: true),
-                      validator: (value) {
-                        final number = double.tryParse((value ?? '').trim());
-                        return number == null || !number.isFinite || number <= 0
-                            ? 'أدخل كمية صحيحة'
-                            : null;
-                      }),
+                      controller: _date,
+                      decoration: const InputDecoration(
+                          labelText: 'التاريخ (YYYY-MM-DD)')),
                   TextFormField(
-                      controller: _warehouse,
-                      decoration:
-                          const InputDecoration(labelText: 'معرّف المستودع'),
-                      keyboardType: TextInputType.number,
-                      validator: (value) =>
-                          _asInt(value) == null ? 'أدخل معرّف المستودع' : null),
-                ] else
-                  TextFormField(
-                      controller: _amount,
-                      decoration: const InputDecoration(labelText: 'المبلغ'),
-                      keyboardType:
-                          const TextInputType.numberWithOptions(decimal: true),
-                      validator: (value) {
-                        final number = double.tryParse((value ?? '').trim());
-                        return number == null || !number.isFinite || number <= 0
-                            ? 'أدخل مبلغاً صحيحاً'
-                            : null;
-                      }),
-                DropdownButtonFormField<String>(
-                  value: _currency,
-                  decoration: const InputDecoration(labelText: 'العملة'),
-                  items: const [
-                    DropdownMenuItem(value: 'SYP', child: Text('SYP')),
-                    DropdownMenuItem(value: 'USD', child: Text('USD'))
-                  ],
-                  onChanged: (value) =>
-                      setState(() => _currency = value ?? 'SYP'),
-                ),
-                TextFormField(
-                    controller: _cashbox,
-                    decoration:
-                        const InputDecoration(labelText: 'رمز الصندوق')),
-                TextFormField(
-                    controller: _party,
-                    decoration: const InputDecoration(
-                        labelText: 'معرّف الطرف (اختياري)'),
-                    keyboardType: TextInputType.number),
-                TextFormField(
-                    controller: _date,
-                    decoration: const InputDecoration(
-                        labelText: 'التاريخ (YYYY-MM-DD)')),
-                TextFormField(
-                    controller: _notes,
-                    decoration: const InputDecoration(labelText: 'ملاحظات'),
-                    maxLines: 2),
-              ]),
+                      controller: _notes,
+                      decoration: const InputDecoration(labelText: 'ملاحظات'),
+                      maxLines: 2),
+                ]),
+              ),
             ),
           ),
         ),
         actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: const Text('إلغاء')),
-          FilledButton(onPressed: _save, child: const Text('حفظ التعديلات')),
+          OutlinedButton(
+            onPressed: () => Navigator.pop(context),
+            style: OutlinedButton.styleFrom(minimumSize: const Size(100, 48)),
+            child: const Text('إلغاء'),
+          ),
+          FilledButton.icon(
+            onPressed: _save,
+            style: FilledButton.styleFrom(minimumSize: const Size(180, 48)),
+            icon: const Icon(Icons.save_outlined),
+            label: const Text('حفظ التعديلات'),
+          ),
         ],
       );
 }
@@ -2480,7 +2825,9 @@ class _VoucherCard extends StatelessWidget {
                         : const Icon(Icons.check, size: 18),
                     label: Text(approved
                         ? 'لا يمكن اعتمادها مرة أخرى'
-                        : busy ? 'جارٍ الاعتماد...' : 'اعتماد'),
+                        : busy
+                            ? 'جارٍ الاعتماد...'
+                            : 'اعتماد'),
                     style:
                         FilledButton.styleFrom(backgroundColor: Colors.green),
                   ),
