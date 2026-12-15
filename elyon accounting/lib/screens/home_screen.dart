@@ -20,7 +20,7 @@ import 'warehouses_screen.dart';
 import 'unified_balances_screen.dart';
 import 'super_manager_activity_screen.dart';
 import 'distribution_vehicles_screen.dart';
-import 'profit_withdrawals_screen.dart';
+import 'profit_income_screen.dart';
 import '../services/backup_service.dart';
 import 'daily_report_screen.dart';
 
@@ -43,7 +43,6 @@ enum Module {
   cash,
   reports,
   dailyReport,
-  profitWithdrawals,
   statistics,
   unifiedBalances,
   mtn,
@@ -71,7 +70,6 @@ const moduleNames = <Module, String>{
   Module.cash: 'الصندوق',
   Module.reports: 'الأرباح والدخل',
   Module.dailyReport: 'التقرير اليومي',
-  Module.profitWithdrawals: 'سحب الأرباح',
   Module.statistics: 'الإحصائيات',
   Module.unifiedBalances: 'الأرصدة الموحدة (مباشر)',
   Module.mtn: 'MTN',
@@ -98,7 +96,6 @@ const moduleIcons = <Module, IconData>{
   Module.cash: Icons.account_balance_wallet_outlined,
   Module.reports: Icons.query_stats,
   Module.dailyReport: Icons.today_outlined,
-  Module.profitWithdrawals: Icons.savings_outlined,
   Module.statistics: Icons.analytics_outlined,
   Module.unifiedBalances: Icons.account_balance_wallet_outlined,
   Module.mtn: Icons.local_shipping_outlined,
@@ -370,10 +367,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
 
   int? selectedPerson;
   int? selectedEmployee;
-  String reportRange = 'هذا الشهر';
-  DateTimeRange? reportCustomRange;
   String listSearch = '';
-  String reportCurrency = 'SYP';
   int mtnTab = 0;
   DateTimeRange? statisticsRange;
   Future<List<Map<String, Object?>>> query(AppDatabase db) async {
@@ -1093,7 +1087,6 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                 if (active != Module.cash &&
                     active != Module.reports &&
                     active != Module.dailyReport &&
-                    active != Module.profitWithdrawals &&
                     active != Module.statistics &&
                     active != Module.unifiedBalances &&
                     active != Module.mtn &&
@@ -1118,7 +1111,6 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                 Module.cash,
                 Module.reports,
                 Module.dailyReport,
-                Module.profitWithdrawals,
                 Module.statistics,
                 Module.unifiedBalances,
                 Module.mtn,
@@ -1147,9 +1139,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                 : active == Module.dailyReport
                     ? const DailyReportScreen()
                 : active == Module.reports
-                    ? _reports(db)
-                    : active == Module.profitWithdrawals
-                        ? ProfitWithdrawalsScreen(db: db)
+                    ? ProfitIncomeScreen(db: db)
                     : active == Module.cash
                         ? _cash(db)
                         : active == Module.statistics
@@ -2238,201 +2228,6 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     }
     amount.dispose();
     rate.dispose();
-  }
-
-  Widget _reports(AppDatabase db) {
-    final now = DateTime.now();
-    final start = reportRange == 'مخصص'
-        ? reportCustomRange?.start ?? DateTime(now.year, now.month)
-        : reportRange == 'اليوم'
-            ? DateTime(now.year, now.month, now.day)
-            : reportRange == 'هذا الأسبوع'
-                ? now.subtract(Duration(days: now.weekday - 1))
-                : reportRange == 'هذا الشهر'
-                    ? DateTime(now.year, now.month)
-                    : DateTime(2000);
-    final from = start.toIso8601String().substring(0, 10);
-    final to = (reportRange == 'مخصص' ? reportCustomRange?.end ?? now : now)
-        .toIso8601String()
-        .substring(0, 10);
-    return Column(
-      children: [
-        Padding(
-          padding: const EdgeInsets.all(12),
-          child: Wrap(
-            spacing: 8,
-            children: ['SYP', 'USD']
-                    .map((x) => ChoiceChip(
-                        label: Text(x),
-                        selected: reportCurrency == x,
-                        onSelected: (_) => setState(() => reportCurrency = x)))
-                    .toList() +
-                ['اليوم', 'هذا الأسبوع', 'هذا الشهر', 'الكل', 'مخصص']
-                    .map(
-                      (x) => ChoiceChip(
-                        label: Text(x),
-                        selected: reportRange == x,
-                        onSelected: (_) => x == 'مخصص'
-                            ? _chooseReportRange()
-                            : setState(() => reportRange = x),
-                      ),
-                    )
-                    .toList(),
-          ),
-        ),
-        FutureBuilder<List<Map<String, Object?>>>(
-          future: db.rows(
-              "SELECT cashbox,currency,COALESCE(SUM(amount),0) AS movement FROM cash_movements WHERE date(created_at) BETWEEN ? AND ? AND currency=CASE WHEN substr(cashbox,-4)='_USD' THEN 'USD' ELSE 'SYP' END GROUP BY cashbox,currency",
-              [Variable(from), Variable(to)]),
-          builder: (context, s) {
-            if (!s.hasData) return const LinearProgressIndicator();
-            final movement = {
-              for (final row in s.data!) row['cashbox']: row['movement']
-            };
-            return Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 12),
-                child: Wrap(spacing: 8, runSpacing: 4, children: [
-                  for (final wallet in _walletIds)
-                    _stat(
-                        'حركة ${_walletLabel(wallet)}',
-                        '${movement[wallet] ?? 0} ${wallet.endsWith('_USD') ? 'USD' : 'ل.س'}',
-                        Icons.account_balance_wallet_outlined),
-                ]));
-          },
-        ),
-        Expanded(
-          child: FutureBuilder<List<Map<String, Object?>>>(
-            future: db.rows(
-              "SELECT ? currency,COALESCE((SELECT SUM(CASE WHEN kind='بيع' THEN total ELSE -total END) FROM invoices WHERE kind IN ('بيع','مرتجع مبيعات','سماح مبيعات') AND currency=? AND date(created_at) BETWEEN ? AND ?),0) sales,COALESCE((SELECT SUM((CASE WHEN i.kind='بيع' THEN 1 ELSE -1 END)*ii.quantity*ii.cost_price) FROM invoices i JOIN invoice_items ii ON ii.invoice_id=i.id WHERE i.kind IN ('بيع','مرتجع مبيعات') AND i.currency=? AND date(i.created_at) BETWEEN ? AND ?),0) cogs,COALESCE((SELECT SUM(discount) FROM invoices WHERE kind='بيع' AND currency=? AND date(created_at) BETWEEN ? AND ?),0) sales_discount,COALESCE((SELECT SUM(discount) FROM invoices WHERE kind='توريد' AND currency=? AND date(created_at) BETWEEN ? AND ?),0) purchase_discount",
-              [
-                Variable(reportCurrency),
-                Variable(reportCurrency),
-                Variable(from),
-                Variable(to),
-                Variable(reportCurrency),
-                Variable(from),
-                Variable(to),
-                Variable(reportCurrency),
-                Variable(from),
-                Variable(to),
-                Variable(reportCurrency),
-                Variable(from),
-                Variable(to)
-              ],
-            ),
-            builder: (context, s) {
-              if (!s.hasData)
-                return const Center(child: CircularProgressIndicator());
-              final rs = s.data!;
-              if (rs.isEmpty) return _empty();
-              return ListView(
-                padding: const EdgeInsets.all(18),
-                children: [
-                  for (final r in rs)
-                    FutureBuilder<List<Map<String, Object?>>>(
-                      future: Future.wait([
-                        db.rows(
-                          'SELECT c.name,SUM(e.amount) AS amount FROM expenses e JOIN expense_categories c ON c.id=e.category_id WHERE e.currency=? AND date(e.created_at) BETWEEN ? AND ? GROUP BY c.id',
-                          [
-                            Variable(r['currency']),
-                            Variable(from),
-                            Variable(to),
-                          ],
-                        ),
-                        db.rows(
-                          'SELECT COALESCE(SUM(amount),0) AS amount FROM revenues WHERE currency=? AND date(created_at) BETWEEN ? AND ?',
-                          [
-                            Variable(r['currency']),
-                            Variable(from),
-                            Variable(to),
-                          ],
-                        ),
-                        db.rows(
-                          "SELECT 'سلف العمال' AS name,COALESCE(SUM(CASE WHEN kind='سلفة' THEN amount WHEN kind='تسديد سلفة' THEN -amount ELSE 0 END),0) AS amount FROM employee_transactions WHERE currency=? AND date(created_at) BETWEEN ? AND ?",
-                          [
-                            Variable(r['currency']),
-                            Variable(from),
-                            Variable(to)
-                          ],
-                        ),
-                      ]).then((x) => [...x[0], ...x[2], ...x[1]]),
-                      builder: (context, e) {
-                        final expenses = e.data == null
-                            ? []
-                            : e.data!.take(e.data!.length - 1).toList();
-                        final revenue = e.data == null
-                            ? 0
-                            : (e.data!.isEmpty
-                                ? 0
-                                : e.data!.last['amount'] ?? 0);
-                        double operating = 0, other = 0;
-                        for (final ex in expenses) {
-                          if (ex['name'] == 'المصاريف التشغيلية')
-                            operating = _homeNum(ex['amount'])!.toDouble();
-                          else
-                            other += _homeNum(ex['amount'])!.toDouble();
-                        }
-                        final gross = _homeNum(r['sales'])! - _homeNum(r['cogs'])!;
-                        final net =
-                            gross + _homeNum(revenue)! - operating - other;
-                        return Card(
-                          child: Padding(
-                            padding: const EdgeInsets.all(18),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  'العملة ${r['currency']}',
-                                  style: const TextStyle(
-                                    fontSize: 18,
-                                    fontWeight: FontWeight.bold,
-                                  ),
-                                ),
-                                const SizedBox(height: 10),
-                                _metric('إجمالي المبيعات', r['sales']),
-                                _metric('الخصم الممنوح للعملاء',
-                                    r['sales_discount']),
-                                _metric('الخصم المكتسب من الموردين',
-                                    r['purchase_discount']),
-                                _metric('تكلفة البضاعة المباعة', r['cogs']),
-                                _metric('مجمل ربح المبيعات', gross),
-                                _metric('المصاريف التشغيلية', operating),
-                                _metric('المصاريف الأخرى', other),
-                                _metric('الإيرادات المتنوعة', revenue),
-                                const Divider(),
-                                _metric('صافي الربح النهائي', net),
-                              ],
-                            ),
-                          ),
-                        );
-                      },
-                    ),
-                  const SizedBox(height: 14),
-                  Text('الفترة: $from — $to'),
-                ],
-              );
-            },
-          ),
-        ),
-      ],
-    );
-  }
-
-  Future<void> _chooseReportRange() async {
-    final now = DateTime.now();
-    final range = await showDateRangePicker(
-      context: context,
-      firstDate: DateTime(2000),
-      lastDate: DateTime(now.year + 1),
-      initialDateRange: reportCustomRange ??
-          DateTimeRange(start: DateTime(now.year, now.month), end: now),
-      helpText: 'حدد فترة التقرير',
-    );
-    if (range != null && mounted)
-      setState(() {
-        reportCustomRange = range;
-        reportRange = 'مخصص';
-      });
   }
 
   Widget _metric(String label, Object? val) => Padding(
@@ -3640,30 +3435,6 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
             state[key] = x;
             onChanged?.call(x);
           },
-        ),
-      );
-  Widget _select(
-    String label,
-    Map<String, Object?> state,
-    String key,
-    List<List<Object?>> options,
-  ) =>
-      Padding(
-        padding: const EdgeInsets.symmetric(vertical: 5),
-        child: DropdownButtonFormField<Object?>(
-          value: state[key],
-          decoration: InputDecoration(
-            labelText: label,
-            border: const OutlineInputBorder(),
-            isDense: true,
-          ),
-          items: options
-              .map(
-                (x) => DropdownMenuItem<Object?>(
-                    value: x[0], child: Text('${x[1]}')),
-              )
-              .toList(),
-          onChanged: (x) => state[key] = x,
         ),
       );
   Widget _searchSelect(String label, Map<String, Object?> state, String key,
