@@ -99,6 +99,7 @@ class SyncService {
             .where(
               (s) =>
                   s.syncStatus == Movement.statusPending &&
+                  s.settlementStatus != 'settled' &&
                   (s.ownerAccountId == null || s.ownerAccountId == accountId),
             )
             .toList()
@@ -293,6 +294,7 @@ class SyncService {
     }
     final shiftStatuses = <String, String>{};
     final finalShiftStatuses = <String, String>{};
+    final shiftSettlementStatuses = <String, String>{};
     final warehouseTransferRows = <String, Map<String, dynamic>>{};
     for (final e in (status['warehouse_transfers'] as List? ?? const [])) {
       final row = Map<String, dynamic>.from(e as Map);
@@ -305,10 +307,13 @@ class SyncService {
       final uuid = m['uuid'] as String?;
       final startStatus = m['start_approval_status'] as String?;
       final finalStatus = m['approval_status'] as String?;
+      final settlementStatus = m['settlement_status'] as String?;
       if (uuid != null && startStatus != null)
         shiftStatuses[uuid] = startStatus;
       if (uuid != null && finalStatus != null)
         finalShiftStatuses[uuid] = finalStatus;
+      if (uuid != null && settlementStatus != null)
+        shiftSettlementStatuses[uuid] = settlementStatus;
     }
 
     var approved = 0;
@@ -332,8 +337,12 @@ class SyncService {
     for (final sh in LocalDb.getShifts()) {
       final startStatus = shiftStatuses[sh.uuid];
       final finalStatus = finalShiftStatuses[sh.uuid];
+      final settlementStatus = sh.settlementStatus == 'settled'
+          ? 'settled'
+          : shiftSettlementStatuses[sh.uuid];
       final changed =
           (startStatus != null && startStatus != sh.startApprovalStatus) ||
+          (settlementStatus != null && settlementStatus != sh.settlementStatus) ||
           (sh.status == 'closed' &&
               (finalStatus == Movement.statusApproved ||
                   finalStatus == Movement.statusRejected) &&
@@ -342,6 +351,7 @@ class SyncService {
         await LocalDb.saveShift(
           sh.copyWith(
             startApprovalStatus: startStatus,
+            settlementStatus: settlementStatus,
             syncStatus:
                 sh.status == 'closed' &&
                     (finalStatus == Movement.statusApproved ||

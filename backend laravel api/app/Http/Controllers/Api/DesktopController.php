@@ -433,7 +433,8 @@ class DesktopController extends Controller
                 })->orWhere(function ($closed) {
                     $closed->where('status', Shift::STATUS_CLOSED)
                         ->where('start_approval_status', Shift::APPROVAL_APPROVED)
-                        ->where('approval_status', Shift::APPROVAL_PENDING);
+                        ->where('approval_status', Shift::APPROVAL_PENDING)
+                        ->where('settlement_status', '!=', 'settled');
                 })->orWhere(function ($active) {
                     $active->where('status', Shift::STATUS_OPEN)
                         ->where('start_approval_status', Shift::APPROVAL_APPROVED);
@@ -558,7 +559,9 @@ class DesktopController extends Controller
                 'total_pending_vouchers' => $vouchers->where('approval_status', PendingVoucher::STATUS_PENDING)->count(),
                 'total_pending_shifts' => $shifts->filter(static fn ($shift) =>
                     ($shift->status === Shift::STATUS_OPEN && $shift->start_approval_status === Shift::APPROVAL_PENDING)
-                    || ($shift->status === Shift::STATUS_CLOSED && $shift->approval_status === Shift::APPROVAL_PENDING)
+                    || ($shift->status === Shift::STATUS_CLOSED
+                        && $shift->approval_status === Shift::APPROVAL_PENDING
+                        && $shift->settlement_status !== 'settled')
                 )->count(),
                 'total_pending_transfers' => $transfers->where('status', CashboxTransfer::STATUS_PENDING)->count(),
                 'accounts_with_pending' => count($grouped),

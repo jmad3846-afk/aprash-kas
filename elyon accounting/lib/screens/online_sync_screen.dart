@@ -82,7 +82,8 @@ class _OnlineSyncScreenState extends ConsumerState<OnlineSyncScreen> {
         // Keep the incoming approval workflow available if reference sync is
         // temporarily unavailable; the next refresh will retry it.
       }
-      final accounts = await _sync.fetchPendingAccounts();
+      final fetchedAccounts = await _sync.fetchPendingAccounts();
+      final accounts = await _excludeLocallyArchivedShifts(fetchedAccounts);
       if (!mounted) return;
       setState(() {
         _accounts = accounts;
@@ -110,6 +111,50 @@ class _OnlineSyncScreenState extends ConsumerState<OnlineSyncScreen> {
         _error = 'فشل تحميل الحركات: $e';
       });
     }
+  }
+
+  Future<List<Map<String, dynamic>>> _excludeLocallyArchivedShifts(
+    List<Map<String, dynamic>> accounts,
+  ) async {
+    final archivedRows =
+        await ref.read(databaseProvider).archivedShiftKeys();
+    final archivedIds = archivedRows
+        .map((row) => _asInt(row['server_id']))
+        .whereType<int>()
+        .toSet();
+    final archivedUuids = archivedRows
+        .map((row) => '${row['uuid'] ?? ''}'.trim())
+        .where((uuid) => uuid.isNotEmpty)
+        .toSet();
+    if (archivedIds.isEmpty && archivedUuids.isEmpty) return accounts;
+
+    return accounts.map((rawAccount) {
+      final account = Map<String, dynamic>.from(rawAccount);
+      final allShifts = (account['shifts'] as List? ?? const [])
+          .whereType<Map>()
+          .map((row) => Map<String, dynamic>.from(row))
+          .toList();
+      bool isArchived(Map<String, dynamic> shift) =>
+          archivedIds.contains(_asInt(shift['id'])) ||
+          archivedUuids.contains('${shift['uuid'] ?? ''}'.trim());
+      final hiddenIds = allShifts
+          .where(isArchived)
+          .map((shift) => _asInt(shift['id']))
+          .whereType<int>()
+          .toSet();
+      bool belongsToArchivedShift(Map row) =>
+          archivedIds.contains(_asInt(row['shift_id'])) ||
+          hiddenIds.contains(_asInt(row['shift_id']));
+
+      account['shifts'] = allShifts.where((shift) => !isArchived(shift)).toList();
+      for (final key in ['invoices', 'vouchers', 'transfers']) {
+        account[key] = (account[key] as List? ?? const [])
+            .whereType<Map>()
+            .where((row) => !belongsToArchivedShift(row))
+            .toList();
+      }
+      return account;
+    }).toList();
   }
 
   Future<void> _login() async {

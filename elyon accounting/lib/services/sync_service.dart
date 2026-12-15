@@ -296,6 +296,12 @@ class SyncService {
       try {
         await api.approve(type: type, id: id, status: 'approved');
         await db.markSyncConfirmed(type, id);
+        if (type == 'shift') {
+          await db.exec(
+            "UPDATE shift_archives SET approval_status='approved', settlement_status='settled' WHERE server_id=?",
+            [Variable(id)],
+          );
+        }
       } catch (_) {
         // سنحاول لاحقاً — لا نوقف العملية
       }
@@ -666,6 +672,10 @@ class SyncService {
     ]);
     if (await db.syncRecordExists(serverType, serverId)) {
       await _confirmWithServer(serverType, serverId);
+      await db.exec(
+        "UPDATE shift_archives SET approval_status='approved', settlement_status='settled' WHERE server_id=?",
+        [Variable(serverId)],
+      );
       return 'الوردية مُدخلة مسبقاً — تم تأكيد السيرفر.';
     }
     final approvalResponse =

@@ -2377,6 +2377,10 @@ class AppDatabase extends _$AppDatabase {
         'SELECT * FROM sync_approved_movements WHERE confirmed=0 ORDER BY id',
       );
 
+  Future<List<Map<String, Object?>>> archivedShiftKeys() => rows(
+        'SELECT server_id,uuid FROM shift_archives',
+      );
+
   Future<Map<String, Object?>?> findPersonByName(String name) async {
     final result = await rows(
       'SELECT * FROM persons WHERE name=? LIMIT 1',
