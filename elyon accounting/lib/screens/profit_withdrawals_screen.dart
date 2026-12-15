@@ -25,13 +25,18 @@ class _ProfitWithdrawalsScreenState extends State<ProfitWithdrawalsScreen> {
     final amount = TextEditingController(text: row == null ? '' : '${row['amount']}');
     final memo = TextEditingController(text: '${row?['memo'] ?? ''}');
     final date = TextEditingController(text: row == null ? DateTime.now().toIso8601String().substring(0, 10) : '${row['created_at']}'.substring(0, 10));
-    var person = _profitInt(row?['person_id']) ?? _profitInt(people.first['id'])!;
+    final validPeople = people.where((p) => _profitInt(p['id']) != null).toList();
+    final personIds = validPeople.map((p) => _profitInt(p['id'])!).toSet();
+    final savedPerson = _profitInt(row?['person_id']);
+    var person = savedPerson != null && personIds.contains(savedPerson)
+        ? savedPerson
+        : _profitInt(validPeople.first['id'])!;
     var currency = '${row?['currency'] ?? 'SYP'}';
     var cashbox = '${row?['cashbox'] ?? 'GENERAL_SYP'}';
     final ok = await showDialog<bool>(context: context, builder: (ctx) => StatefulBuilder(builder: (ctx, refresh) => AlertDialog(
       title: Text(row == null ? 'تسجيل سحب أرباح' : 'تعديل سحب الأرباح'),
       content: SizedBox(width: 440, child: Column(mainAxisSize: MainAxisSize.min, children: [
-        DropdownButtonFormField<int>(value: person, decoration: const InputDecoration(labelText: 'إسناد شخص (إلزامي)'), items: people.map((p) => DropdownMenuItem(value: _profitInt(p['id'])!, child: Text('${p['name']}'))).toList(), onChanged: (v) => refresh(() => person = v ?? person)),
+        DropdownButtonFormField<int>(value: person, decoration: const InputDecoration(labelText: 'إسناد شخص (إلزامي)'), items: validPeople.map((p) => DropdownMenuItem(value: _profitInt(p['id'])!, child: Text('${p['name']}'))).toList(), onChanged: (v) => refresh(() => person = v ?? person)),
         TextField(controller: amount, keyboardType: const TextInputType.numberWithOptions(decimal: true), decoration: InputDecoration(labelText: 'المبلغ • المتاح ${(available[currency] ?? 0).toStringAsFixed(2)} $currency')),
         DropdownButtonFormField<String>(value: currency, decoration: const InputDecoration(labelText: 'العملة'), items: const [DropdownMenuItem(value: 'SYP', child: Text('ليرة سورية')), DropdownMenuItem(value: 'USD', child: Text('دولار'))], onChanged: (v) => refresh(() {currency = v ?? 'SYP'; cashbox = currency == 'USD' ? 'GENERAL_USD' : 'GENERAL_SYP';})),
         DropdownButtonFormField<String>(value: cashbox, decoration: const InputDecoration(labelText: 'الصندوق'), items: (currency == 'USD' ? const ['GENERAL_USD', 'SHAM_USD'] : const ['GENERAL_SYP', 'SHAM_SYP']).map((v) => DropdownMenuItem(value: v, child: Text(v))).toList(), onChanged: (v) => refresh(() => cashbox = v ?? cashbox)),
