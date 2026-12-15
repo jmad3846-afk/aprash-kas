@@ -50,6 +50,7 @@ Route::middleware(['auth:sanctum', 'account.active', 'admin'])->prefix('desktop'
     Route::patch('/vouchers/{voucher}', [DesktopController::class, 'updatePendingVoucher']);
     Route::get('/warehouses', [DesktopController::class, 'warehouses']);
     Route::patch('/warehouse-transfers/{transfer}', [DesktopController::class, 'updateWarehouseTransfer']);
+    Route::post('/warehouse-transfers/{transfer}/reject', [DesktopController::class, 'rejectWarehouseTransfer']);
     Route::post('/approve', [DesktopController::class, 'approve']);
     Route::post('/approve-batch', [DesktopController::class, 'approveBatch']);
 

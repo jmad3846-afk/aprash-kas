@@ -443,9 +443,32 @@ class _OnlineSyncScreenState extends ConsumerState<OnlineSyncScreen> {
     setState(() => _busy.add('warehouse-transfer-$id'));
     try {
       final response = await _sync.api.fetchDesktopWarehouses();
+      final localRows = await ref.read(databaseProvider).rows(
+        'SELECT id,name,type FROM warehouses ORDER BY name',
+      );
+      final localById = <int, Map<String, Object?>>{
+        for (final row in localRows)
+          if (_asInt(row['id']) != null) _asInt(row['id'])!: row,
+      };
       final warehouses = (response['warehouses'] as List? ?? const [])
           .whereType<Map>()
-          .map((row) => Map<String, dynamic>.from(row))
+          .map((raw) {
+            final row = Map<String, dynamic>.from(raw);
+            final externalId = '${row['external_id'] ?? ''}';
+            final localId = RegExp(r'^desktop_warehouse_(\d+)$')
+                .firstMatch(externalId)
+                ?.group(1);
+            final local = (localId == null ? null : localById[int.tryParse(localId)]) ??
+                localRows
+                    .where((candidate) =>
+                        '${candidate['name'] ?? ''}' == '${row['name'] ?? ''}')
+                    .firstOrNull;
+            if (local != null) {
+              row['name'] = local['name'] ?? row['name'];
+              row['type'] = local['type'] ?? row['type'];
+            }
+            return row;
+          })
           .toList();
       for (final relationKey in ['from_warehouse', 'to_warehouse']) {
         final relation = transfer[relationKey];
@@ -484,6 +507,37 @@ class _OnlineSyncScreenState extends ConsumerState<OnlineSyncScreen> {
       ));
     } finally {
       if (mounted) setState(() => _busy.remove('warehouse-transfer-$id'));
+    }
+  }
+
+  Future<void> _rejectWarehouseTransfer(
+    Map<String, dynamic> transfer,
+  ) async {
+    final id = _asInt(transfer['id']);
+    if (id == null) return;
+    final confirmed = await _confirm(
+      title: 'رفض نقل المستودعات',
+      content: 'سيُعكس أثر النقل على رصيد المستودعين ويُحفظ الرفض على السيرفر.',
+    );
+    if (confirmed != true) return;
+    final key = 'warehouse-transfer-$id';
+    setState(() => _busy.add(key));
+    try {
+      await _sync.rejectWarehouseTransfer(id);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text('تم رفض النقل وعكس أثره المخزني.'),
+      ));
+      await _loadPending();
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text('تعذر رفض النقل: $e'),
+        backgroundColor: Colors.red,
+      ));
+      await _loadPending();
+    } finally {
+      if (mounted) setState(() => _busy.remove(key));
     }
   }
 
@@ -859,6 +913,7 @@ class _OnlineSyncScreenState extends ConsumerState<OnlineSyncScreen> {
                     onApproveShift: _approveShift,
                     onApproveTransfer: _approveTransfer,
                     onEditWarehouseTransfer: _editWarehouseTransfer,
+                    onRejectWarehouseTransfer: _rejectWarehouseTransfer,
                     onReject: _reject,
                     onApproveAll: () => _approveAll(a),
                   ),
@@ -935,6 +990,7 @@ class _AccountPendingView extends StatelessWidget {
   final Future<void> Function(Map<String, dynamic>) onApproveShift;
   final Future<void> Function(Map<String, dynamic>) onApproveTransfer;
   final Future<void> Function(Map<String, dynamic>) onEditWarehouseTransfer;
+  final Future<void> Function(Map<String, dynamic>) onRejectWarehouseTransfer;
   final Future<void> Function(String, int, String) onReject;
   final VoidCallback onApproveAll;
 
@@ -948,6 +1004,7 @@ class _AccountPendingView extends StatelessWidget {
     required this.onApproveShift,
     required this.onApproveTransfer,
     required this.onEditWarehouseTransfer,
+    required this.onRejectWarehouseTransfer,
     required this.onReject,
     required this.onApproveAll,
   });
@@ -1091,6 +1148,8 @@ class _AccountPendingView extends StatelessWidget {
                         ),
                         onEdit: () =>
                             onEditWarehouseTransfer(warehouseTransfer),
+                        onReject: () =>
+                            onRejectWarehouseTransfer(warehouseTransfer),
                       ),
                   ],
                   accountInfo:
@@ -1713,6 +1772,11 @@ class _EditWarehouseTransferDialogState
   late final TextEditingController _notes;
   int? _fromId;
   int? _toId;
+  String _itemType = '';
+
+  List<Map<String, dynamic>> get _itemWarehouses => widget.warehouses
+      .where((warehouse) => '${warehouse['type'] ?? ''}' == _itemType)
+      .toList();
 
   @override
   void initState() {
@@ -1726,6 +1790,18 @@ class _EditWarehouseTransferDialogState
         : <String, dynamic>{};
     _fromId = _asInt(transfer['from_warehouse_id'] ?? from['id']);
     _toId = _asInt(transfer['to_warehouse_id'] ?? to['id']);
+    final selectedSource = widget.warehouses
+        .where((warehouse) => _asInt(warehouse['id']) == _fromId)
+        .firstOrNull;
+    _itemType = '${selectedSource?['type'] ?? from['type'] ?? ''}';
+    final selectedDestination = widget.warehouses
+        .where((warehouse) => _asInt(warehouse['id']) == _toId)
+        .firstOrNull;
+    if (_itemType.isNotEmpty &&
+        selectedDestination != null &&
+        '${selectedDestination['type'] ?? ''}' != _itemType) {
+      _toId = null;
+    }
     _quantity =
         TextEditingController(text: '${_asNum(transfer['quantity']) ?? ''}');
     _notes = TextEditingController(text: '${transfer['notes'] ?? ''}');
@@ -1743,6 +1819,7 @@ class _EditWarehouseTransferDialogState
     final quantity = _asNum(_quantity.text);
     if (_fromId == null ||
         _toId == null ||
+        _itemType.trim().isEmpty ||
         _fromId == _toId ||
         quantity == null ||
         !quantity.isFinite ||
@@ -1755,6 +1832,7 @@ class _EditWarehouseTransferDialogState
     Navigator.pop(context, {
       'from_warehouse_id': _fromId,
       'to_warehouse_id': _toId,
+      'item_type': _itemType,
       'quantity': quantity,
       'notes': _notes.text.trim(),
     });
@@ -1770,7 +1848,7 @@ class _EditWarehouseTransferDialogState
           Expanded(
             child:
                 Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text('تعديل نقل بين المستودعات'),
+              Text('تعديل النقل بين المستودعات'),
               SizedBox(height: 4),
               Text('اختر المستودعين وحدّث كمية النقل',
                   style:
@@ -1784,27 +1862,56 @@ class _EditWarehouseTransferDialogState
           child: Form(
             key: _form,
             child: Column(mainAxisSize: MainAxisSize.min, children: [
+              DropdownButtonFormField<String>(
+                initialValue: _itemType.isEmpty ? null : _itemType,
+                decoration: const InputDecoration(labelText: 'الصنف'),
+                items: widget.warehouses
+                    .map((warehouse) => '${warehouse['type'] ?? ''}')
+                    .where((type) => type.trim().isNotEmpty)
+                    .toSet()
+                    .map((type) => DropdownMenuItem(
+                          value: type,
+                          child: Text(type),
+                        ))
+                    .toList(),
+                onChanged: (value) => setState(() {
+                  _itemType = value ?? '';
+                  if (!_itemWarehouses.any(
+                      (warehouse) => _asInt(warehouse['id']) == _fromId)) {
+                    _fromId = null;
+                  }
+                  if (!_itemWarehouses.any(
+                      (warehouse) => _asInt(warehouse['id']) == _toId)) {
+                    _toId = null;
+                  }
+                }),
+              ),
+              const SizedBox(height: 10),
               DropdownMenu<int>(
                 expandedInsets: EdgeInsets.zero,
                 enableFilter: true,
                 initialSelection: _fromId,
-                label: const Text('من مستودع'),
-                dropdownMenuEntries: widget.warehouses
+                label: const Text('المستودع المصدر'),
+                dropdownMenuEntries: _itemWarehouses
                     .map((warehouse) => DropdownMenuEntry<int>(
                           value: _asInt(warehouse['id'])!,
                           label: '${warehouse['name'] ?? 'مستودع'}',
                           trailingIcon: Text('#${warehouse['id']}'),
                         ))
                     .toList(),
-                onSelected: (value) => setState(() => _fromId = value),
+                onSelected: (value) => setState(() {
+                  _fromId = value;
+                  if (_toId == value) _toId = null;
+                }),
               ),
               const SizedBox(height: 10),
               DropdownMenu<int>(
                 expandedInsets: EdgeInsets.zero,
                 enableFilter: true,
                 initialSelection: _toId,
-                label: const Text('إلى مستودع'),
-                dropdownMenuEntries: widget.warehouses
+                label: const Text('المستودع الهدف'),
+                dropdownMenuEntries: _itemWarehouses
+                    .where((warehouse) => _asInt(warehouse['id']) != _fromId)
                     .map((warehouse) => DropdownMenuEntry<int>(
                           value: _asInt(warehouse['id'])!,
                           label: '${warehouse['name'] ?? 'مستودع'}',
@@ -1855,10 +1962,12 @@ class _WarehouseTransferCard extends StatelessWidget {
   final Map<String, dynamic> transfer;
   final bool busy;
   final VoidCallback onEdit;
+  final VoidCallback onReject;
   const _WarehouseTransferCard({
     required this.transfer,
     required this.busy,
     required this.onEdit,
+    required this.onReject,
   });
 
   @override
@@ -1870,6 +1979,7 @@ class _WarehouseTransferCard extends StatelessWidget {
         ? Map<String, dynamic>.from(transfer['to_warehouse'] as Map)
         : const <String, dynamic>{};
     final quantity = _asNum(transfer['quantity']) ?? 0;
+    final rejected = transfer['approval_status'] == 'rejected';
     return Card(
       margin: const EdgeInsets.symmetric(vertical: 5),
       color: Theme.of(context)
@@ -1886,10 +1996,13 @@ class _WarehouseTransferCard extends StatelessWidget {
           '${(transfer['notes'] ?? '').toString().trim().isEmpty ? '' : '\n${transfer['notes']}'}',
         ),
         trailing: Row(mainAxisSize: MainAxisSize.min, children: [
-          const Chip(label: Text('معتمد تلقائياً')),
+          Chip(
+            label: Text(rejected ? 'مرفوض' : 'معتمد تلقائياً'),
+            backgroundColor: rejected ? Colors.red.shade100 : null,
+          ),
           IconButton(
             tooltip: 'تعديل النقل',
-            onPressed: busy ? null : onEdit,
+            onPressed: busy || rejected ? null : onEdit,
             icon: busy
                 ? const SizedBox(
                     width: 18,
@@ -1897,6 +2010,11 @@ class _WarehouseTransferCard extends StatelessWidget {
                     child: CircularProgressIndicator(strokeWidth: 2),
                   )
                 : const Icon(Icons.edit_outlined),
+          ),
+          IconButton(
+            tooltip: 'رفض النقل وعكس أثره',
+            onPressed: busy || rejected ? null : onReject,
+            icon: const Icon(Icons.undo_rounded, color: Colors.red),
           ),
         ]),
       ),

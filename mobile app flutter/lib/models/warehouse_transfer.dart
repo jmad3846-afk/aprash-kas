@@ -1,6 +1,7 @@
 class WarehouseTransfer {
   static const String statusPending = 'pending';
   static const String statusSynced = 'synced';
+  static const String statusRejected = 'rejected';
 
   final String uuid;
   final int fromWarehouseId;

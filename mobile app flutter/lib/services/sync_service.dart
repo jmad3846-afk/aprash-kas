@@ -371,6 +371,7 @@ class SyncService {
     for (final transfer in LocalDb.getWarehouseTransfers()) {
       final row = warehouseTransferRows[transfer.uuid];
       if (row == null) continue;
+      final remoteStatus = '${row['approval_status'] ?? ''}';
       final from = row['from_warehouse'] is Map
           ? Map<String, dynamic>.from(row['from_warehouse'] as Map)
           : <String, dynamic>{};
@@ -386,7 +387,10 @@ class SyncService {
           quantity: _syncNum(row['quantity'])?.toDouble(),
           notes: row['notes']?.toString(),
           createdAt: row['occurred_at']?.toString(),
-          syncStatus: WarehouseTransfer.statusSynced,
+          syncStatus: transfer.syncStatus == WarehouseTransfer.statusRejected ||
+                  remoteStatus == 'rejected'
+              ? WarehouseTransfer.statusRejected
+              : WarehouseTransfer.statusSynced,
         ),
       );
     }

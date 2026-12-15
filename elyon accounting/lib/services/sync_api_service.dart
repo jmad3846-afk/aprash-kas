@@ -187,6 +187,9 @@ class SyncApiService {
           int id, Map<String, dynamic> body) =>
       _request('PATCH', '/desktop/warehouse-transfers/$id', body: body);
 
+  Future<Map<String, dynamic>> rejectWarehouseTransfer(int id) =>
+      _request('POST', '/desktop/warehouse-transfers/$id/reject');
+
   /// اعتماد/رفض مجموعة حركات.
   Future<Map<String, dynamic>> approveBatch({
     required String type,

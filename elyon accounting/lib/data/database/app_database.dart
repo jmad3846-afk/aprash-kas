@@ -13,7 +13,7 @@ num? _databaseNum(Object? value) => value is num
 class AppDatabase extends _$AppDatabase {
   AppDatabase() : super(driftDatabase(name: 'elyon_accounting'));
   @override
-  int get schemaVersion => 31;
+  int get schemaVersion => 32;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -31,6 +31,8 @@ class AppDatabase extends _$AppDatabase {
               'CREATE TABLE warehouse_product_stock(warehouse_id INTEGER NOT NULL REFERENCES warehouses(id),product_id INTEGER NOT NULL REFERENCES products(id),quantity REAL NOT NULL DEFAULT 0,PRIMARY KEY(warehouse_id,product_id))');
           await customStatement(
               'CREATE TABLE IF NOT EXISTS warehouse_transfer_deltas(server_id INTEGER NOT NULL,warehouse_id INTEGER NOT NULL REFERENCES warehouses(id),quantity_delta REAL NOT NULL,PRIMARY KEY(server_id,warehouse_id))');
+          await customStatement(
+              'CREATE TABLE IF NOT EXISTS warehouse_transfer_states(server_id INTEGER PRIMARY KEY,status TEXT NOT NULL,updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)');
           await customStatement(
               'CREATE TABLE IF NOT EXISTS expense_inventory_details(expense_id INTEGER PRIMARY KEY REFERENCES expenses(id) ON DELETE CASCADE,warehouse_id INTEGER NOT NULL REFERENCES warehouses(id),quantity REAL NOT NULL)');
           await customStatement(
@@ -467,6 +469,10 @@ class AppDatabase extends _$AppDatabase {
                 'GENERAL_' || CASE WHEN vouchers.currency='USD' THEN 'USD' ELSE 'SYP' END
               )
             ''');
+          }
+          if (from < 32) {
+            await customStatement(
+                'CREATE TABLE IF NOT EXISTS warehouse_transfer_states(server_id INTEGER PRIMARY KEY,status TEXT NOT NULL,updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)');
           }
           if (from < 22) {
             await addColumnIfMissing('cash_movements', 'source_account',
@@ -2367,6 +2373,19 @@ class AppDatabase extends _$AppDatabase {
       [Variable(serverId), Variable(toWarehouseId), Variable(quantity)],
     );
   }
+
+  Future<String?> warehouseTransferStatus(int serverId) async {
+    final result = await rows(
+      'SELECT status FROM warehouse_transfer_states WHERE server_id=? LIMIT 1',
+      [Variable(serverId)],
+    );
+    return result.isEmpty ? null : '${result.first['status']}';
+  }
+
+  Future<void> saveWarehouseTransferStatus(int serverId, String status) => exec(
+        'INSERT INTO warehouse_transfer_states(server_id,status,updated_at) VALUES(?,?,CURRENT_TIMESTAMP) ON CONFLICT(server_id) DO UPDATE SET status=excluded.status,updated_at=CURRENT_TIMESTAMP',
+        [Variable(serverId), Variable(status)],
+      );
 
   Future<void> markSyncConfirmed(String serverType, int serverId) async => exec(
         'UPDATE sync_approved_movements SET confirmed=1 WHERE server_type=? AND server_id=?',

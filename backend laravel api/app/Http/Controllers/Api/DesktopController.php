@@ -359,6 +359,7 @@ class DesktopController extends Controller
         $data = $request->validate([
             'from_warehouse_id' => ['required', 'integer', 'exists:warehouses,id'],
             'to_warehouse_id' => ['required', 'integer', 'exists:warehouses,id'],
+            'item_type' => ['nullable', 'string', 'max:100'],
             'quantity' => ['required', 'numeric', 'gt:0'],
             'notes' => ['nullable', 'string', 'max:2000'],
         ]);
@@ -374,6 +375,10 @@ class DesktopController extends Controller
             }
             $from = Warehouse::whereKey($data['from_warehouse_id'])->where('is_active', true)->lockForUpdate()->firstOrFail();
             $to = Warehouse::whereKey($data['to_warehouse_id'])->where('is_active', true)->lockForUpdate()->firstOrFail();
+            if (($from->type ?? '') !== ($to->type ?? '') ||
+                (isset($data['item_type']) && $data['item_type'] !== $from->type)) {
+                abort(422, 'يجب أن يتطابق الصنف مع نوع المستودعين المحددين.');
+            }
             $quantity = (float) $data['quantity'];
             if (! is_finite($quantity) || $quantity <= 0) {
                 abort(422, 'أدخل كمية لترات صحيحة أكبر من صفر.');
@@ -381,9 +386,14 @@ class DesktopController extends Controller
             $fromKey = (string) ($from->external_id ?: $from->id);
             $available = collect($balances->calculate(includeUnapproved: true)['warehouses'] ?? [])
                 ->first(static fn ($row) => (string) ($row['external_id'] ?? '') === $fromKey);
-            $previousSourceQuantity = (int) $model->from_warehouse_id === (int) $from->id
-                ? (float) $model->quantity : 0.0;
-            if ((float) ($available['quantity'] ?? 0) + $previousSourceQuantity + 0.000001 < $quantity) {
+            $availableQuantity = (float) ($available['quantity'] ?? 0);
+            if ((int) $model->from_warehouse_id === (int) $from->id) {
+                $availableQuantity += (float) $model->quantity;
+            } elseif ((int) $model->to_warehouse_id === (int) $from->id) {
+                // Undo the old destination credit before checking it as the new source.
+                $availableQuantity -= (float) $model->quantity;
+            }
+            if ($availableQuantity + 0.000001 < $quantity) {
                 abort(422, 'الكمية المتاحة في المستودع المصدر لا تكفي.');
             }
 
@@ -391,10 +401,27 @@ class DesktopController extends Controller
                 'from_warehouse_id' => $from->id,
                 'to_warehouse_id' => $to->id,
                 'quantity' => $quantity,
+                'approval_status' => 'auto-approved',
                 'notes' => $data['notes'] ?? null,
             ]);
             return response()->json(['transfer' => $model->fresh(['fromWarehouse', 'toWarehouse', 'account', 'shift'])]);
         });
+    }
+
+    public function rejectWarehouseTransfer(int $transfer)
+    {
+        $model = DB::transaction(function () use ($transfer) {
+            $model = WarehouseTransfer::with(['fromWarehouse', 'toWarehouse', 'account', 'shift'])
+                ->whereKey($transfer)->lockForUpdate()->firstOrFail();
+            if ($model->approval_status === 'rejected') return $model;
+            if (! in_array($model->approval_status, ['auto-approved', 'approved'], true)) {
+                abort(422, 'لا يمكن رفض حركة نقل تمت معالجتها مسبقاً.');
+            }
+            $model->update(['approval_status' => 'rejected']);
+            return $model->fresh(['fromWarehouse', 'toWarehouse', 'account', 'shift']);
+        });
+
+        return response()->json(['transfer' => $model]);
     }
 
     /**

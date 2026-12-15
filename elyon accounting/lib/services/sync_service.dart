@@ -199,6 +199,11 @@ class SyncService {
           if (!['auto-approved', 'approved'].contains(row['approval_status'])) {
             continue;
           }
+          final transferId = _integer(row['id']);
+          if (transferId != null &&
+              await db.warehouseTransferStatus(transferId) == 'rejected') {
+            continue;
+          }
           transfers.add((
             transfer: row,
             account: account['account'] is Map
@@ -238,6 +243,10 @@ class SyncService {
           fromWarehouseId: fromId,
           toWarehouseId: toId,
           quantity: quantity,
+        );
+        await db.saveWarehouseTransferStatus(
+          transferId,
+          '${transfer['approval_status'] ?? 'auto-approved'}',
         );
         if (!await db.syncRecordExists('warehouse_transfer', transferId)) {
           await db.recordSyncApproval(
@@ -922,6 +931,10 @@ class SyncService {
         toWarehouseId: toId,
         quantity: quantity,
       );
+      await db.saveWarehouseTransferStatus(
+        serverId,
+        '${transfer['approval_status'] ?? 'auto-approved'}',
+      );
       if (!await db.syncRecordExists('warehouse_transfer', serverId)) {
         await db.recordSyncApproval(
           serverType: 'warehouse_transfer',
@@ -961,6 +974,22 @@ class SyncService {
       }
       await db.markSyncConfirmed('warehouse_transfer', serverId);
     });
+    await syncUnifiedBalances();
+  }
+
+  Future<void> rejectWarehouseTransfer(int serverId) async {
+    await db.transaction(() async {
+      await db.exec(
+        'DELETE FROM warehouse_transfer_deltas WHERE server_id=?',
+        [Variable(serverId)],
+      );
+      await db.saveWarehouseTransferStatus(serverId, 'rejected');
+      await db.exec(
+        "DELETE FROM distribution_driver_operations WHERE server_type='warehouse_transfer' AND server_id=?",
+        [Variable(serverId)],
+      );
+    });
+    await api.rejectWarehouseTransfer(serverId);
     await syncUnifiedBalances();
   }
 
