@@ -870,6 +870,27 @@ class PdfService {
   static String _dateLabel(DateTime date) =>
       '${date.year.toString().padLeft(4, '0')}-${date.month.toString().padLeft(2, '0')}-${date.day.toString().padLeft(2, '0')}';
 
+  static String _dateOnly(Object? value) {
+    if (value is DateTime) return _dateLabel(value);
+    final raw = value?.toString().trim() ?? '';
+    if (raw.isEmpty) return '—';
+    final prefix = RegExp(r'^(\d{4}-\d{2}-\d{2})').firstMatch(raw)?.group(1);
+    if (prefix != null) {
+      final parsedPrefix = DateTime.tryParse(prefix);
+      if (parsedPrefix != null) return _dateLabel(parsedPrefix);
+    }
+    final parsed = DateTime.tryParse(raw);
+    return parsed == null ? '—' : _dateLabel(parsed);
+  }
+
+  static double _safeDouble(Object? value) {
+    if (value is num) return value.toDouble();
+    return double.tryParse(
+          '${value ?? ''}'.trim().replaceAll(',', ''),
+        ) ??
+        0;
+  }
+
   static String _timeLabel(DateTime date) =>
       '${date.hour.toString().padLeft(2, '0')}:${date.minute.toString().padLeft(2, '0')}';
 
@@ -1796,20 +1817,19 @@ class PdfService {
       final type = '${movement['movement_type'] ?? ''}';
       final positive = type == 'topup' || type == 'تعبئة رصيد' ||
           type == 'mtn_return' || type == 'فاتورة إرجاع MTN';
+      final amount = _safeDouble(movement['amount']);
       return <String>[
-        '${movement['occurred_at'] ?? ''}',
+        _dateOnly(movement['occurred_at']),
         '${movement['driver_name'] ?? '—'} • ${movement['vehicle_name'] ?? '—'}',
         type,
-        '${positive ? '+' : '-'}${movement['amount'] ?? 0} ${movement['currency'] ?? 'SYP'}',
+        '${positive ? '+' : '-'}${amount.toStringAsFixed(2)} ${movement['currency'] ?? 'SYP'}',
         '${movement['notes'] ?? ''}',
       ];
     }).toList();
     double total(String currency) => movements.fold<double>(0, (sum, row) {
           if ('${row['currency']}' != currency) return sum;
           final type = '${row['movement_type'] ?? ''}';
-          final amount = row['amount'] is num
-              ? (row['amount'] as num).toDouble()
-              : double.tryParse('${row['amount'] ?? ''}') ?? 0;
+          final amount = _safeDouble(row['amount']);
           return sum + ((type == 'topup' || type == 'تعبئة رصيد' ||
                   type == 'mtn_return' || type == 'فاتورة إرجاع MTN')
               ? amount
