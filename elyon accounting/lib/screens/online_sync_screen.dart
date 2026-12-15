@@ -988,7 +988,9 @@ class _AccountPendingView extends StatelessWidget {
                 _VoucherCard(
                   voucher: vou,
                   busy: busy.contains('voucher-${vou['id']}'),
-                  canEdit: driverAccount,
+                  canEdit: driverAccount ||
+                      vou['type'] == 'receipt' ||
+                      vou['type'] == 'payment',
                   onEdit: () => onEditVoucher(vou),
                   onApprove: () => onApproveVoucher(vou),
                   onReject: () =>
@@ -1016,7 +1018,9 @@ class _AccountPendingView extends StatelessWidget {
                       _VoucherCard(
                         voucher: vou,
                         busy: busy.contains('voucher-${vou['id']}'),
-                        canEdit: driverAccount,
+                        canEdit: driverAccount ||
+                            vou['type'] == 'receipt' ||
+                            vou['type'] == 'payment',
                         onEdit: () => onEditVoucher(vou),
                         onApprove: () => onApproveVoucher(vou),
                         onReject: () => onReject(
@@ -2440,6 +2444,9 @@ class _EditPendingVoucherDialogState extends State<_EditPendingVoucherDialog> {
   String _cashboxCode = '';
   late String _currency;
   late String _mode;
+  late String _type;
+
+  bool get _requiresParty => _type == 'receipt' || _type == 'payment';
 
   @override
   void initState() {
@@ -2455,6 +2462,7 @@ class _EditPendingVoucherDialogState extends State<_EditPendingVoucherDialog> {
     _date = TextEditingController(
         text: rawDate.length >= 10 ? rawDate.substring(0, 10) : rawDate);
     _currency = '${voucher['currency'] ?? 'SYP'}'.toUpperCase();
+    _type = '${voucher['type'] ?? 'expense'}';
     final oldCashbox = '${voucher['cashbox'] ?? ''}';
     final cashboxFamily = oldCashbox.startsWith('SHAM') ? 'SHAM' : 'GENERAL';
     _cashboxCode = '${cashboxFamily}_$_currency';
@@ -2512,6 +2520,12 @@ class _EditPendingVoucherDialogState extends State<_EditPendingVoucherDialog> {
 
   void _save() {
     if (!_form.currentState!.validate()) return;
+    if (_requiresParty && _partyId == null) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text('يرجى اختيار العميل / المورد أولاً.'),
+      ));
+      return;
+    }
     final inventory = _mode == 'inventory';
     final amount = inventory ? 0.0 : double.tryParse(_amount.text.trim());
     final quantity = inventory ? double.tryParse(_quantity.text.trim()) : null;
@@ -2527,9 +2541,14 @@ class _EditPendingVoucherDialogState extends State<_EditPendingVoucherDialog> {
     }
     Navigator.pop(context, {
       'amount': amount ?? 0,
+      'type': _type,
       'currency': _currency,
       'cashbox': _cashboxCode,
       'party_id': _partyId,
+      'party_name': _people
+          .where((row) => _asInt(row['id']) == _partyId)
+          .map((row) => '${row['name'] ?? ''}')
+          .firstOrNull,
       'notes': _notes.text.trim(),
       'voucher_date': _date.text.trim().isEmpty ? null : _date.text.trim(),
       'expense_mode': _mode,
@@ -2548,7 +2567,7 @@ class _EditPendingVoucherDialogState extends State<_EditPendingVoucherDialog> {
           Expanded(
             child:
                 Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text('تعديل الحركة المعلقة'),
+              Text('تعديل السند المعلق'),
               SizedBox(height: 4),
               Text('حدّث بيانات السند ثم احفظ التغييرات',
                   style:
@@ -2568,6 +2587,20 @@ class _EditPendingVoucherDialogState extends State<_EditPendingVoucherDialog> {
                 child: Column(mainAxisSize: MainAxisSize.min, children: [
                   const _SectionHeader(
                       'بيانات الحركة', Icons.receipt_long_outlined),
+                  if (widget.voucher['type'] == 'receipt' ||
+                      widget.voucher['type'] == 'payment')
+                    DropdownButtonFormField<String>(
+                      initialValue: _type,
+                      decoration: const InputDecoration(labelText: 'نوع السند'),
+                      items: const [
+                        DropdownMenuItem(
+                            value: 'receipt', child: Text('سند قبض')),
+                        DropdownMenuItem(
+                            value: 'payment', child: Text('سند دفع')),
+                      ],
+                      onChanged: (value) =>
+                          setState(() => _type = value ?? _type),
+                    ),
                   if (widget.voucher['type'] == 'expense')
                     DropdownButtonFormField<String>(
                       initialValue: _mode,
@@ -2667,10 +2700,13 @@ class _EditPendingVoucherDialogState extends State<_EditPendingVoucherDialog> {
                   DropdownMenu<int>(
                     expandedInsets: EdgeInsets.zero,
                     enableFilter: true,
-                    initialSelection: _partyId ?? 0,
-                    label: const Text('العميل / المورد'),
+                    initialSelection: _partyId ?? (_requiresParty ? null : 0),
+                    label: Text(
+                        _requiresParty ? 'العميل / المورد *' : 'العميل / المورد'),
                     dropdownMenuEntries: [
-                      const DropdownMenuEntry<int>(value: 0, label: 'بدون طرف'),
+                      if (!_requiresParty)
+                        const DropdownMenuEntry<int>(
+                            value: 0, label: 'بدون طرف'),
                       ..._people.map((row) => DropdownMenuEntry<int>(
                             value: _asInt(row['id'])!,
                             label: '${row['name'] ?? 'طرف'}',

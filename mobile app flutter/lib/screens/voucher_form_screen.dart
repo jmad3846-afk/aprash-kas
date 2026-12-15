@@ -106,12 +106,14 @@ class _VoucherFormScreenState extends State<VoucherFormScreen> {
     final picked = await PartyPickerDialog.show(
       context,
       parties: controller.parties,
-      title: 'اختر الطرف (اختياري)',
+      title: _requiresParty ? 'اختر العميل / المورد' : 'اختر الطرف (اختياري)',
     );
     if (picked != null) {
       setState(() => _party = picked);
     }
   }
+
+  bool get _requiresParty => widget.type == 'receipt' || widget.type == 'payment';
 
   Future<void> _pickDate() async {
     final picked = await showDatePicker(
@@ -138,6 +140,12 @@ class _VoucherFormScreenState extends State<VoucherFormScreen> {
   }
 
   Future<void> _save() async {
+    if (_requiresParty && (_party?.id == null || _party!.name.trim().isEmpty)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('يرجى اختيار الشخص / الطرف أولاً')),
+      );
+      return;
+    }
     if (!_formKey.currentState!.validate()) return;
 
     final controller = context.read<AppController>();
@@ -230,7 +238,7 @@ class _VoucherFormScreenState extends State<VoucherFormScreen> {
         child: ListView(
           padding: const EdgeInsets.all(16),
           children: [
-            // الطرف (اختياري)
+            // Expenses remain party-free; receipts and payments require a party.
             if (!_isMtnExpense && widget.type != 'expense')
               Card(
                 child: Padding(
@@ -238,8 +246,8 @@ class _VoucherFormScreenState extends State<VoucherFormScreen> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      const Text(
-                        'الطرف (اختياري)',
+                      Text(
+                        _requiresParty ? 'العميل / المورد *' : 'الطرف (اختياري)',
                         style: TextStyle(
                           fontWeight: FontWeight.bold,
                           fontSize: 14,
@@ -254,7 +262,9 @@ class _VoucherFormScreenState extends State<VoucherFormScreen> {
                             suffixIcon: Icon(Icons.arrow_drop_down),
                           ),
                           child: Text(
-                            _party?.name ?? 'اضغط لاختيار طرف أو تخطَّ',
+                            _party?.name ?? (_requiresParty
+                                ? 'اضغط لاختيار العميل / المورد'
+                                : 'اضغط لاختيار طرف أو تخطَّ'),
                             style: TextStyle(
                               color: _party == null
                                   ? Colors.grey

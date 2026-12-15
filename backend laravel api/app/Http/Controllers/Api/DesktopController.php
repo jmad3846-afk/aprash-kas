@@ -235,6 +235,7 @@ class DesktopController extends Controller
     public function updatePendingVoucher(Request $request, int $voucher, UnifiedBalanceService $balances)
     {
         $data = $request->validate([
+            'type' => ['nullable', Rule::in(['receipt', 'payment'])],
             'amount' => ['required', 'numeric', 'min:0'],
             'currency' => ['required', Rule::in(['SYP', 'USD'])],
             'cashbox' => ['nullable', 'string', Rule::in(['GENERAL_SYP','GENERAL_USD','SHAM_SYP','SHAM_USD'])],
@@ -250,6 +251,13 @@ class DesktopController extends Controller
             $model = PendingVoucher::whereKey($voucher)->lockForUpdate()->firstOrFail();
             if ($model->approval_status !== PendingVoucher::STATUS_PENDING) {
                 abort(422, 'لا يمكن تعديل سند تمت معالجته.');
+            }
+            $type = in_array($model->type, ['receipt', 'payment'], true)
+                ? ($data['type'] ?? $model->type)
+                : $model->type;
+            $partyId = $data['party_id'] ?? null;
+            if (in_array($type, ['receipt', 'payment'], true) && ! $partyId) {
+                abort(422, 'سند القبض أو الدفع يتطلب اختيار العميل أو المورد.');
             }
             $mode = $data['expense_mode'] ?? 'money';
             if ($model->type === 'mtn_expense' && $mode !== 'mtn_balance') {
@@ -292,10 +300,11 @@ class DesktopController extends Controller
                 $cashbox = $expectedCode;
             }
             $model->update([
+                'type' => $type,
                 'amount' => $amount,
                 'currency' => $data['currency'],
                 'cashbox' => $cashbox,
-                'party_id' => $data['party_id'] ?? null,
+                'party_id' => $partyId,
                 'notes' => $data['notes'] ?? null,
                 'voucher_date' => $data['voucher_date'] ?? null,
                 'expense_mode' => $mode,

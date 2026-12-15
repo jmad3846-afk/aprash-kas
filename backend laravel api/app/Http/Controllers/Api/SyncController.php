@@ -329,6 +329,7 @@ class SyncController extends Controller
             'vouchers.*.quantity' => ['nullable', 'numeric'],
             'vouchers.*.warehouse_id' => ['nullable', 'integer', 'exists:warehouses,id'],
             'vouchers.*.party_id' => ['nullable', 'integer', 'exists:parties,id'],
+            'vouchers.*.party_name' => ['nullable', 'string', 'max:255'],
             'vouchers.*.currency' => ['nullable', Rule::in(['SYP', 'USD'])],
             'vouchers.*.cashbox' => ['nullable', 'string', Rule::in(['GENERAL_SYP','GENERAL_USD','SHAM_SYP','SHAM_USD'])],
             'vouchers.*.shift_id' => ['nullable', 'integer'],
@@ -746,6 +747,14 @@ class SyncController extends Controller
                     // ledger entries; ignore party references from old queues.
                     $voucherData['party_id'] = null;
                 }
+                if (in_array($voucherData['type'], ['receipt', 'payment'], true) && empty($voucherData['party_id'])) {
+                    throw ValidationException::withMessages([
+                        'vouchers' => 'سند القبض أو الدفع يتطلب اختيار العميل أو المورد.',
+                    ]);
+                }
+                // The readable label is useful in the sync payload; the relation
+                // is persisted by its ID and resolved to the canonical party name.
+                unset($voucherData['party_name']);
                 $sourceCreatedAt = $voucherData['source_created_at'] ?? $voucherData['created_at'] ?? $voucherData['voucher_date'] ?? now();
                 unset($voucherData['source_created_at']);
                 $activeShiftId($voucherData);

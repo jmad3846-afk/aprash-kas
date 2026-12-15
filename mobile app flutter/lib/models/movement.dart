@@ -257,6 +257,7 @@ class Movement {
     'uuid': uuid,
     'type': type,
     'party_id': partyId,
+    'party_name': partyName,
     'currency': currency,
     'cashbox': cashbox,
     'amount': amount,
