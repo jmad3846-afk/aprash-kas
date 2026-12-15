@@ -2454,8 +2454,10 @@ class _EditPendingVoucherDialogState extends State<_EditPendingVoucherDialog> {
     final rawDate = '${voucher['voucher_date'] ?? ''}';
     _date = TextEditingController(
         text: rawDate.length >= 10 ? rawDate.substring(0, 10) : rawDate);
-    _currency = '${voucher['currency'] ?? 'SYP'}';
-    _cashboxCode = '${voucher['cashbox'] ?? 'GENERAL_SYP'}';
+    _currency = '${voucher['currency'] ?? 'SYP'}'.toUpperCase();
+    final oldCashbox = '${voucher['cashbox'] ?? ''}';
+    final cashboxFamily = oldCashbox.startsWith('SHAM') ? 'SHAM' : 'GENERAL';
+    _cashboxCode = '${cashboxFamily}_$_currency';
     _mode = '${voucher['expense_mode'] ?? 'money'}';
     _loadLocalOptions();
   }
@@ -2634,8 +2636,12 @@ class _EditPendingVoucherDialogState extends State<_EditPendingVoucherDialog> {
                       DropdownMenuItem(value: 'SYP', child: Text('SYP')),
                       DropdownMenuItem(value: 'USD', child: Text('USD'))
                     ],
-                    onChanged: (value) =>
-                        setState(() => _currency = value ?? 'SYP'),
+                    onChanged: (value) => setState(() {
+                      _currency = value ?? 'SYP';
+                      final family =
+                          _cashboxCode.startsWith('SHAM_') ? 'SHAM' : 'GENERAL';
+                      _cashboxCode = '${family}_$_currency';
+                    }),
                   ),
                   DropdownMenu<String>(
                     expandedInsets: EdgeInsets.zero,
@@ -2643,15 +2649,19 @@ class _EditPendingVoucherDialogState extends State<_EditPendingVoucherDialog> {
                     initialSelection: _cashboxCode,
                     label: const Text('الصندوق'),
                     dropdownMenuEntries: [
-                      ..._cashboxes.map((row) => DropdownMenuEntry<String>(
-                            value: '${row['code']}',
-                            label: '${row['name'] ?? row['code']}',
-                            trailingIcon: Text(
-                                '${row['currency'] ?? ''} • ${row['code']}'),
-                          )),
+                      ..._cashboxes
+                          .where((row) => '${row['currency']}' == _currency)
+                          .map((row) => DropdownMenuEntry<String>(
+                                value: '${row['code']}',
+                                label: '${row['name'] ?? row['code']}',
+                                trailingIcon: Text(
+                                    '${row['currency'] ?? ''} • ${row['code']}'),
+                              )),
                     ],
-                    onSelected: (value) =>
-                        setState(() => _cashboxCode = value ?? ''),
+                    onSelected: (value) => setState(() {
+                      _cashboxCode = value ?? '';
+                      _currency = _cashboxCode.endsWith('_USD') ? 'USD' : 'SYP';
+                    }),
                   ),
                   const SizedBox(height: 12),
                   DropdownMenu<int>(

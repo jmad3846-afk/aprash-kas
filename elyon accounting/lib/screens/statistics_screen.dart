@@ -75,14 +75,14 @@ class _StatisticsScreenState extends ConsumerState<StatisticsScreen> {
               [Variable(from), Variable(to)],
             ),
             db.rows(
-              'SELECT cashbox,COALESCE(SUM(amount),0) amount FROM cash_movements WHERE date(created_at) BETWEEN ? AND ? GROUP BY cashbox',
+              'SELECT cashbox,currency,COALESCE(SUM(amount),0) amount FROM cash_movements WHERE date(created_at) BETWEEN ? AND ? GROUP BY cashbox,currency',
               [Variable(from), Variable(to)],
             ),
             db.rows(
               'SELECT warehouse_id,name,type,quantity,quantity*sale_syp sale_syp,quantity*sale_usd sale_usd,quantity*cost_syp cost_syp,quantity*cost_usd cost_usd, sale_syp unit_sale_syp,sale_usd unit_sale_usd,cost_syp unit_cost_syp,cost_usd unit_cost_usd FROM (SELECT w.id warehouse_id,w.name,w.type,w.sale_syp,w.sale_usd,w.cost_syp,w.cost_usd,w.quantity+COALESCE((SELECT SUM(s.quantity) FROM warehouse_product_stock s WHERE s.warehouse_id=w.id),0)+COALESCE((SELECT SUM(t.quantity_delta) FROM warehouse_transfer_deltas t WHERE t.warehouse_id=w.id),0) quantity FROM warehouses w) warehouse_totals ORDER BY name',
             ),
             db.rows(
-              'SELECT cb.code,cb.name,cb.currency,COALESCE((SELECT SUM(m.amount) FROM cash_movements m WHERE m.cashbox=cb.code),0) balance FROM cashboxes cb ORDER BY cb.id',
+              'SELECT cb.code,cb.name,cb.currency,COALESCE((SELECT SUM(m.amount) FROM cash_movements m WHERE m.cashbox=cb.code AND m.currency=cb.currency),0) balance FROM cashboxes cb ORDER BY cb.id',
             ),
           ]),
           builder: (context, s) {
@@ -152,7 +152,7 @@ class _StatisticsScreenState extends ConsumerState<StatisticsScreen> {
                     SizedBox(width: width, child: _buildCard('إحصائيات المستودعات', ['عدد المواد: ${stock['n']}', 'قيمة المخزون بالتكلفة: ${_fmt(stock['cost'])}', 'قيمة المخزون بسعر البيع: ${_fmt(stock['sale'])}', 'منخفضة الكمية: ${stock['low']} • معدومة: ${stock['empty']}'])),
                     SizedBox(width: width, child: _buildCard('كمية الوقود حسب نوع المستودع', ['المازوت: ${_fmt(mazoutQuantity)} لتر', 'البنزين: ${_fmt(benzineQuantity)} لتر'])),
                     SizedBox(width: width, child: _buildCard('المصروفات حسب النوع والعملة', v[3].isEmpty ? ['لا توجد مصروفات خلال الفترة'] : v[3].map((x) => '${x['name']} • ${x['currency']}: ${_fmt(x['amount'])}').toList())),
-                    SizedBox(width: width, child: _buildCard('حركة الصناديق خلال الفترة', v[4].isEmpty ? ['لا توجد حركة خلال الفترة'] : v[4].map((x) => '${_walletLabel(x['cashbox'])}: ${_fmt(x['amount'])}').toList())),
+                    SizedBox(width: width, child: _buildCard('حركة الصناديق خلال الفترة', v[4].isEmpty ? ['لا توجد حركة خلال الفترة'] : v[4].map((x) => '${_walletLabel(x['cashbox'])} • ${x['currency']}: ${_fmt(x['amount'])}').toList())),
                   ]);
                 }),
                 const SizedBox(height: 4),

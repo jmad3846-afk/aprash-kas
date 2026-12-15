@@ -699,7 +699,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   Widget _overview(AppDatabase db) => FutureBuilder<List<Map<String, Object?>>>(
         future: Future.wait([
           db.rows(
-            'SELECT cashbox AS wallet,COALESCE(SUM(amount),0) AS balance FROM cash_movements GROUP BY cashbox',
+            "SELECT cashbox AS wallet,COALESCE(SUM(amount),0) AS balance FROM cash_movements WHERE currency=CASE WHEN substr(cashbox,-4)='_USD' THEN 'USD' ELSE 'SYP' END GROUP BY cashbox,currency",
           ),
           db.rows('SELECT COUNT(*) AS n FROM products'),
           db.rows('SELECT COUNT(*) AS n FROM persons'),
@@ -1398,7 +1398,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     final approved = await db.settingEnabled('balances_approved');
     final oldRows = approved
         ? await db.rows(
-            "SELECT cashbox,SUM(amount) AS amount FROM cash_movements WHERE kind IN ('رصيد افتتاحي','تعديل رصيد افتتاحي') AND memo='رصيد معتمد' GROUP BY cashbox")
+            "SELECT cashbox,SUM(amount) AS amount FROM cash_movements WHERE kind IN ('رصيد افتتاحي','تعديل رصيد افتتاحي') AND memo='رصيد معتمد' AND currency=CASE WHEN substr(cashbox,-4)='_USD' THEN 'USD' ELSE 'SYP' END GROUP BY cashbox,currency")
         : <Map<String, Object?>>[];
     final opening = {
       for (final row in oldRows)
@@ -2090,7 +2090,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
       FutureBuilder<List<List<Map<String, Object?>>>>(
         future: Future.wait([
           db.rows(
-            'SELECT cashbox AS wallet,SUM(amount) AS total FROM cash_movements GROUP BY cashbox',
+            "SELECT cashbox AS wallet,currency,SUM(amount) AS total FROM cash_movements WHERE currency=CASE WHEN substr(cashbox,-4)='_USD' THEN 'USD' ELSE 'SYP' END GROUP BY cashbox,currency",
           ),
           db.rows('SELECT * FROM cash_movements ORDER BY id DESC'),
         ]),
@@ -2282,7 +2282,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
         ),
         FutureBuilder<List<Map<String, Object?>>>(
           future: db.rows(
-              'SELECT cashbox,COALESCE(SUM(amount),0) AS movement FROM cash_movements WHERE date(created_at) BETWEEN ? AND ? GROUP BY cashbox',
+              "SELECT cashbox,currency,COALESCE(SUM(amount),0) AS movement FROM cash_movements WHERE date(created_at) BETWEEN ? AND ? AND currency=CASE WHEN substr(cashbox,-4)='_USD' THEN 'USD' ELSE 'SYP' END GROUP BY cashbox,currency",
               [Variable(from), Variable(to)]),
           builder: (context, s) {
             if (!s.hasData) return const LinearProgressIndicator();

@@ -170,7 +170,7 @@ class DailyReportService {
     )).map((row) => _shiftRow(row)).toList();
 
     sections['cashboxes'] = (await table(
-      "SELECT c.code,c.name,c.currency,COALESCE(SUM(cm.amount),0) AS balance FROM cashboxes c LEFT JOIN cash_movements cm ON cm.cashbox=c.code AND substr(cm.created_at,1,10)<=? GROUP BY c.code,c.name,c.currency ORDER BY c.code",
+      "SELECT c.code,c.name,c.currency,COALESCE(SUM(cm.amount),0) AS balance FROM cashboxes c LEFT JOIN cash_movements cm ON cm.cashbox=c.code AND cm.currency=c.currency AND substr(cm.created_at,1,10)<=? GROUP BY c.code,c.name,c.currency ORDER BY c.code",
     ) ?? const []).map((row) => <String, Object?>{
       'name': row['name'],
       'currency': row['currency'],
@@ -247,6 +247,7 @@ class DailyReportService {
         'amount': _num(row['amount'] ?? row['sales_syp']),
         'quantity': _num(row['quantity'] ?? row['meter_quantity']),
         'currency': _text(row['currency']).isEmpty ? 'SYP' : row['currency'],
+        'cashbox': row['cashbox'] ?? row['cashbox_code'],
         'notes': _text(row['notes']),
       });
       sections[section] = existing;
@@ -337,6 +338,7 @@ class DailyReportService {
         'amount': _num(amount),
         'quantity': quantity == null ? 0 : _num(quantity),
         'currency': _text(row['currency']).isEmpty ? 'SYP' : _text(row['currency']),
+        'cashbox': row['cashbox'] ?? row['cashbox_code'],
         'notes': _text(row['memo'] ?? row['notes']),
       };
 

@@ -281,10 +281,15 @@ class DesktopController extends Controller
                     abort(422, 'الكمية المتاحة في المستودع لا تكفي.');
                 }
             }
-            $cashbox = $mode === 'mtn_balance' ? null : ($data['cashbox'] ?? ('GENERAL_' . $data['currency']));
-            if ($mode === 'money' && $model->account?->isWorker()) {
-                $expectedCurrency = str_ends_with($cashbox, '_USD') ? 'USD' : 'SYP';
-                if ($expectedCurrency !== $data['currency']) abort(422, 'عملة الصندوق لا تطابق عملة الحركة.');
+            $cashbox = null;
+            if ($mode === 'money') {
+                $cashbox = $data['cashbox'] ?? ('GENERAL_' . $data['currency']);
+                $family = str_starts_with($cashbox, 'SHAM_') ? 'SHAM' : 'GENERAL';
+                $expectedCode = $family . '_' . $data['currency'];
+                if ($cashbox !== $expectedCode) {
+                    abort(422, 'يجب أن تتطابق عملة الصندوق مع عملة السند.');
+                }
+                $cashbox = $expectedCode;
             }
             $model->update([
                 'amount' => $amount,
@@ -847,6 +852,7 @@ class DesktopController extends Controller
                 'party' => $row->account?->name,
                 'amount' => $num($row->amount),
                 'currency' => $row->currency,
+                'cashbox' => $row->cashbox,
                 'date' => substr((string) $row->voucher_date, 0, 10),
                 'notes' => $row->notes,
             ];

@@ -243,18 +243,29 @@ class _DailyReportScreenState extends ConsumerState<DailyReportScreen> {
                         style: TextStyle(color: Color(0xff526579))),
                   )
                 ]
-              : data.map((row) => ListTile(
+              : data.map((row) {
+                    final cashbox = switch ('${row['cashbox'] ?? ''}') {
+                      'GENERAL_SYP' || 'GENERAL_USD' => 'الصندوق العام',
+                      'SHAM_SYP' || 'SHAM_USD' || 'SHAM_CASH' => 'شام كاش',
+                      '' => '',
+                      final code => code,
+                    };
+                    final cashboxMeta = cashbox.isEmpty
+                        ? ''
+                        : ' • الصندوق: $cashbox (${row['cashbox']})';
+                    return ListTile(
                     dense: true,
                     title: Text('${row['type'] ?? ''}'
                         '${row['party'] == null || '${row['party']}'.isEmpty ? '' : ' • ${row['party']}'}'),
                     subtitle: Text(
-                      '${row['reference'] ?? ''}${row['notes'] == null || '${row['notes']}'.isEmpty ? '' : ' • ${row['notes']}'}',
+                      '${row['reference'] ?? ''}$cashboxMeta${row['notes'] == null || '${row['notes']}'.isEmpty ? '' : ' • ${row['notes']}'}',
                     ),
                     trailing: Text(
                       '${_num(row['amount']).toStringAsFixed(2)} ${row['currency'] ?? 'SYP'}',
                       style: const TextStyle(fontWeight: FontWeight.w800),
                     ),
-                  )).toList(),
+                  );
+                }).toList(),
         ),
       ),
     );

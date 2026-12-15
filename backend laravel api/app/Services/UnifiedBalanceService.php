@@ -50,7 +50,8 @@ class UnifiedBalanceService
         }
         $addCash = function (?string $code, ?string $currency, float $amount) use (&$cash) {
             $currency = strtoupper($currency ?: 'SYP');
-            $code = $code ?: 'GENERAL_' . $currency;
+            $family = str_starts_with($code ?: '', 'SHAM') ? 'SHAM' : 'GENERAL';
+            $code = $family . '_' . $currency;
             $cash[$code] ??= ['code' => $code, 'name' => $code, 'balance_syp' => 0.0, 'balance_usd' => 0.0];
             $column = $currency === 'USD' ? 'balance_usd' : 'balance_syp';
             $cash[$code][$column] += $amount;

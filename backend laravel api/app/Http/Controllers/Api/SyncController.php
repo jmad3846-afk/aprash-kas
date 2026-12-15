@@ -753,16 +753,19 @@ class SyncController extends Controller
                 if ($voucherData['type'] === 'mtn_expense') {
                     $voucherData['expense_mode'] = 'mtn_balance';
                     $voucherData['cashbox'] = null;
-                } elseif (($user->isWorker() || $user->isStation()) && $voucherData['type'] !== 'mtn_expense') {
+                } elseif ($voucherData['expense_mode'] === 'inventory') {
+                    $voucherData['cashbox'] = null;
+                } else {
                     $walletCode = $voucherData['cashbox'] ?? 'GENERAL_' . $voucherData['currency'];
                     if (! in_array($walletCode, ['GENERAL_SYP', 'GENERAL_USD', 'SHAM_SYP', 'SHAM_USD'], true)) {
                         throw ValidationException::withMessages(['vouchers' => 'اختر صندوقاً صحيحاً من صناديق المحفظة الأربعة.']);
                     }
-                    $expectedCurrency = str_ends_with($walletCode, '_USD') ? 'USD' : 'SYP';
-                    if ($expectedCurrency !== $voucherData['currency']) {
+                    $family = str_starts_with($walletCode, 'SHAM_') ? 'SHAM' : 'GENERAL';
+                    $expectedCode = $family . '_' . $voucherData['currency'];
+                    if ($walletCode !== $expectedCode) {
                         throw ValidationException::withMessages(['vouchers' => 'عملة الصندوق لا تطابق عملة الحركة.']);
                     }
-                    $voucherData['cashbox'] = $walletCode;
+                    $voucherData['cashbox'] = $expectedCode;
                 }
                 $voucherData['approval_status'] = PendingVoucher::STATUS_PENDING;
 

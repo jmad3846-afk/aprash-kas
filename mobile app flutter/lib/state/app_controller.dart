@@ -19,7 +19,9 @@ import '../services/sync_service.dart';
 
 num? _controllerNum(Object? value) => value is num
     ? value
-    : (value == null ? null : num.tryParse(value.toString().trim().replaceAll(',', '')));
+    : (value == null
+          ? null
+          : num.tryParse(value.toString().trim().replaceAll(',', '')));
 
 /// المتحكم الرئيسي للتطبيق: المصادقة + المزامنة + حالة الحساب.
 class AppController extends ChangeNotifier {
@@ -345,8 +347,10 @@ class AppController extends ChangeNotifier {
       return 'سائق MTN يملك صلاحية فاتورة إرجاع MTN ومصاريف MTN فقط.';
     }
     if (movement.type == 'mtn_expense' &&
-        (!mtnDriver || movement.expenseMode != 'mtn_balance' ||
-            !movement.amount.isFinite || movement.amount <= 0)) {
+        (!mtnDriver ||
+            movement.expenseMode != 'mtn_balance' ||
+            !movement.amount.isFinite ||
+            movement.amount <= 0)) {
       return 'مصاريف MTN متاحة لسائق MTN فقط وتتطلب مبلغاً صحيحاً.';
     }
     if (movement.isInvoice &&
@@ -498,8 +502,15 @@ class AppController extends ChangeNotifier {
       'SHAM_SYP': 0,
       'SHAM_USD': 0,
     };
+    bool matchesWalletCurrency(String code, Object? rawCurrency) {
+      final currency = '${rawCurrency ?? ''}'.toUpperCase();
+      return (currency == 'SYP' || currency == 'USD') &&
+          (code == 'GENERAL_$currency' || code == 'SHAM_$currency');
+    }
+
     for (final row in snapshot) {
       final code = '${row['cashbox_code'] ?? ''}';
+      if (!matchesWalletCurrency(code, row['currency'])) continue;
       final rawBalance = row['balance'];
       final balance = rawBalance is num
           ? rawBalance.toDouble()
@@ -532,10 +543,12 @@ class AppController extends ChangeNotifier {
               : const <Map<String, dynamic>>[];
           for (final entry in entries) {
             final code = '${entry['cashbox_code'] ?? ''}';
-            if (totals.containsKey(code))
+            if (totals.containsKey(code) &&
+                matchesWalletCurrency(code, entry['currency']))
               totals[code] =
                   totals[code]! +
-                  direction * (_controllerNum(entry['amount'])?.toDouble() ?? 0);
+                  direction *
+                      (_controllerNum(entry['amount'])?.toDouble() ?? 0);
           }
         } else {
           final code = movement.cashbox ?? '';
@@ -544,7 +557,8 @@ class AppController extends ChangeNotifier {
             'income' || 'receipt' => 1.0,
             _ => 0.0,
           };
-          if (totals.containsKey(code)) {
+          if (totals.containsKey(code) &&
+              matchesWalletCurrency(code, movement.currency)) {
             totals[code] = totals[code]! + direction * movement.amount;
           }
         }
@@ -556,7 +570,8 @@ class AppController extends ChangeNotifier {
           if (raw is! Map) continue;
           final entry = Map<String, dynamic>.from(raw);
           final code = '${entry['cashbox_code'] ?? ''}';
-          if (totals.containsKey(code)) {
+          if (totals.containsKey(code) &&
+              matchesWalletCurrency(code, entry['currency'])) {
             final amount = entry['amount'];
             totals[code] =
                 totals[code]! +

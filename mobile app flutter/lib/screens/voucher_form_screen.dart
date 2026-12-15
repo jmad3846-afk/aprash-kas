@@ -32,6 +32,8 @@ class _VoucherFormScreenState extends State<VoucherFormScreen> {
 
   Party? _party;
   String _cashbox = 'GENERAL_SYP';
+  String _cashboxFamily = 'GENERAL';
+  String _currency = 'SYP';
   String _expenseMode = 'money';
   int? _inventoryWarehouseId;
   DateTime _date = DateTime.now();
@@ -50,7 +52,11 @@ class _VoucherFormScreenState extends State<VoucherFormScreen> {
       _expenseMode = existing.expenseMode ?? 'money';
       _inventoryWarehouseId = existing.warehouseId;
       _notesController.text = existing.notes ?? '';
-      _cashbox = existing.cashbox ?? 'GENERAL_SYP';
+      _currency = existing.currency == 'USD' ? 'USD' : 'SYP';
+      _cashboxFamily = '${existing.cashbox ?? ''}'.startsWith('SHAM')
+          ? 'SHAM'
+          : 'GENERAL';
+      _cashbox = '${_cashboxFamily}_$_currency';
       _date =
           DateTime.tryParse(existing.date) ??
           DateTime.tryParse(existing.createdAt) ??
@@ -117,6 +123,20 @@ class _VoucherFormScreenState extends State<VoucherFormScreen> {
     if (picked != null) setState(() => _date = picked);
   }
 
+  void _selectCashboxFamily(String family) {
+    setState(() {
+      _cashboxFamily = family;
+      _cashbox = '${family}_$_currency';
+    });
+  }
+
+  void _selectCurrency(String currency) {
+    setState(() {
+      _currency = currency;
+      _cashbox = '${_cashboxFamily}_$currency';
+    });
+  }
+
   Future<void> _save() async {
     if (!_formKey.currentState!.validate()) return;
 
@@ -145,9 +165,7 @@ class _VoucherFormScreenState extends State<VoucherFormScreen> {
           ? null
           : _party?.name,
       cashbox: inventoryExpense || _isMtnExpense ? null : _cashbox,
-      currency: _isMtnExpense
-          ? 'SYP'
-          : (_cashbox.endsWith('_USD') ? 'USD' : 'SYP'),
+      currency: _isMtnExpense ? 'SYP' : _currency,
       amount: amount,
       expenseMode: _isMtnExpense
           ? 'mtn_balance'
@@ -322,41 +340,78 @@ class _VoucherFormScreenState extends State<VoucherFormScreen> {
               ),
             if (inventoryExpense) const SizedBox(height: 12),
 
-            if (widget.type == 'expense' && !inventoryExpense)
+            if (!_isMtnExpense && !inventoryExpense)
               Card(
                 child: Padding(
                   padding: const EdgeInsets.all(14),
-                  child: DropdownButtonFormField<String>(
-                    value: _cashbox,
-                    decoration: const InputDecoration(
-                      labelText: 'الصندوق الذي دُفع منه المصروف',
-                    ),
-                    items: const [
-                      DropdownMenuItem(
-                        value: 'GENERAL_SYP',
-                        child: Text('عام سوري'),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        'الصندوق والعملة',
+                        style: TextStyle(fontWeight: FontWeight.bold),
                       ),
-                      DropdownMenuItem(
-                        value: 'GENERAL_USD',
-                        child: Text('عام دولار'),
-                      ),
-                      DropdownMenuItem(
-                        value: 'SHAM_SYP',
-                        child: Text('شام كاش سوري'),
-                      ),
-                      DropdownMenuItem(
-                        value: 'SHAM_USD',
-                        child: Text('شام كاش دولار'),
+                      const SizedBox(height: 10),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: DropdownButtonFormField<String>(
+                              initialValue: _cashboxFamily,
+                              decoration: const InputDecoration(
+                                labelText: 'الصندوق',
+                              ),
+                              items: const [
+                                DropdownMenuItem(
+                                  value: 'GENERAL',
+                                  child: Text('الصندوق العام'),
+                                ),
+                                DropdownMenuItem(
+                                  value: 'SHAM',
+                                  child: Text('صندوق شام كاش'),
+                                ),
+                              ],
+                              onChanged: _saving
+                                  ? null
+                                  : (value) {
+                                      if (value != null) {
+                                        _selectCashboxFamily(value);
+                                      }
+                                    },
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: DropdownButtonFormField<String>(
+                              initialValue: _currency,
+                              decoration: const InputDecoration(
+                                labelText: 'العملة',
+                              ),
+                              items: const [
+                                DropdownMenuItem(
+                                  value: 'SYP',
+                                  child: Text('ليرة سورية'),
+                                ),
+                                DropdownMenuItem(
+                                  value: 'USD',
+                                  child: Text('دولار أمريكي'),
+                                ),
+                              ],
+                              onChanged: _saving
+                                  ? null
+                                  : (value) {
+                                      if (value != null) {
+                                        _selectCurrency(value);
+                                      }
+                                    },
+                            ),
+                          ),
+                        ],
                       ),
                     ],
-                    onChanged: (v) {
-                      if (v != null) setState(() => _cashbox = v);
-                    },
                   ),
                 ),
               ),
-            if (widget.type == 'expense' && !inventoryExpense)
-              const SizedBox(height: 12),
+            if (!_isMtnExpense && !inventoryExpense) const SizedBox(height: 12),
 
             // المبلغ + التاريخ
             Row(

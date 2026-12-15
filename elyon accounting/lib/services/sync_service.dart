@@ -141,8 +141,9 @@ class SyncService {
 
   /// يضمن أن الصندوق يطابق عملة الحركة (GENERAL_SYP/USD أو SHAM_SYP/USD).
   String _walletFor(String currencyCode, String preferred) {
-    if (preferred.endsWith('_$currencyCode')) return preferred;
-    return 'GENERAL_$currencyCode';
+    final family = preferred.startsWith('SHAM') ? 'SHAM' : 'GENERAL';
+    final currency = currencyCode == 'USD' ? 'USD' : 'SYP';
+    return '${family}_$currency';
   }
 
   // ===== تسجيل الدخول =====
