@@ -261,7 +261,12 @@ class Movement {
     'cashbox': cashbox,
     'amount': amount,
     'expense_mode': expenseMode,
-    'quantity': quantity,
+    // The API accepts a positive quantity for every voucher payload. Ordinary
+    // expenses do not have a quantity field in the UI, so send a safe unit
+    // quantity; inventory expenses retain their explicitly entered litres.
+    'quantity': expenseMode == 'inventory'
+        ? quantity
+        : (quantity.isFinite && quantity > 0 ? quantity : 1.0),
     if (expenseMode == 'inventory') 'warehouse_id': warehouseId,
     'shift_uuid': shiftUuid,
     'voucher_date': date,

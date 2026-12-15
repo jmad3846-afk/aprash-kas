@@ -55,11 +55,13 @@ class _VoucherFormScreenState extends State<VoucherFormScreen> {
           DateTime.tryParse(existing.date) ??
           DateTime.tryParse(existing.createdAt) ??
           DateTime.now();
-      _party = context
-          .read<AppController>()
-          .parties
-          .where((party) => party.id == existing.partyId)
-          .firstOrNull;
+      if (widget.type != 'expense' && !_isMtnExpense) {
+        _party = context
+            .read<AppController>()
+            .parties
+            .where((party) => party.id == existing.partyId)
+            .firstOrNull;
+      }
     }
   }
 
@@ -138,12 +140,18 @@ class _VoucherFormScreenState extends State<VoucherFormScreen> {
       uuid: widget.existingMovement?.uuid ?? const Uuid().v4(),
       kind: Movement.kindVoucher,
       type: widget.type,
-      partyId: _party?.id,
-      partyName: _party?.name,
+      partyId: widget.type == 'expense' || _isMtnExpense ? null : _party?.id,
+      partyName: widget.type == 'expense' || _isMtnExpense
+          ? null
+          : _party?.name,
       cashbox: inventoryExpense || _isMtnExpense ? null : _cashbox,
-      currency: _isMtnExpense ? 'SYP' : (_cashbox.endsWith('_USD') ? 'USD' : 'SYP'),
+      currency: _isMtnExpense
+          ? 'SYP'
+          : (_cashbox.endsWith('_USD') ? 'USD' : 'SYP'),
       amount: amount,
-      expenseMode: _isMtnExpense ? 'mtn_balance' : (widget.type == 'expense' ? _expenseMode : null),
+      expenseMode: _isMtnExpense
+          ? 'mtn_balance'
+          : (widget.type == 'expense' ? _expenseMode : null),
       quantity: quantity,
       warehouseId: inventoryExpense ? _inventoryWarehouseId : null,
       notes: _notesController.text.trim().isEmpty
@@ -205,42 +213,44 @@ class _VoucherFormScreenState extends State<VoucherFormScreen> {
           padding: const EdgeInsets.all(16),
           children: [
             // الطرف (اختياري)
-            if (!_isMtnExpense) Card(
-              child: Padding(
-                padding: const EdgeInsets.all(14),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Text(
-                      'الطرف (اختياري)',
-                      style: TextStyle(
-                        fontWeight: FontWeight.bold,
-                        fontSize: 14,
-                      ),
-                    ),
-                    const SizedBox(height: 10),
-                    InkWell(
-                      onTap: _pickParty,
-                      borderRadius: BorderRadius.circular(12),
-                      child: InputDecorator(
-                        decoration: const InputDecoration(
-                          suffixIcon: Icon(Icons.arrow_drop_down),
+            if (!_isMtnExpense && widget.type != 'expense')
+              Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(14),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        'الطرف (اختياري)',
+                        style: TextStyle(
+                          fontWeight: FontWeight.bold,
+                          fontSize: 14,
                         ),
-                        child: Text(
-                          _party?.name ?? 'اضغط لاختيار طرف أو تخطَّ',
-                          style: TextStyle(
-                            color: _party == null
-                                ? Colors.grey
-                                : Colors.black87,
+                      ),
+                      const SizedBox(height: 10),
+                      InkWell(
+                        onTap: _pickParty,
+                        borderRadius: BorderRadius.circular(12),
+                        child: InputDecorator(
+                          decoration: const InputDecoration(
+                            suffixIcon: Icon(Icons.arrow_drop_down),
+                          ),
+                          child: Text(
+                            _party?.name ?? 'اضغط لاختيار طرف أو تخطَّ',
+                            style: TextStyle(
+                              color: _party == null
+                                  ? Colors.grey
+                                  : Colors.black87,
+                            ),
                           ),
                         ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
-            ),
-            if (!_isMtnExpense) const SizedBox(height: 12),
+            if (!_isMtnExpense && widget.type != 'expense')
+              const SizedBox(height: 12),
 
             if (driverExpense) ...[
               Card(

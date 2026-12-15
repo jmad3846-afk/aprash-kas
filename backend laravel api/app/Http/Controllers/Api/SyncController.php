@@ -324,7 +324,9 @@ class SyncController extends Controller
             'vouchers.*.uuid' => ['required', 'string', 'max:64'],
             'vouchers.*.type' => ['required', Rule::in(['expense', 'income', 'receipt', 'payment', 'mtn_expense'])],
             'vouchers.*.expense_mode' => ['nullable', Rule::in(['money', 'inventory', 'mtn_balance'])],
-            'vouchers.*.quantity' => ['nullable', 'numeric', 'gt:0'],
+            // Money vouchers have no user-entered quantity; enforce a positive
+            // value below only when expense_mode is inventory.
+            'vouchers.*.quantity' => ['nullable', 'numeric'],
             'vouchers.*.warehouse_id' => ['nullable', 'integer', 'exists:warehouses,id'],
             'vouchers.*.party_id' => ['nullable', 'integer', 'exists:parties,id'],
             'vouchers.*.currency' => ['nullable', Rule::in(['SYP', 'USD'])],
@@ -447,6 +449,8 @@ class SyncController extends Controller
             }
         }
         foreach ($data['vouchers'] ?? [] as $voucher) {
+            $quantity = isset($voucher['quantity']) && is_numeric($voucher['quantity'])
+                ? (float) $voucher['quantity'] : 0.0;
             if ($voucher['type'] === 'mtn_expense' &&
                 (! $request->user()->isMtnDriver() || (float) $voucher['amount'] <= 0 ||
                     ($voucher['expense_mode'] ?? null) !== 'mtn_balance')) {
@@ -456,7 +460,7 @@ class SyncController extends Controller
                 (! $request->user()->isDistributionDriver() ||
                     $voucher['type'] !== 'expense' ||
                     empty($voucher['warehouse_id']) ||
-                    empty($voucher['quantity']))) {
+                    ! is_finite($quantity) || $quantity <= 0)) {
                 throw ValidationException::withMessages([
                     'vouchers' => 'مصروف المخزون متاح لسائق التوزيع ويتطلب مستودعاً وكمية صحيحة.',
                 ]);
@@ -711,7 +715,8 @@ class SyncController extends Controller
                 if ($voucherData['expense_mode'] === 'inventory') {
                     $warehouse = Warehouse::whereKey($voucherData['warehouse_id'] ?? null)
                         ->where('is_active', true)->first();
-                    $quantity = (float) ($voucherData['quantity'] ?? 0);
+                    $quantity = isset($voucherData['quantity']) && is_numeric($voucherData['quantity'])
+                        ? (float) $voucherData['quantity'] : 0.0;
                     $assigned = array_map('strval', $user->assigned_warehouse_ids ?? []);
                     $warehouseKey = $warehouse ? (string) ($warehouse->external_id ?: $warehouse->id) : '';
                     if (! $user->isDistributionDriver() || $voucherData['type'] !== 'expense' ||
@@ -732,6 +737,14 @@ class SyncController extends Controller
                     if ((float) ($stock['quantity'] ?? 0) + $currentQuantity + 0.000001 < $quantity) {
                         throw ValidationException::withMessages(['vouchers' => 'الكمية المتاحة في المستودع لا تكفي.']);
                     }
+                } else {
+                    // Quantity is only meaningful for inventory expenses.
+                    $voucherData['quantity'] = null;
+                }
+                if ($voucherData['type'] === 'expense') {
+                    // Expenses are account-level cash movements, not party
+                    // ledger entries; ignore party references from old queues.
+                    $voucherData['party_id'] = null;
                 }
                 $sourceCreatedAt = $voucherData['source_created_at'] ?? $voucherData['created_at'] ?? $voucherData['voucher_date'] ?? now();
                 unset($voucherData['source_created_at']);
