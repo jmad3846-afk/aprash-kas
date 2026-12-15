@@ -62,6 +62,7 @@ Route::middleware(['auth:sanctum', 'account.active', 'admin'])->prefix('desktop'
     Route::get('/mtn/balance', [DesktopController::class, 'mtnBalance']);
     Route::post('/mtn/topups', [DesktopController::class, 'storeMtnTopup']);
     Route::post('/mtn/movements', [DesktopController::class, 'storeMtnMovement']);
+    Route::post('/mtn/invoice-expenses', [DesktopController::class, 'storeMtnInvoiceExpense']);
 
     Route::get('/accounts', [DesktopController::class, 'accounts']);
     Route::patch('/accounts/{account}/toggle-active', [DesktopController::class, 'toggleActive']);

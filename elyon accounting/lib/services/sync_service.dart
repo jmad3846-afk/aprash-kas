@@ -106,6 +106,15 @@ class SyncService {
     await api.createMtnMovement(payload);
   }
 
+  Future<void> createMtnInvoiceExpense(Map<String, dynamic> payload) async {
+    final authToken = await token();
+    if (authToken == null || authToken.isEmpty) {
+      throw SyncApiException('سجّل دخول المدير إلى السيرفر أولاً.');
+    }
+    api.updateConfig(baseUrl: await serverUrl(), token: authToken);
+    await api.createMtnInvoiceExpense(payload);
+  }
+
   Future<void> saveServerUrl(String url) =>
       db.saveSetting(keyServerUrl, SyncApiService.normalizeBaseUrl(url));
 
@@ -345,33 +354,51 @@ class SyncService {
         (sum, item) => sum + (_number(item['quantity']) ?? 0),
       );
       final total = _number(invoice['total_amount']) ??
-          rawItems.fold<double>(0, (sum, item) =>
-              sum + (_number(item['quantity']) ?? 0) * (_number(item['price']) ?? 0));
-      if (quantity <= 0 || total <= 0 || !quantity.isFinite || !total.isFinite) {
+          rawItems.fold<double>(
+              0,
+              (sum, item) =>
+                  sum +
+                  (_number(item['quantity']) ?? 0) *
+                      (_number(item['price']) ?? 0));
+      if (quantity <= 0 ||
+          total <= 0 ||
+          !quantity.isFinite ||
+          !total.isFinite) {
         throw SyncApiException('كمية أو قيمة حركة MTN غير صالحة.');
       }
       final account = invoice['account'] is Map
           ? Map<String, dynamic>.from(invoice['account'] as Map)
           : <String, dynamic>{};
-      final stamp = '${invoice['invoice_date'] ?? invoice['created_at'] ?? DateTime.now().toIso8601String()}';
+      final stamp =
+          '${invoice['invoice_date'] ?? invoice['created_at'] ?? DateTime.now().toIso8601String()}';
       final localId = serverId;
       await db.transaction(() async {
         await db.recordMtnBalanceMovement(
-          sourceType: 'invoice', sourceId: '$serverId',
-          movementType: invoiceType, amount: total,
-          currency: '${invoice['currency'] ?? 'SYP'}', occurredAt: stamp,
-          quantity: quantity, unitPrice: total / quantity,
+          sourceType: 'invoice',
+          sourceId: '$serverId',
+          movementType: invoiceType,
+          amount: total,
+          currency: '${invoice['currency'] ?? 'SYP'}',
+          occurredAt: stamp,
+          quantity: quantity,
+          unitPrice: total / quantity,
           accountId: _integer(account['id']),
           driverName: '${account['name'] ?? 'حساب موبايل'}',
           vehicleName: account['station_name']?.toString(),
           notes: _movementNotes(invoice),
         );
-        await db.recordSyncApproval(serverType: serverType, serverId: serverId,
-            localKind: 'mtn_balance', localId: localId, notes: _movementNotes(invoice));
+        await db.recordSyncApproval(
+            serverType: serverType,
+            serverId: serverId,
+            localKind: 'mtn_balance',
+            localId: localId,
+            notes: _movementNotes(invoice));
       });
       await _confirmWithServer(serverType, serverId);
       await db.clearPendingServerEdit(serverType, serverId);
-      return invoiceType == 'mtn_sale' ? 'تم اعتماد فاتورة MTN.' : 'تم اعتماد فاتورة إرجاع MTN.';
+      return invoiceType == 'mtn_sale'
+          ? 'تم اعتماد فاتورة MTN.'
+          : 'تم اعتماد فاتورة إرجاع MTN.';
     }
     final kind = _mapInvoiceKind('${invoice['type']}');
     final currencyCode = '${invoice['currency'] ?? await currency()}';
@@ -516,128 +543,137 @@ class SyncService {
           throw SyncApiException('قيمة مصروف MTN غير صالحة.');
         }
         await db.recordMtnBalanceMovement(
-          sourceType: 'voucher', sourceId: '$serverId',
-          movementType: 'mtn_expense', amount: amount,
-          currency: currencyCode, occurredAt: '${voucher['voucher_date'] ?? voucher['created_at'] ?? DateTime.now().toIso8601String()}',
+          sourceType: 'voucher',
+          sourceId: '$serverId',
+          movementType: 'mtn_expense',
+          amount: amount,
+          currency: currencyCode,
+          occurredAt:
+              '${voucher['voucher_date'] ?? voucher['created_at'] ?? DateTime.now().toIso8601String()}',
           accountId: _integer(accountInfo['id']),
           driverName: '${accountInfo['name'] ?? 'سائق ام تي ان'}',
-          vehicleName: accountInfo['station_name']?.toString(), notes: notes,
+          vehicleName: accountInfo['station_name']?.toString(),
+          notes: notes,
         );
         localKind = 'mtn_balance';
         localId = serverId;
       } else {
-      switch (type) {
-        case 'expense':
-          final category =
-              await db.ensureExpenseCategory(mobileExpenseCategory);
-          if (inventoryExpense) {
-            final candidates = await db.rows('SELECT id,name FROM warehouses');
-            final match = candidates.where((row) {
-              return '${row['name'] ?? ''}'.trim() ==
-                  '${voucher['warehouse'] is Map ? (voucher['warehouse'] as Map)['name'] ?? '' : ''}'
-                      .trim();
-            }).firstOrNull;
-            final localWarehouseId = _integer(match?['id']);
-            final quantity = _number(voucher['quantity']);
-            if (localWarehouseId == null || quantity == null || quantity <= 0) {
-              throw SyncApiException(
-                  'تعذر مطابقة مستودع أو كمية مصروف المخزون.');
+        switch (type) {
+          case 'expense':
+            final category =
+                await db.ensureExpenseCategory(mobileExpenseCategory);
+            if (inventoryExpense) {
+              final candidates =
+                  await db.rows('SELECT id,name FROM warehouses');
+              final match = candidates.where((row) {
+                return '${row['name'] ?? ''}'.trim() ==
+                    '${voucher['warehouse'] is Map ? (voucher['warehouse'] as Map)['name'] ?? '' : ''}'
+                        .trim();
+              }).firstOrNull;
+              final localWarehouseId = _integer(match?['id']);
+              final quantity = _number(voucher['quantity']);
+              if (localWarehouseId == null ||
+                  quantity == null ||
+                  quantity <= 0) {
+                throw SyncApiException(
+                    'تعذر مطابقة مستودع أو كمية مصروف المخزون.');
+              }
+              await db.saveInventoryExpense(
+                category: category,
+                warehouseId: localWarehouseId,
+                quantity: quantity,
+                currency: currencyCode,
+                memo: notes,
+              );
+            } else {
+              await db.saveExpense(
+                category: category,
+                amount: amount,
+                currency: currencyCode,
+                memo: notes,
+                cashbox: wallet,
+                sourceAccount: sourceAccount,
+                postCashMovement: !distributionDriver,
+              );
             }
-            await db.saveInventoryExpense(
+            localKind = 'expense';
+            localId = await _latestId('expenses');
+            break;
+          case 'income':
+            final category =
+                await db.ensureRevenueCategory(mobileRevenueCategory);
+            await db.saveRevenue(
+              amount,
+              currencyCode,
+              notes,
               category: category,
-              warehouseId: localWarehouseId,
-              quantity: quantity,
-              currency: currencyCode,
-              memo: notes,
+              cashbox: wallet,
+              sourceAccount: sourceAccount,
             );
-          } else {
-            await db.saveExpense(
-              category: category,
+            localKind = 'revenue';
+            localId = await _latestId('revenues');
+            break;
+          case 'receipt':
+          case 'payment':
+            final personId = await _resolvePerson(voucher);
+            await db.saveVoucher(
+              kind: type == 'receipt' ? 'قبض' : 'دفع',
+              person: personId,
               amount: amount,
               currency: currencyCode,
               memo: notes,
               cashbox: wallet,
+              accountCurrency: type == 'receipt' ? currencyCode : null,
               sourceAccount: sourceAccount,
-              postCashMovement: !distributionDriver,
+              cash: !distributionDriver,
             );
-          }
-          localKind = 'expense';
-          localId = await _latestId('expenses');
-          break;
-        case 'income':
-          final category =
-              await db.ensureRevenueCategory(mobileRevenueCategory);
-          await db.saveRevenue(
-            amount,
-            currencyCode,
-            notes,
-            category: category,
-            cashbox: wallet,
-            sourceAccount: sourceAccount,
-          );
-          localKind = 'revenue';
-          localId = await _latestId('revenues');
-          break;
-        case 'receipt':
-        case 'payment':
-          final personId = await _resolvePerson(voucher);
-          await db.saveVoucher(
-            kind: type == 'receipt' ? 'قبض' : 'دفع',
-            person: personId,
-            amount: amount,
-            currency: currencyCode,
-            memo: notes,
-            cashbox: wallet,
-            accountCurrency: type == 'receipt' ? currencyCode : null,
-            sourceAccount: sourceAccount,
-            cash: !distributionDriver,
-          );
-          localKind = 'voucher';
-          localId = await _latestId('vouchers');
-          break;
-        default:
-          throw SyncApiException('نوع سند غير معروف: $type');
-      }
-      await db.recordSyncApproval(
-        serverType: serverType,
-        serverId: serverId,
-        localKind: localKind,
-        localId: localId,
-        notes: notes,
-      );
-      if (accountInfo['role'] == 'distribution_driver') {
-        final warehouse = voucher['warehouse'] is Map
-            ? Map<String, dynamic>.from(voucher['warehouse'] as Map)
-            : <String, dynamic>{};
-        await db.recordDistributionDriverOperation(
+            localKind = 'voucher';
+            localId = await _latestId('vouchers');
+            break;
+          default:
+            throw SyncApiException('نوع سند غير معروف: $type');
+        }
+        await db.recordSyncApproval(
           serverType: serverType,
           serverId: serverId,
-          accountId: _integer(accountInfo['id']) ?? 0,
-          driverName: '${accountInfo['name'] ?? 'سائق التوزيع'}',
-          vehicleName: accountInfo['station_name'] as String?,
-          operationType: switch (type) {
-            'expense' => inventoryExpense ? 'مصروف لترات' : 'مصروف عام',
-            'receipt' => 'سند قبض',
-            'payment' => 'سند دفع',
-            _ => type,
-          },
-          occurredAt:
-              '${voucher['voucher_date'] ?? voucher['created_at'] ?? ''}',
-          reference: 'سند #$serverId',
-          amount: amount,
-          currency: currencyCode,
-          quantity: inventoryExpense ? (_number(voucher['quantity']) ?? 0) : 0,
-          warehouseName: warehouse['name']?.toString(),
+          localKind: localKind,
+          localId: localId,
           notes: notes,
-          detailsJson: jsonEncode({
-            'summary': inventoryExpense
-                ? 'مصروف مخزون • ${_number(voucher['quantity']) ?? 0} لتر'
-                : '${type == 'expense' ? 'مصروف' : type == 'receipt' ? 'سند قبض' : 'سند دفع'} • $amount $currencyCode',
-            'expense_mode': voucher['expense_mode'] ?? 'money',
-            'warehouse': warehouse['name'],
-          }),
         );
-      }
+        if (accountInfo['role'] == 'distribution_driver') {
+          final warehouse = voucher['warehouse'] is Map
+              ? Map<String, dynamic>.from(voucher['warehouse'] as Map)
+              : <String, dynamic>{};
+          await db.recordDistributionDriverOperation(
+            serverType: serverType,
+            serverId: serverId,
+            accountId: _integer(accountInfo['id']) ?? 0,
+            driverName: '${accountInfo['name'] ?? 'سائق التوزيع'}',
+            vehicleName: accountInfo['station_name'] as String?,
+            operationType: switch (type) {
+              'expense' => inventoryExpense ? 'مصروف لترات' : 'مصروف عام',
+              'receipt' => 'سند قبض',
+              'payment' => 'سند دفع',
+              _ => type,
+            },
+            occurredAt:
+                '${voucher['voucher_date'] ?? voucher['created_at'] ?? ''}',
+            reference: 'سند #$serverId',
+            amount: amount,
+            currency: currencyCode,
+            quantity:
+                inventoryExpense ? (_number(voucher['quantity']) ?? 0) : 0,
+            warehouseName: warehouse['name']?.toString(),
+            notes: notes,
+            detailsJson: jsonEncode({
+              'summary': inventoryExpense
+                  ? 'مصروف مخزون • ${_number(voucher['quantity']) ?? 0} لتر'
+                  : '${type == 'expense' ? 'مصروف' : type == 'receipt' ? 'سند قبض' : 'سند دفع'} • $amount $currencyCode',
+              'expense_mode': voucher['expense_mode'] ?? 'money',
+              'warehouse': warehouse['name'],
+            }),
+          );
+        }
       }
     });
 
@@ -1182,29 +1218,25 @@ class SyncService {
           '${item['warehouse_name'] ?? ''}'.trim().isNotEmpty) {
         final matches = await db.rows('SELECT id FROM warehouses WHERE name=?',
             [Variable('${item['warehouse_name']}')]);
-        if (matches.isNotEmpty)
-          warehouseId = _integer(matches.first['id']);
+        if (matches.isNotEmpty) warehouseId = _integer(matches.first['id']);
       }
       if (warehouseId == null) {
         final matches = await db.rows(
             'SELECT id FROM warehouses WHERE product_id=? ORDER BY id LIMIT 1',
             [Variable(localProductId)]);
-        if (matches.isNotEmpty)
-          warehouseId = _integer(matches.first['id']);
+        if (matches.isNotEmpty) warehouseId = _integer(matches.first['id']);
       }
       if (warehouseId == null) {
         final matches = await db.rows(
             'SELECT warehouse_id AS id FROM warehouse_product_stock WHERE product_id=? ORDER BY warehouse_id LIMIT 1',
             [Variable(localProductId)]);
-        if (matches.isNotEmpty)
-          warehouseId = _integer(matches.first['id']);
+        if (matches.isNotEmpty) warehouseId = _integer(matches.first['id']);
       }
       if (warehouseId == null) {
         final matches = await db.rows(
             'SELECT warehouse_id AS id FROM warehouse_product_prices WHERE product_id=? ORDER BY warehouse_id LIMIT 1',
             [Variable(localProductId)]);
-        if (matches.isNotEmpty)
-          warehouseId = _integer(matches.first['id']);
+        if (matches.isNotEmpty) warehouseId = _integer(matches.first['id']);
       }
       if (warehouseId == null) {
         throw SyncApiException(
@@ -1274,7 +1306,13 @@ class SyncService {
     final accounts =
         (data['accounts'] as List?)?.cast<Map<String, dynamic>>() ?? const [];
     final roles = (data['roles'] as List?)?.map((e) => '$e').toList() ??
-        const ['admin', 'station', 'worker', 'distribution_driver', 'mtn_driver'];
+        const [
+          'admin',
+          'station',
+          'worker',
+          'distribution_driver',
+          'mtn_driver'
+        ];
     return (accounts: accounts, roles: roles);
   }
 
@@ -1374,8 +1412,7 @@ class SyncService {
                 'balance_usd': 0.0,
               });
       final key = currencyCode == 'USD' ? 'balance_usd' : 'balance_syp';
-      entry[key] = _number(entry[key])! +
-          (_number(row['balance']) ?? 0);
+      entry[key] = _number(entry[key])! + (_number(row['balance']) ?? 0);
     }
     final walletRows = await db.rows(
       "SELECT cashbox_code,currency,SUM(amount) balance FROM worker_wallet_ledger WHERE approval_status!='rejected' GROUP BY cashbox_code,currency",
@@ -1391,8 +1428,7 @@ class SyncService {
                 'balance_usd': 0.0,
               });
       final key = '${row['currency']}' == 'USD' ? 'balance_usd' : 'balance_syp';
-      entry[key] = _number(entry[key])! +
-          (_number(row['balance']) ?? 0);
+      entry[key] = _number(entry[key])! + (_number(row['balance']) ?? 0);
     }
 
     final warehouseRows = await db.rows(
@@ -1411,8 +1447,7 @@ class SyncService {
     );
     final transferDeltas = <int, double>{
       for (final row in transferDeltaRows)
-        _integer(row['warehouse_id'])!:
-            _number(row['quantity_delta']) ?? 0,
+        _integer(row['warehouse_id'])!: _number(row['quantity_delta']) ?? 0,
     };
     final warehouses = <String, Map<String, dynamic>>{};
     for (final row in warehouseRows) {
@@ -1426,16 +1461,11 @@ class SyncService {
                 'type': '${row['warehouse_type'] ?? 'مازوت'}',
                 'opening_stock_approved':
                     (_integer(row['opening_approved']) ?? 0) == 1,
-                'legacy_quantity':
-                    _number(row['opening_quantity']) ?? 0,
-                'legacy_cost_syp':
-                    _number(row['legacy_cost_syp']) ?? 0,
-                'legacy_cost_usd':
-                    _number(row['legacy_cost_usd']) ?? 0,
-                'legacy_sale_syp':
-                    _number(row['legacy_sale_syp']) ?? 0,
-                'legacy_sale_usd':
-                    _number(row['legacy_sale_usd']) ?? 0,
+                'legacy_quantity': _number(row['opening_quantity']) ?? 0,
+                'legacy_cost_syp': _number(row['legacy_cost_syp']) ?? 0,
+                'legacy_cost_usd': _number(row['legacy_cost_usd']) ?? 0,
+                'legacy_sale_syp': _number(row['legacy_sale_syp']) ?? 0,
+                'legacy_sale_usd': _number(row['legacy_sale_usd']) ?? 0,
                 'transfer_quantity': transferDeltas[id] ?? 0.0,
                 'items': <Map<String, dynamic>>[],
               });
@@ -1476,8 +1506,7 @@ class SyncService {
     );
     unified['_desktop_local_warehouse_stock'] = {
       for (final row in localStockRows)
-        _integer(row['id'])!.toString():
-            _number(row['quantity']) ?? 0,
+        _integer(row['id'])!.toString(): _number(row['quantity']) ?? 0,
     };
     return unified;
   }
@@ -1499,8 +1528,7 @@ class SyncService {
     );
     unified['_desktop_local_warehouse_stock'] = {
       for (final row in localStockRows)
-        _integer(row['id'])!.toString():
-            _number(row['quantity']) ?? 0,
+        _integer(row['id'])!.toString(): _number(row['quantity']) ?? 0,
     };
     return unified;
   }
@@ -1600,8 +1628,7 @@ class SyncService {
       cashboxes: cashboxPayload,
     );
     return ReferenceSyncResult(
-      partiesSent:
-          _integer(data['parties_received']) ?? parties.length,
+      partiesSent: _integer(data['parties_received']) ?? parties.length,
       itemsSent: _integer(data['items_received']) ?? items.length,
       warehousesSent:
           _integer(data['warehouses_received']) ?? warehouses.length,

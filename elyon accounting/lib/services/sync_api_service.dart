@@ -183,6 +183,10 @@ class SyncApiService {
   Future<Map<String, dynamic>> createMtnMovement(Map<String, dynamic> body) =>
       _request('POST', '/desktop/mtn/movements', body: body);
 
+  Future<Map<String, dynamic>> createMtnInvoiceExpense(
+          Map<String, dynamic> body) =>
+      _request('POST', '/desktop/mtn/invoice-expenses', body: body);
+
   Future<Map<String, dynamic>> updateWarehouseTransfer(
           int id, Map<String, dynamic> body) =>
       _request('PATCH', '/desktop/warehouse-transfers/$id', body: body);

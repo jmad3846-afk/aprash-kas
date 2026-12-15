@@ -30,6 +30,7 @@ class DesktopController extends Controller
                 'account_id' => $row->account_id, 'driver_name' => $row->driver_name,
                 'vehicle_name' => $row->vehicle_name, 'movement_type' => 'تعبئة رصيد',
                 'amount' => (float) $row->amount, 'currency' => $row->currency,
+                'source_cashbox' => $row->source_cashbox, 'target_cashbox' => $row->target_cashbox,
                 'quantity' => 0.0, 'unit_price' => 0.0, 'notes' => $row->notes,
                 'occurred_at' => $row->occurred_at,
             ];
@@ -64,6 +65,7 @@ class DesktopController extends Controller
                 'vehicle_name' => $row->vehicle_name, 'movement_type' => $row->movement_type,
                 'amount' => (float) $row->amount, 'currency' => $row->currency,
                 'quantity' => (float) $row->quantity, 'unit_price' => (float) $row->unit_price,
+                'source_cashbox' => $row->source_cashbox ?? null, 'target_cashbox' => $row->target_cashbox ?? null,
                 'notes' => $row->notes, 'occurred_at' => $row->occurred_at,
             ];
         }
@@ -84,22 +86,27 @@ class DesktopController extends Controller
     {
         $data = $request->validate([
             'uuid' => ['required', 'uuid'],
-            'account_id' => ['nullable', 'integer', 'exists:users,id'],
-            'driver_name' => ['nullable', 'string', 'max:255'],
-            'vehicle_name' => ['nullable', 'string', 'max:255'],
             'amount' => ['required', 'numeric', 'gt:0'],
             'currency' => ['required', Rule::in(['SYP', 'USD'])],
+            'source_cashbox' => ['nullable', Rule::in(['GENERAL_SYP', 'GENERAL_USD', 'SHAM_SYP', 'SHAM_USD'])],
+            'target_cashbox' => ['required', Rule::in(['GENERAL_SYP', 'GENERAL_USD', 'SHAM_SYP', 'SHAM_USD'])],
             'notes' => ['nullable', 'string', 'max:2000'],
             'occurred_at' => ['required', 'date'],
         ]);
+        foreach (array_filter(['source_cashbox', 'target_cashbox'], fn ($field) => ! empty($data[$field])) as $cashboxField) {
+            if (! str_ends_with($data[$cashboxField], '_'.$data['currency'])) {
+                abort(422, 'يجب أن تطابق عملة الصندوق عملة التعبئة.');
+            }
+        }
         if (! is_finite((float) $data['amount'])) abort(422, 'قيمة التعبئة غير صالحة.');
         DB::table('mtn_balance_topups')->updateOrInsert(
             ['uuid' => $data['uuid']],
             [
-                'account_id' => $data['account_id'] ?? null,
-                'driver_name' => $data['driver_name'] ?? null,
-                'vehicle_name' => $data['vehicle_name'] ?? null,
+                'account_id' => null,
+                'driver_name' => null,
+                'vehicle_name' => null,
                 'amount' => $data['amount'], 'currency' => $data['currency'],
+                'source_cashbox' => $data['source_cashbox'], 'target_cashbox' => $data['target_cashbox'],
                 'notes' => $data['notes'] ?? null, 'occurred_at' => $data['occurred_at'],
                 'created_by' => $request->user()->id, 'updated_at' => now(), 'created_at' => now(),
             ]
@@ -132,6 +139,34 @@ class DesktopController extends Controller
             ]
         );
         return response()->json(['message' => 'تم تسجيل حركة رصيد MTN.']);
+    }
+
+    public function storeMtnInvoiceExpense(Request $request)
+    {
+        $data = $request->validate([
+            'uuid' => ['required', 'uuid'],
+            'cashbox' => ['required', Rule::in(['GENERAL_SYP', 'GENERAL_USD', 'SHAM_SYP', 'SHAM_USD'])],
+            'amount' => ['required', 'numeric', 'gt:0'],
+            'currency' => ['required', Rule::in(['SYP', 'USD'])],
+            'notes' => ['nullable', 'string', 'max:2000'],
+            'occurred_at' => ['required', 'date'],
+        ]);
+        if (! str_ends_with($data['cashbox'], '_'.$data['currency'])) {
+            abort(422, 'يجب أن تطابق عملة الصندوق عملة المصروف.');
+        }
+        if (! is_finite((float) $data['amount'])) abort(422, 'قيمة المصروف غير صالحة.');
+        DB::table('mtn_balance_movements')->updateOrInsert(
+            ['source_type' => 'desktop_invoice_expense', 'source_id' => $data['uuid']],
+            [
+                'driver_name' => null, 'vehicle_name' => null,
+                'movement_type' => 'مصروف MTN فواتير', 'amount' => $data['amount'],
+                'currency' => $data['currency'], 'quantity' => 0, 'unit_price' => 0,
+                'source_cashbox' => $data['cashbox'], 'target_cashbox' => null,
+                'notes' => $data['notes'] ?? null, 'occurred_at' => $data['occurred_at'],
+                'created_by' => $request->user()->id, 'updated_at' => now(), 'created_at' => now(),
+            ]
+        );
+        return response()->json(['message' => 'تم تسجيل مصروف MTN فواتير.']);
     }
 
     public function updatePendingInvoice(Request $request, int $invoice)

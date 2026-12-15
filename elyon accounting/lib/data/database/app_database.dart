@@ -13,7 +13,7 @@ num? _databaseNum(Object? value) => value is num
 class AppDatabase extends _$AppDatabase {
   AppDatabase() : super(driftDatabase(name: 'elyon_accounting'));
   @override
-  int get schemaVersion => 32;
+  int get schemaVersion => 33;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -43,12 +43,20 @@ class AppDatabase extends _$AppDatabase {
               'CREATE TABLE mtn_vehicle_refuels(id INTEGER PRIMARY KEY AUTOINCREMENT,vehicle_id INTEGER NOT NULL REFERENCES mtn_vehicles(id) ON DELETE CASCADE,quantity REAL NOT NULL,refuel_date TEXT NOT NULL,memo TEXT,job_id INTEGER REFERENCES mtn_driver_jobs(id) ON DELETE SET NULL)');
           await customStatement(
               'CREATE TABLE IF NOT EXISTS mtn_balance_movements(id INTEGER PRIMARY KEY AUTOINCREMENT,source_type TEXT NOT NULL,source_id TEXT NOT NULL,account_id INTEGER,driver_name TEXT,vehicle_name TEXT,movement_type TEXT NOT NULL,amount REAL NOT NULL,currency TEXT NOT NULL DEFAULT \'SYP\',quantity REAL NOT NULL DEFAULT 0,unit_price REAL NOT NULL DEFAULT 0,notes TEXT,occurred_at TEXT NOT NULL,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,UNIQUE(source_type,source_id))');
-          await customStatement('CREATE TABLE IF NOT EXISTS mtn_locations(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL UNIQUE,rate REAL NOT NULL DEFAULT 0)');
-          await customStatement('CREATE TABLE IF NOT EXISTS profit_withdrawals(id INTEGER PRIMARY KEY AUTOINCREMENT,person_id INTEGER NOT NULL REFERENCES persons(id),amount REAL NOT NULL,currency TEXT NOT NULL,cashbox TEXT NOT NULL,memo TEXT,voucher_id INTEGER REFERENCES vouchers(id) ON DELETE SET NULL,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)');
+          await customStatement(
+              'ALTER TABLE mtn_balance_movements ADD COLUMN source_cashbox TEXT');
+          await customStatement(
+              'ALTER TABLE mtn_balance_movements ADD COLUMN target_cashbox TEXT');
+          await customStatement(
+              'CREATE TABLE IF NOT EXISTS mtn_locations(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL UNIQUE,rate REAL NOT NULL DEFAULT 0)');
+          await customStatement(
+              'CREATE TABLE IF NOT EXISTS profit_withdrawals(id INTEGER PRIMARY KEY AUTOINCREMENT,person_id INTEGER NOT NULL REFERENCES persons(id),amount REAL NOT NULL,currency TEXT NOT NULL,cashbox TEXT NOT NULL,memo TEXT,voucher_id INTEGER REFERENCES vouchers(id) ON DELETE SET NULL,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)');
           await customStatement(
               'CREATE TABLE IF NOT EXISTS daily_reports(report_date TEXT PRIMARY KEY,snapshot_json TEXT NOT NULL,updated_at TEXT NOT NULL)');
-          await customStatement('ALTER TABLE mtn_driver_jobs ADD COLUMN location_id INTEGER REFERENCES mtn_locations(id) ON DELETE SET NULL');
-          await customStatement('ALTER TABLE mtn_driver_jobs ADD COLUMN location_rate REAL NOT NULL DEFAULT 0');
+          await customStatement(
+              'ALTER TABLE mtn_driver_jobs ADD COLUMN location_id INTEGER REFERENCES mtn_locations(id) ON DELETE SET NULL');
+          await customStatement(
+              'ALTER TABLE mtn_driver_jobs ADD COLUMN location_rate REAL NOT NULL DEFAULT 0');
           await customStatement(
             "INSERT INTO units(name) VALUES ('لتر')",
           );
@@ -443,15 +451,18 @@ class AppDatabase extends _$AppDatabase {
                 'CREATE TABLE IF NOT EXISTS mtn_balance_movements(id INTEGER PRIMARY KEY AUTOINCREMENT,source_type TEXT NOT NULL,source_id TEXT NOT NULL,account_id INTEGER,driver_name TEXT,vehicle_name TEXT,movement_type TEXT NOT NULL,amount REAL NOT NULL,currency TEXT NOT NULL DEFAULT \'SYP\',quantity REAL NOT NULL DEFAULT 0,unit_price REAL NOT NULL DEFAULT 0,notes TEXT,occurred_at TEXT NOT NULL,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,UNIQUE(source_type,source_id))');
           }
           if (from < 29) {
-            await customStatement('CREATE TABLE IF NOT EXISTS mtn_locations(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL UNIQUE,rate REAL NOT NULL DEFAULT 0)');
-            await customStatement('CREATE TABLE IF NOT EXISTS profit_withdrawals(id INTEGER PRIMARY KEY AUTOINCREMENT,person_id INTEGER NOT NULL REFERENCES persons(id),amount REAL NOT NULL,currency TEXT NOT NULL,cashbox TEXT NOT NULL,memo TEXT,voucher_id INTEGER REFERENCES vouchers(id) ON DELETE SET NULL,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)');
-            await addColumnIfMissing('mtn_driver_jobs', 'location_id', 'ALTER TABLE mtn_driver_jobs ADD COLUMN location_id INTEGER REFERENCES mtn_locations(id) ON DELETE SET NULL');
-            await addColumnIfMissing('mtn_driver_jobs', 'location_rate', 'ALTER TABLE mtn_driver_jobs ADD COLUMN location_rate REAL NOT NULL DEFAULT 0');
+            await customStatement(
+                'CREATE TABLE IF NOT EXISTS mtn_locations(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL UNIQUE,rate REAL NOT NULL DEFAULT 0)');
+            await customStatement(
+                'CREATE TABLE IF NOT EXISTS profit_withdrawals(id INTEGER PRIMARY KEY AUTOINCREMENT,person_id INTEGER NOT NULL REFERENCES persons(id),amount REAL NOT NULL,currency TEXT NOT NULL,cashbox TEXT NOT NULL,memo TEXT,voucher_id INTEGER REFERENCES vouchers(id) ON DELETE SET NULL,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)');
+            await addColumnIfMissing('mtn_driver_jobs', 'location_id',
+                'ALTER TABLE mtn_driver_jobs ADD COLUMN location_id INTEGER REFERENCES mtn_locations(id) ON DELETE SET NULL');
+            await addColumnIfMissing('mtn_driver_jobs', 'location_rate',
+                'ALTER TABLE mtn_driver_jobs ADD COLUMN location_rate REAL NOT NULL DEFAULT 0');
           }
           if (from < 30) {
             await customStatement(
-              'CREATE TABLE IF NOT EXISTS daily_reports(report_date TEXT PRIMARY KEY,snapshot_json TEXT NOT NULL,updated_at TEXT NOT NULL)'
-            );
+                'CREATE TABLE IF NOT EXISTS daily_reports(report_date TEXT PRIMARY KEY,snapshot_json TEXT NOT NULL,updated_at TEXT NOT NULL)');
           }
           if (from < 31) {
             await addColumnIfMissing(
@@ -473,6 +484,12 @@ class AppDatabase extends _$AppDatabase {
           if (from < 32) {
             await customStatement(
                 'CREATE TABLE IF NOT EXISTS warehouse_transfer_states(server_id INTEGER PRIMARY KEY,status TEXT NOT NULL,updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)');
+          }
+          if (from < 33) {
+            await addColumnIfMissing('mtn_balance_movements', 'source_cashbox',
+                'ALTER TABLE mtn_balance_movements ADD COLUMN source_cashbox TEXT');
+            await addColumnIfMissing('mtn_balance_movements', 'target_cashbox',
+                'ALTER TABLE mtn_balance_movements ADD COLUMN target_cashbox TEXT');
           }
           if (from < 22) {
             await addColumnIfMissing('cash_movements', 'source_account',
@@ -597,87 +614,216 @@ class AppDatabase extends _$AppDatabase {
     final existing = await rows('SELECT id,name FROM persons');
     final key = normalized.toLowerCase();
     if (existing.any((row) =>
-        '${row['name'] ?? ''}'.trim().replaceAll(RegExp(r'\s+'), ' ').toLowerCase() == key)) {
+        '${row['name'] ?? ''}'
+            .trim()
+            .replaceAll(RegExp(r'\s+'), ' ')
+            .toLowerCase() ==
+        key)) {
       throw Exception('يوجد شخص مسجل بهذا الاسم مسبقاً');
     }
     await exec(
-        'INSERT INTO persons(name,phone,address,type,notes) VALUES(?,?,?,?,?)',
+      'INSERT INTO persons(name,phone,address,type,notes) VALUES(?,?,?,?,?)',
+      [
+        Variable(normalized),
+        Variable(phone),
+        Variable(address),
+        Variable(type),
+        Variable(notes),
+      ],
+    );
+  }
+
+  Future<void> updatePerson(
+      {required int id,
+      required String name,
+      required String phone,
+      required String address,
+      required String type,
+      required String notes}) async {
+    final normalized = name.trim().replaceAll(RegExp(r'\s+'), ' ');
+    if (normalized.isEmpty) throw Exception('أدخل اسم الشخص');
+    final existing =
+        await rows('SELECT id,name FROM persons WHERE id<>?', [Variable(id)]);
+    final key = normalized.toLowerCase();
+    if (existing.any((row) =>
+        '${row['name'] ?? ''}'
+            .trim()
+            .replaceAll(RegExp(r'\s+'), ' ')
+            .toLowerCase() ==
+        key)) {
+      throw Exception('يوجد شخص آخر مسجل بهذا الاسم');
+    }
+    await exec(
+        'UPDATE persons SET name=?,phone=?,address=?,type=?,notes=? WHERE id=?',
         [
           Variable(normalized),
           Variable(phone),
           Variable(address),
           Variable(type),
           Variable(notes),
-        ],
-      );
+          Variable(id)
+        ]);
   }
 
-  Future<void> updatePerson({required int id, required String name, required String phone, required String address, required String type, required String notes}) async {
-    final normalized = name.trim().replaceAll(RegExp(r'\s+'), ' ');
-    if (normalized.isEmpty) throw Exception('أدخل اسم الشخص');
-    final existing = await rows('SELECT id,name FROM persons WHERE id<>?', [Variable(id)]);
-    final key = normalized.toLowerCase();
-    if (existing.any((row) => '${row['name'] ?? ''}'.trim().replaceAll(RegExp(r'\s+'), ' ').toLowerCase() == key)) {
-      throw Exception('يوجد شخص آخر مسجل بهذا الاسم');
-    }
-    await exec('UPDATE persons SET name=?,phone=?,address=?,type=?,notes=? WHERE id=?', [Variable(normalized), Variable(phone), Variable(address), Variable(type), Variable(notes), Variable(id)]);
-  }
-
-  Future<void> addProfitWithdrawal({required int personId, required double amount, required String currency, required String cashbox, required String memo, DateTime? date}) async {
-    if (!amount.isFinite || amount <= 0) throw Exception('أدخل مبلغاً صحيحاً للسحب');
+  Future<void> addProfitWithdrawal(
+      {required int personId,
+      required double amount,
+      required String currency,
+      required String cashbox,
+      required String memo,
+      DateTime? date}) async {
+    if (!amount.isFinite || amount <= 0)
+      throw Exception('أدخل مبلغاً صحيحاً للسحب');
     _validateWallet(cashbox, currency);
     await transaction(() async {
-      final result = await rows('SELECT id FROM persons WHERE id=?', [Variable(personId)]);
+      final result =
+          await rows('SELECT id FROM persons WHERE id=?', [Variable(personId)]);
       if (result.isEmpty) throw Exception('الشخص المحدد غير موجود');
-      await exec('INSERT INTO profit_withdrawals(person_id,amount,currency,cashbox,memo,created_at) VALUES(?,?,?,?,?,?)', [Variable(personId), Variable(amount), Variable(currency), Variable(cashbox), Variable(memo), Variable(date?.toIso8601String() ?? DateTime.now().toIso8601String())]);
+      await exec(
+          'INSERT INTO profit_withdrawals(person_id,amount,currency,cashbox,memo,created_at) VALUES(?,?,?,?,?,?)',
+          [
+            Variable(personId),
+            Variable(amount),
+            Variable(currency),
+            Variable(cashbox),
+            Variable(memo),
+            Variable(
+                date?.toIso8601String() ?? DateTime.now().toIso8601String())
+          ]);
       final id = (await rows('SELECT last_insert_rowid() id')).first['id'];
-      await exec('INSERT INTO vouchers(kind,person_id,amount,currency,cashbox,memo) VALUES(?,?,?,?,?,?)', [const Variable('سحب أرباح'), Variable(personId), Variable(amount), Variable(currency), Variable(cashbox), Variable('سحب أرباح #$id • ${memo.trim()}')]);
-      final voucherId = (await rows('SELECT last_insert_rowid() id')).first['id'];
-      await exec('UPDATE profit_withdrawals SET voucher_id=? WHERE id=?', [Variable(voucherId), Variable(id)]);
+      await exec(
+          'INSERT INTO vouchers(kind,person_id,amount,currency,cashbox,memo) VALUES(?,?,?,?,?,?)',
+          [
+            const Variable('سحب أرباح'),
+            Variable(personId),
+            Variable(amount),
+            Variable(currency),
+            Variable(cashbox),
+            Variable('سحب أرباح #$id • ${memo.trim()}')
+          ]);
+      final voucherId =
+          (await rows('SELECT last_insert_rowid() id')).first['id'];
+      await exec('UPDATE profit_withdrawals SET voucher_id=? WHERE id=?',
+          [Variable(voucherId), Variable(id)]);
       final column = currency == 'USD' ? 'balance_usd' : 'balance_syp';
-      await exec('UPDATE persons SET $column=$column+? WHERE id=?', [Variable(amount), Variable(personId)]);
-      await exec('INSERT INTO cash_movements(kind,amount,currency,cashbox,memo,source_account) VALUES(?,?,?,?,?,?)', [const Variable('سحب أرباح'), Variable(-amount), Variable(currency), Variable(cashbox), Variable('سحب أرباح #$id • ${memo.trim()}'), const Variable('سحب الأرباح')]);
+      await exec('UPDATE persons SET $column=$column+? WHERE id=?',
+          [Variable(amount), Variable(personId)]);
+      await exec(
+          'INSERT INTO cash_movements(kind,amount,currency,cashbox,memo,source_account) VALUES(?,?,?,?,?,?)',
+          [
+            const Variable('سحب أرباح'),
+            Variable(-amount),
+            Variable(currency),
+            Variable(cashbox),
+            Variable('سحب أرباح #$id • ${memo.trim()}'),
+            const Variable('سحب الأرباح')
+          ]);
     });
   }
 
-  Future<void> editProfitWithdrawal({required int id, required int personId, required double amount, required String currency, required String cashbox, required String memo, DateTime? date}) async {
-    if (!amount.isFinite || amount <= 0) throw Exception('أدخل مبلغاً صحيحاً للسحب');
+  Future<void> editProfitWithdrawal(
+      {required int id,
+      required int personId,
+      required double amount,
+      required String currency,
+      required String cashbox,
+      required String memo,
+      DateTime? date}) async {
+    if (!amount.isFinite || amount <= 0)
+      throw Exception('أدخل مبلغاً صحيحاً للسحب');
     _validateWallet(cashbox, currency);
     await transaction(() async {
-      final oldRows = await rows('SELECT * FROM profit_withdrawals WHERE id=?', [Variable(id)]);
+      final oldRows = await rows(
+          'SELECT * FROM profit_withdrawals WHERE id=?', [Variable(id)]);
       if (oldRows.isEmpty) throw Exception('عملية السحب غير موجودة');
       final old = oldRows.first;
       final oldAmount = _databaseNum(old['amount'])?.toDouble() ?? 0;
       final oldPerson = _databaseNum(old['person_id'])?.toInt();
-      if (oldPerson == null) throw StateError('بيانات الشخص في السحب غير صالحة');
+      if (oldPerson == null)
+        throw StateError('بيانات الشخص في السحب غير صالحة');
       final oldCurrency = '${old['currency']}';
-      final result = await rows('SELECT id FROM persons WHERE id=?', [Variable(personId)]);
+      final result =
+          await rows('SELECT id FROM persons WHERE id=?', [Variable(personId)]);
       if (result.isEmpty) throw Exception('الشخص المحدد غير موجود');
-      await exec('UPDATE profit_withdrawals SET person_id=?,amount=?,currency=?,cashbox=?,memo=?,created_at=? WHERE id=?', [Variable(personId), Variable(amount), Variable(currency), Variable(cashbox), Variable(memo), Variable(date?.toIso8601String() ?? DateTime.now().toIso8601String()), Variable(id)]);
-      if (old['voucher_id'] != null) await exec('UPDATE vouchers SET person_id=?,amount=?,currency=?,memo=? WHERE id=?', [Variable(personId), Variable(amount), Variable(currency), Variable('سحب أرباح #$id • ${memo.trim()}'), Variable(old['voucher_id'])]);
+      await exec(
+          'UPDATE profit_withdrawals SET person_id=?,amount=?,currency=?,cashbox=?,memo=?,created_at=? WHERE id=?',
+          [
+            Variable(personId),
+            Variable(amount),
+            Variable(currency),
+            Variable(cashbox),
+            Variable(memo),
+            Variable(
+                date?.toIso8601String() ?? DateTime.now().toIso8601String()),
+            Variable(id)
+          ]);
+      if (old['voucher_id'] != null)
+        await exec(
+            'UPDATE vouchers SET person_id=?,amount=?,currency=?,memo=? WHERE id=?',
+            [
+              Variable(personId),
+              Variable(amount),
+              Variable(currency),
+              Variable('سحب أرباح #$id • ${memo.trim()}'),
+              Variable(old['voucher_id'])
+            ]);
       final oldColumn = oldCurrency == 'USD' ? 'balance_usd' : 'balance_syp';
       final newColumn = currency == 'USD' ? 'balance_usd' : 'balance_syp';
-      await exec('UPDATE persons SET $oldColumn=$oldColumn-? WHERE id=?', [Variable(oldAmount), Variable(oldPerson)]);
-      await exec('UPDATE persons SET $newColumn=$newColumn+? WHERE id=?', [Variable(amount), Variable(personId)]);
-      await exec('INSERT INTO cash_movements(kind,amount,currency,cashbox,memo,source_account) VALUES(?,?,?,?,?,?)', [const Variable('عكس تعديل سحب أرباح'), Variable(oldAmount), Variable(oldCurrency), Variable(old['cashbox']), Variable('عكس تعديل سحب أرباح #$id'), const Variable('سحب الأرباح')]);
-      await exec('INSERT INTO cash_movements(kind,amount,currency,cashbox,memo,source_account) VALUES(?,?,?,?,?,?)', [const Variable('سحب أرباح'), Variable(-amount), Variable(currency), Variable(cashbox), Variable('سحب أرباح #$id • ${memo.trim()}'), const Variable('سحب الأرباح')]);
+      await exec('UPDATE persons SET $oldColumn=$oldColumn-? WHERE id=?',
+          [Variable(oldAmount), Variable(oldPerson)]);
+      await exec('UPDATE persons SET $newColumn=$newColumn+? WHERE id=?',
+          [Variable(amount), Variable(personId)]);
+      await exec(
+          'INSERT INTO cash_movements(kind,amount,currency,cashbox,memo,source_account) VALUES(?,?,?,?,?,?)',
+          [
+            const Variable('عكس تعديل سحب أرباح'),
+            Variable(oldAmount),
+            Variable(oldCurrency),
+            Variable(old['cashbox']),
+            Variable('عكس تعديل سحب أرباح #$id'),
+            const Variable('سحب الأرباح')
+          ]);
+      await exec(
+          'INSERT INTO cash_movements(kind,amount,currency,cashbox,memo,source_account) VALUES(?,?,?,?,?,?)',
+          [
+            const Variable('سحب أرباح'),
+            Variable(-amount),
+            Variable(currency),
+            Variable(cashbox),
+            Variable('سحب أرباح #$id • ${memo.trim()}'),
+            const Variable('سحب الأرباح')
+          ]);
     });
   }
 
   Future<void> deleteProfitWithdrawal(int id) async => transaction(() async {
-    final oldRows = await rows('SELECT * FROM profit_withdrawals WHERE id=?', [Variable(id)]);
-    if (oldRows.isEmpty) return;
-    final old = oldRows.first;
-    final amount = _databaseNum(old['amount'])?.toDouble() ?? 0;
-    final personId = _databaseNum(old['person_id'])?.toInt();
-    if (personId == null) throw StateError('بيانات الشخص في السحب غير صالحة');
-    final currency = '${old['currency']}';
-    final column = currency == 'USD' ? 'balance_usd' : 'balance_syp';
-    await exec('UPDATE persons SET $column=$column-? WHERE id=?', [Variable(amount), Variable(personId)]);
-    await exec('INSERT INTO cash_movements(kind,amount,currency,cashbox,memo,source_account) VALUES(?,?,?,?,?,?)', [const Variable('عكس حذف سحب أرباح'), Variable(amount), Variable(currency), Variable(old['cashbox']), Variable('عكس حذف سحب أرباح #$id'), const Variable('سحب الأرباح')]);
-    if (old['voucher_id'] != null) await exec('DELETE FROM vouchers WHERE id=?', [Variable(old['voucher_id'])]);
-    await exec('DELETE FROM profit_withdrawals WHERE id=?', [Variable(id)]);
-  });
+        final oldRows = await rows(
+            'SELECT * FROM profit_withdrawals WHERE id=?', [Variable(id)]);
+        if (oldRows.isEmpty) return;
+        final old = oldRows.first;
+        final amount = _databaseNum(old['amount'])?.toDouble() ?? 0;
+        final personId = _databaseNum(old['person_id'])?.toInt();
+        if (personId == null)
+          throw StateError('بيانات الشخص في السحب غير صالحة');
+        final currency = '${old['currency']}';
+        final column = currency == 'USD' ? 'balance_usd' : 'balance_syp';
+        await exec('UPDATE persons SET $column=$column-? WHERE id=?',
+            [Variable(amount), Variable(personId)]);
+        await exec(
+            'INSERT INTO cash_movements(kind,amount,currency,cashbox,memo,source_account) VALUES(?,?,?,?,?,?)',
+            [
+              const Variable('عكس حذف سحب أرباح'),
+              Variable(amount),
+              Variable(currency),
+              Variable(old['cashbox']),
+              Variable('عكس حذف سحب أرباح #$id'),
+              const Variable('سحب الأرباح')
+            ]);
+        if (old['voucher_id'] != null)
+          await exec(
+              'DELETE FROM vouchers WHERE id=?', [Variable(old['voucher_id'])]);
+        await exec('DELETE FROM profit_withdrawals WHERE id=?', [Variable(id)]);
+      });
   Future<void> addOldDebt(int person, double amount, String direction,
           [String currency = 'SYP']) async =>
       transaction(() async {
@@ -896,8 +1042,8 @@ class AppDatabase extends _$AppDatabase {
               Variable(id)
             ]);
         if (openingQuantity != null) {
-          final delta =
-              openingQuantity - (_databaseNum(old.first['quantity'])!.toDouble());
+          final delta = openingQuantity -
+              (_databaseNum(old.first['quantity'])!.toDouble());
           await exec(
               'INSERT INTO warehouse_product_stock(warehouse_id,product_id,quantity) VALUES((SELECT id FROM warehouses ORDER BY id LIMIT 1),?,?) ON CONFLICT(warehouse_id,product_id) DO UPDATE SET quantity=quantity+excluded.quantity',
               [Variable(id), Variable(delta)]);
@@ -1001,8 +1147,7 @@ class AppDatabase extends _$AppDatabase {
             remainingByWarehouse[warehouseId] =
                 stockDirection < 0 ? available - q : available;
           } else {
-            final stock = await rows(
-                'SELECT quantity FROM products WHERE id=?',
+            final stock = await rows('SELECT quantity FROM products WHERE id=?',
                 [Variable(productId)]);
             if (stock.isEmpty) throw Exception('المستودع المحدد غير موجود');
             final available = remainingByProduct[productId] ??
@@ -1421,14 +1566,14 @@ class AppDatabase extends _$AppDatabase {
             remainingByWarehouse[warehouseId] =
                 stockDirection < 0 ? available - qty : available;
           } else {
-            final stock = await rows(
-                'SELECT quantity FROM products WHERE id=?',
+            final stock = await rows('SELECT quantity FROM products WHERE id=?',
                 [Variable(productId)]);
             if (stock.isEmpty) throw Exception('المستودع المحدد غير موجود');
             final available = remainingByProduct[productId] ??
                 (_databaseNum(stock.first['quantity'])?.toDouble() ?? 0);
             if (stockDirection < 0 && available + 0.000001 < qty) {
-              throw Exception('الكمية المتوفرة غير كافية للصنف ${item['name']}');
+              throw Exception(
+                  'الكمية المتوفرة غير كافية للصنف ${item['name']}');
             }
             remainingByProduct[productId] =
                 stockDirection < 0 ? available - qty : available;
@@ -1491,7 +1636,8 @@ class AppDatabase extends _$AppDatabase {
                   'SELECT id FROM warehouses WHERE product_id=? LIMIT 1',
                   [Variable(item['product'])]);
               if (linkedWarehouse.isNotEmpty) {
-                warehouseId = _databaseNum(linkedWarehouse.first['id'])!.toInt();
+                warehouseId =
+                    _databaseNum(linkedWarehouse.first['id'])!.toInt();
               }
             }
             if (warehouseId != null) {
@@ -1576,7 +1722,8 @@ class AppDatabase extends _$AppDatabase {
   Future<void> deleteInvoice(
     int id, {
     Map<int, double> warehouseStockAdjustments = const {},
-  }) async => transaction(() async {
+  }) async =>
+      transaction(() async {
         final found =
             await rows('SELECT * FROM invoices WHERE id=?', [Variable(id)]);
         if (found.isEmpty) throw Exception('الفاتورة غير موجودة');
@@ -1609,7 +1756,8 @@ class AppDatabase extends _$AppDatabase {
             receiptAllocations != null &&
             receiptAllocations.isNotEmpty) {
           final allocations = receiptAllocations
-              .where((item) => (_databaseNum(item['amount'])?.toDouble() ?? 0) > 0)
+              .where(
+                  (item) => (_databaseNum(item['amount'])?.toDouble() ?? 0) > 0)
               .toList();
           final allocatedTotal = allocations.fold<double>(
               0, (sum, item) => sum + _databaseNum(item['amount'])!.toDouble());
@@ -1996,7 +2144,10 @@ class AppDatabase extends _$AppDatabase {
 
   Future<void> recordDriverJob(
           int driver, String date, double taskQty, double actualQty,
-          {required String assistant, required int vehicle, int? locationId, double locationRate = 0}) async =>
+          {required String assistant,
+          required int vehicle,
+          int? locationId,
+          double locationRate = 0}) async =>
       exec(
         'INSERT INTO mtn_driver_jobs(driver_id,job_date,task_qty,actual_dabol_qty,assistant_name,vehicle_id,location_id,location_rate) VALUES(?,?,?,?,?,?,?,?)',
         [
@@ -2005,14 +2156,36 @@ class AppDatabase extends _$AppDatabase {
           Variable(taskQty),
           Variable(actualQty),
           Variable(assistant),
-          Variable(vehicle), Variable(locationId), Variable(locationRate)
+          Variable(vehicle),
+          Variable(locationId),
+          Variable(locationRate)
         ],
       );
 
-  Future<void> updateDriverJob({required int id, required int driver, required String date, required double taskQty, required double actualQty, required String assistant, required int vehicle, int? locationId, required double locationRate}) => exec(
-    'UPDATE mtn_driver_jobs SET driver_id=?,job_date=?,task_qty=?,actual_dabol_qty=?,assistant_name=?,vehicle_id=?,location_id=?,location_rate=? WHERE id=? AND settled=0',
-    [Variable(driver), Variable(date), Variable(taskQty), Variable(actualQty), Variable(assistant), Variable(vehicle), Variable(locationId), Variable(locationRate), Variable(id)],
-  );
+  Future<void> updateDriverJob(
+          {required int id,
+          required int driver,
+          required String date,
+          required double taskQty,
+          required double actualQty,
+          required String assistant,
+          required int vehicle,
+          int? locationId,
+          required double locationRate}) =>
+      exec(
+        'UPDATE mtn_driver_jobs SET driver_id=?,job_date=?,task_qty=?,actual_dabol_qty=?,assistant_name=?,vehicle_id=?,location_id=?,location_rate=? WHERE id=? AND settled=0',
+        [
+          Variable(driver),
+          Variable(date),
+          Variable(taskQty),
+          Variable(actualQty),
+          Variable(assistant),
+          Variable(vehicle),
+          Variable(locationId),
+          Variable(locationRate),
+          Variable(id)
+        ],
+      );
 
   Future<void> payDriverJobs(
           {required int driver,
@@ -2035,8 +2208,10 @@ class AppDatabase extends _$AppDatabase {
           throw Exception('بعض السجلات تمت محاسبتها مسبقاً');
         double taskRate(Object? value) {
           if (value is num) return value.toDouble();
-          return double.tryParse('${value ?? ''}'.trim().replaceAll(',', '')) ?? 0;
+          return double.tryParse('${value ?? ''}'.trim().replaceAll(',', '')) ??
+              0;
         }
+
         final expectedAmount = eligible.fold<double>(
           0,
           (sum, row) => sum + taskRate(row['live_location_rate']),
@@ -2079,6 +2254,51 @@ class AppDatabase extends _$AppDatabase {
       });
 
   Future<void> recordMtnInvoiceTopupCash({
+    required String sourceId,
+    required double amount,
+    required String currency,
+    required String targetCashbox,
+    required DateTime date,
+  }) async =>
+      transaction(() async {
+        _validateWallet(targetCashbox, currency);
+        if (sourceId.trim().isEmpty || !amount.isFinite || amount <= 0) {
+          throw ArgumentError('أدخل مبلغ تعبئة MTN صحيحاً.');
+        }
+        final existing = await rows(
+          "SELECT id FROM mtn_balance_movements WHERE source_type='topup' AND source_id=?",
+          [Variable(sourceId)],
+        );
+        if (existing.isNotEmpty) return;
+        final stamp = date.toIso8601String();
+        final memo = 'إضافة رصيد MTN فواتير إلى ${_walletName(targetCashbox)}';
+        await exec(
+          'INSERT INTO cash_movements(kind,amount,currency,cashbox,memo,source_account,created_at) VALUES(?,?,?,?,?,?,?)',
+          [
+            const Variable('إضافة رصيد MTN فواتير'),
+            Variable(amount),
+            Variable(currency),
+            Variable(targetCashbox),
+            Variable(memo),
+            const Variable('Desktop'),
+            Variable(stamp),
+          ],
+        );
+        await recordMtnBalanceMovement(
+          sourceType: 'topup',
+          sourceId: sourceId,
+          movementType: 'topup',
+          amount: amount,
+          currency: currency,
+          occurredAt: stamp,
+          notes: memo,
+          sourceCashbox: null,
+          targetCashbox: targetCashbox,
+        );
+      });
+
+  Future<void> recordMtnInvoiceExpense({
+    required String sourceId,
     required double amount,
     required String currency,
     required String cashbox,
@@ -2087,30 +2307,46 @@ class AppDatabase extends _$AppDatabase {
   }) async =>
       transaction(() async {
         _validateWallet(cashbox, currency);
-        if (!amount.isFinite || amount <= 0) {
-          throw ArgumentError('أدخل مبلغ تعبئة MTN صحيحاً.');
+        if (sourceId.trim().isEmpty || !amount.isFinite || amount <= 0) {
+          throw ArgumentError('أدخل مبلغ مصروف MTN فواتير صحيحاً.');
+        }
+        final existing = await rows(
+          "SELECT id FROM mtn_balance_movements WHERE source_type='desktop_invoice_expense' AND source_id=?",
+          [Variable(sourceId)],
+        );
+        if (existing.isNotEmpty) return;
+        final balanceRows = await rows(
+          'SELECT COALESCE(SUM(amount),0) AS balance FROM cash_movements WHERE cashbox=? AND currency=?',
+          [Variable(cashbox), Variable(currency)],
+        );
+        final available =
+            _databaseNum(balanceRows.first['balance'])?.toDouble() ?? 0;
+        if (!available.isFinite || available < amount) {
+          throw ArgumentError('رصيد الصندوق غير كافٍ.');
         }
         final stamp = date.toIso8601String();
+        final cleanMemo = memo.trim();
         await exec(
-          'INSERT INTO cash_movements(kind,amount,currency,cashbox,memo,source_account) VALUES(?,?,?,?,?,?)',
+          'INSERT INTO cash_movements(kind,amount,currency,cashbox,memo,source_account,created_at) VALUES(?,?,?,?,?,?,?)',
           [
-            const Variable('تعبئة رصيد MTN'),
-            Variable(amount),
+            const Variable('مصروف MTN فواتير'),
+            Variable(-amount),
             Variable(currency),
             Variable(cashbox),
-            Variable(memo),
+            Variable(cleanMemo),
             const Variable('Desktop'),
             Variable(stamp),
           ],
         );
-        await exec(
-          'INSERT INTO revenues(amount,currency,memo,created_at) VALUES(?,?,?,?)',
-          [
-            Variable(amount),
-            Variable(currency),
-            Variable('تعبئة رصيد MTN • $memo'),
-            Variable(stamp),
-          ],
+        await recordMtnBalanceMovement(
+          sourceType: 'desktop_invoice_expense',
+          sourceId: sourceId,
+          movementType: 'مصروف MTN فواتير',
+          amount: amount,
+          currency: currency,
+          occurredAt: stamp,
+          notes: cleanMemo,
+          sourceCashbox: cashbox,
         );
       });
 
@@ -2199,21 +2435,37 @@ class AppDatabase extends _$AppDatabase {
     String? driverName,
     String? vehicleName,
     String? notes,
+    String? sourceCashbox,
+    String? targetCashbox,
   }) async {
-    if (sourceType.trim().isEmpty || sourceId.trim().isEmpty ||
-        amount <= 0 || !amount.isFinite || !quantity.isFinite ||
-        !unitPrice.isFinite || !['SYP', 'USD'].contains(currency)) {
+    if (sourceType.trim().isEmpty ||
+        sourceId.trim().isEmpty ||
+        amount <= 0 ||
+        !amount.isFinite ||
+        !quantity.isFinite ||
+        !unitPrice.isFinite ||
+        !['SYP', 'USD'].contains(currency)) {
       throw ArgumentError('بيانات حركة رصيد MTN غير صالحة.');
     }
     await exec(
-      'INSERT INTO mtn_balance_movements(source_type,source_id,account_id,driver_name,vehicle_name,movement_type,amount,currency,quantity,unit_price,notes,occurred_at) '
-      'VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(source_type,source_id) DO UPDATE SET '
-      'account_id=excluded.account_id,driver_name=excluded.driver_name,vehicle_name=excluded.vehicle_name,movement_type=excluded.movement_type,amount=excluded.amount,currency=excluded.currency,quantity=excluded.quantity,unit_price=excluded.unit_price,notes=excluded.notes,occurred_at=excluded.occurred_at',
+      'INSERT INTO mtn_balance_movements(source_type,source_id,account_id,driver_name,vehicle_name,movement_type,amount,currency,quantity,unit_price,notes,occurred_at,source_cashbox,target_cashbox) '
+      'VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(source_type,source_id) DO UPDATE SET '
+      'account_id=excluded.account_id,driver_name=excluded.driver_name,vehicle_name=excluded.vehicle_name,movement_type=excluded.movement_type,amount=excluded.amount,currency=excluded.currency,quantity=excluded.quantity,unit_price=excluded.unit_price,notes=excluded.notes,occurred_at=excluded.occurred_at,source_cashbox=excluded.source_cashbox,target_cashbox=excluded.target_cashbox',
       [
-        Variable(sourceType), Variable(sourceId), Variable(accountId),
-        Variable(driverName), Variable(vehicleName), Variable(movementType),
-        Variable(amount), Variable(currency), Variable(quantity),
-        Variable(unitPrice), Variable(notes), Variable(occurredAt),
+        Variable(sourceType),
+        Variable(sourceId),
+        Variable(accountId),
+        Variable(driverName),
+        Variable(vehicleName),
+        Variable(movementType),
+        Variable(amount),
+        Variable(currency),
+        Variable(quantity),
+        Variable(unitPrice),
+        Variable(notes),
+        Variable(occurredAt),
+        Variable(sourceCashbox),
+        Variable(targetCashbox),
       ],
     );
   }
@@ -2426,7 +2678,8 @@ class AppDatabase extends _$AppDatabase {
     );
   }
 
-  Future<Map<String, Object?>?> getDailyReportSnapshot(String reportDate) async {
+  Future<Map<String, Object?>?> getDailyReportSnapshot(
+      String reportDate) async {
     final rows = await this.rows(
       'SELECT report_date,snapshot_json,updated_at FROM daily_reports WHERE report_date=? LIMIT 1',
       [Variable(reportDate)],
@@ -2434,8 +2687,8 @@ class AppDatabase extends _$AppDatabase {
     return rows.isEmpty ? null : rows.first;
   }
 
-  Future<List<Map<String, Object?>>> listDailyReportDates() async =>
-      rows('SELECT report_date,updated_at FROM daily_reports ORDER BY report_date DESC');
+  Future<List<Map<String, Object?>>> listDailyReportDates() async => rows(
+      'SELECT report_date,updated_at FROM daily_reports ORDER BY report_date DESC');
 
   Future<int> ensurePerson(String name, {String type = 'كلاهما'}) async {
     final existing = await findPersonByName(name);

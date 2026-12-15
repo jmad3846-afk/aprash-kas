@@ -1,6 +1,5 @@
 import 'dart:math';
 
-import 'package:drift/drift.dart' show Variable;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -24,12 +23,14 @@ class _MtnInvoicesScreenState extends ConsumerState<MtnInvoicesScreen> {
 
   String _uuid() {
     final random = Random.secure();
-    String hex(int value, int width) => value.toRadixString(16).padLeft(width, '0');
+    String hex(int value, int width) =>
+        value.toRadixString(16).padLeft(width, '0');
     final first = hex(random.nextInt(1 << 32), 8);
     final second = hex(random.nextInt(1 << 16), 4);
     final third = hex(random.nextInt(1 << 12) | 0x4000, 4);
     final fourth = hex(random.nextInt(1 << 14) | 0x8000, 4);
-    final last = hex(random.nextInt(1 << 32), 8) + hex(random.nextInt(1 << 16), 4);
+    final last =
+        hex(random.nextInt(1 << 32), 8) + hex(random.nextInt(1 << 16), 4);
     return '$first-$second-$third-$fourth-$last';
   }
 
@@ -38,10 +39,25 @@ class _MtnInvoicesScreenState extends ConsumerState<MtnInvoicesScreen> {
       final sync = SyncService(db: db, api: SyncApiService());
       for (final row in await db.rows(
           "SELECT * FROM mtn_balance_movements WHERE source_type='topup'")) {
+        final currency = '${row['currency'] ?? 'SYP'}';
+        final targetCashbox = row['target_cashbox']?.toString() ??
+            row['source_cashbox']?.toString() ??
+            'GENERAL_$currency';
         await sync.createMtnTopup({
           'uuid': '${row['source_id']}',
-          'driver_name': row['driver_name'],
-          'vehicle_name': row['vehicle_name'],
+          'amount': row['amount'],
+          'currency': currency,
+          'source_cashbox': row['source_cashbox'],
+          'target_cashbox': targetCashbox,
+          'notes': row['notes'],
+          'occurred_at': row['occurred_at'],
+        });
+      }
+      for (final row in await db.rows(
+          "SELECT * FROM mtn_balance_movements WHERE source_type='desktop_invoice_expense'")) {
+        await sync.createMtnInvoiceExpense({
+          'uuid': '${row['source_id']}',
+          'cashbox': row['source_cashbox'],
           'amount': row['amount'],
           'currency': row['currency'],
           'notes': row['notes'],
@@ -61,20 +77,25 @@ class _MtnInvoicesScreenState extends ConsumerState<MtnInvoicesScreen> {
           'occurred_at': row['occurred_at'],
         });
       }
+      try {
+        await sync.syncUnifiedBalances();
+      } catch (_) {
+        // Ledger rows still sync independently when balance publishing is offline.
+      }
       final response = await sync.fetchMtnBalance();
       for (final value in (response['entries'] as List? ?? const [])) {
         if (value is! Map) continue;
         final row = Map<String, dynamic>.from(value);
-        double number(Object? raw) => raw is num
-            ? raw.toDouble()
-            : double.tryParse('${raw ?? ''}') ?? 0;
+        double number(Object? raw) =>
+            raw is num ? raw.toDouble() : double.tryParse('${raw ?? ''}') ?? 0;
         await db.recordMtnBalanceMovement(
           sourceType: '${row['source_type']}',
           sourceId: '${row['source_id']}',
           movementType: '${row['movement_type']}',
           amount: number(row['amount']),
           currency: '${row['currency'] ?? 'SYP'}',
-          occurredAt: '${row['occurred_at'] ?? DateTime.now().toIso8601String()}',
+          occurredAt:
+              '${row['occurred_at'] ?? DateTime.now().toIso8601String()}',
           quantity: number(row['quantity']),
           unitPrice: number(row['unit_price']),
           accountId: row['account_id'] is num
@@ -83,6 +104,8 @@ class _MtnInvoicesScreenState extends ConsumerState<MtnInvoicesScreen> {
           driverName: row['driver_name']?.toString(),
           vehicleName: row['vehicle_name']?.toString(),
           notes: row['notes']?.toString(),
+          sourceCashbox: row['source_cashbox']?.toString(),
+          targetCashbox: row['target_cashbox']?.toString(),
         );
       }
     } catch (_) {
@@ -90,16 +113,21 @@ class _MtnInvoicesScreenState extends ConsumerState<MtnInvoicesScreen> {
     }
   }
 
-  bool _increasesBalance(Object? movementType) =>
-      const {'topup', 'تعبئة رصيد', 'mtn_return', 'فاتورة إرجاع MTN'}
-          .contains(movementType);
+  bool _increasesBalance(Object? movementType) => const {
+        'topup',
+        'تعبئة رصيد',
+        'mtn_return',
+        'فاتورة إرجاع MTN'
+      }.contains(movementType);
 
   double _balance(List<Map<String, Object?>> rows, String currency) =>
       rows.fold<double>(0, (sum, row) {
         if (row['currency'] != currency) return sum;
         final raw = row['amount'];
-        final amount = raw is num ? raw.toDouble() : double.tryParse('$raw') ?? 0;
-        return sum + (_increasesBalance(row['movement_type']) ? amount : -amount);
+        final amount =
+            raw is num ? raw.toDouble() : double.tryParse('$raw') ?? 0;
+        return sum +
+            (_increasesBalance(row['movement_type']) ? amount : -amount);
       });
 
   @override
@@ -133,12 +161,19 @@ class _MtnInvoicesScreenState extends ConsumerState<MtnInvoicesScreen> {
                 spacing: 12,
                 runSpacing: 12,
                 children: [
-                  _balanceCard('رصيد MTN • ليرة سورية', _balance(rows, 'SYP'), 'SYP'),
-                  _balanceCard('رصيد MTN • دولار', _balance(rows, 'USD'), 'USD'),
+                  _balanceCard(
+                      'رصيد MTN • ليرة سورية', _balance(rows, 'SYP'), 'SYP'),
+                  _balanceCard(
+                      'رصيد MTN • دولار', _balance(rows, 'USD'), 'USD'),
                   FilledButton.icon(
                     onPressed: () => _topup(db),
                     icon: const Icon(Icons.add),
-                    label: const Text('إضافة / تعبئة رصيد'),
+                    label: const Text('إضافة رصيد'),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: () => _expense(db),
+                    icon: const Icon(Icons.remove_circle_outline),
+                    label: const Text('مصروف MTN فواتير'),
                   ),
                   OutlinedButton.icon(
                     onPressed: () => _report(rows),
@@ -157,28 +192,48 @@ class _MtnInvoicesScreenState extends ConsumerState<MtnInvoicesScreen> {
               child: rows.isEmpty
                   ? const Center(child: Text('لا توجد حركات فواتير MTN'))
                   : ListView(
-                      children: groups.entries.map((group) => ExpansionTile(
-                        title: Text(group.key),
-                        trailing: IconButton(
-                          tooltip: 'تقرير PDF لهذا السائق / المركبة',
-                          onPressed: () => _report(group.value),
-                          icon: const Icon(Icons.picture_as_pdf_outlined),
-                        ),
-                        children: group.value.map((row) {
-                          final positive = _increasesBalance(row['movement_type']);
-                          return ListTile(
-                            leading: Icon(
-                              positive ? Icons.add_circle_outline : Icons.remove_circle_outline,
-                              color: positive ? Colors.teal : Colors.deepOrange,
-                            ),
-                            title: Text('${row['movement_type']}'),
-                            subtitle: Text('${row['occurred_at']} • ${row['notes'] ?? ''}'),
-                            trailing: Text(
-                              '${positive ? '+' : '−'}${row['amount']} ${row['currency']}',
-                            ),
-                          );
-                        }).toList(),
-                      )).toList(),
+                      children: groups.entries
+                          .map((group) => ExpansionTile(
+                                title: Text(group.key),
+                                trailing: IconButton(
+                                  tooltip: 'تقرير PDF لهذا السائق / المركبة',
+                                  onPressed: () => _report(group.value),
+                                  icon:
+                                      const Icon(Icons.picture_as_pdf_outlined),
+                                ),
+                                children: group.value.map((row) {
+                                  final positive =
+                                      _increasesBalance(row['movement_type']);
+                                  return ListTile(
+                                    leading: Icon(
+                                      positive
+                                          ? Icons.add_circle_outline
+                                          : Icons.remove_circle_outline,
+                                      color: positive
+                                          ? Colors.teal
+                                          : Colors.deepOrange,
+                                    ),
+                                    title: Text('${row['movement_type']}'),
+                                    subtitle: Text([
+                                      if (row['source_cashbox'] != null)
+                                        'الصندوق: ${_walletLabel(row['source_cashbox'])}',
+                                      if (row['target_cashbox'] != null)
+                                        row['source_cashbox'] != null
+                                            ? 'إلى: ${_walletLabel(row['target_cashbox'])}'
+                                            : 'الصندوق: ${_walletLabel(row['target_cashbox'])}',
+                                      '${row['occurred_at']}',
+                                      if ('${row['notes'] ?? ''}'
+                                          .trim()
+                                          .isNotEmpty)
+                                        '${row['notes']}',
+                                    ].join(' • ')),
+                                    trailing: Text(
+                                      '${positive ? '+' : '−'}${row['amount']} ${row['currency']}',
+                                    ),
+                                  );
+                                }).toList(),
+                              ))
+                          .toList(),
                     ),
             ),
           ]);
@@ -204,28 +259,25 @@ class _MtnInvoicesScreenState extends ConsumerState<MtnInvoicesScreen> {
 
   Future<void> _topup(AppDatabase db) async {
     final amount = TextEditingController();
-    final driver = TextEditingController();
-    final vehicle = TextEditingController();
-    final notes = TextEditingController();
-    final date = TextEditingController(
-        text: DateTime.now().toIso8601String().substring(0, 10));
+    final boxes = await db.rows(
+        "SELECT code,name,currency FROM cashboxes WHERE code IN ('GENERAL_SYP','GENERAL_USD','SHAM_SYP','SHAM_USD') ORDER BY name");
+    if (!mounted) {
+      amount.dispose();
+      return;
+    }
     var currency = 'SYP';
-    var cashbox = 'GENERAL_SYP';
+    var targetCashbox = 'GENERAL_SYP';
     final saved = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => StatefulBuilder(
         builder: (dialogContext, refresh) => AlertDialog(
-          title: const Text('تعبئة رصيد MTN'),
+          title: const Text('إضافة رصيد MTN فواتير'),
           content: SizedBox(
-            width: 460,
+            width: 560,
             child: Column(mainAxisSize: MainAxisSize.min, children: [
-              _field(driver, 'اسم السائق'),
-              _field(vehicle, 'السيارة / الحساب'),
-              _field(amount, 'مبلغ التعبئة', numeric: true),
-              _field(date, 'التاريخ'),
-              _field(notes, 'ملاحظات'),
+              _field(amount, 'المبلغ', numeric: true),
               DropdownButtonFormField<String>(
-                value: currency,
+                initialValue: currency,
                 decoration: const InputDecoration(labelText: 'العملة'),
                 items: const [
                   DropdownMenuItem(value: 'SYP', child: Text('ليرة سورية')),
@@ -233,12 +285,16 @@ class _MtnInvoicesScreenState extends ConsumerState<MtnInvoicesScreen> {
                 ],
                 onChanged: (value) => refresh(() {
                   currency = value ?? 'SYP';
-                  cashbox = currency == 'USD' ? 'GENERAL_USD' : 'GENERAL_SYP';
+                  targetCashbox = 'GENERAL_$currency';
                 }),
               ),
-              InputDecorator(
-                decoration: const InputDecoration(labelText: 'الصندوق الرئيسي'),
-                child: Text(cashbox),
+              const SizedBox(height: 12),
+              _cashboxDropdown(
+                boxes,
+                currency,
+                targetCashbox,
+                'الصندوق',
+                onChanged: (value) => refresh(() => targetCashbox = value),
               ),
             ]),
           ),
@@ -253,43 +309,32 @@ class _MtnInvoicesScreenState extends ConsumerState<MtnInvoicesScreen> {
         ),
       ),
     );
-    final value = double.tryParse(amount.text.replaceAll(',', ''));
+    final value =
+        num.tryParse(amount.text.replaceAll(',', '').trim())?.toDouble();
     if (saved == true && value != null && value > 0 && value.isFinite) {
       final uuid = _uuid();
-      final occurred = DateTime.tryParse(date.text) ?? DateTime.now();
+      final occurred = DateTime.now();
       final stamp = occurred.toIso8601String();
-      final memo = notes.text.trim();
       try {
         await db.recordMtnInvoiceTopupCash(
-          amount: value,
-          currency: currency,
-          cashbox: cashbox,
-          memo: memo,
-          date: occurred,
-        );
-        final driverName = driver.text.trim();
-        final vehicleName = vehicle.text.trim();
-        await db.recordMtnBalanceMovement(
-          sourceType: 'topup',
           sourceId: uuid,
-          movementType: 'topup',
           amount: value,
           currency: currency,
-          occurredAt: stamp,
-          driverName: driverName.isEmpty ? null : driverName,
-          vehicleName: vehicleName.isEmpty ? null : vehicleName,
-          notes: memo,
+          targetCashbox: targetCashbox,
+          date: occurred,
         );
         try {
           await SyncService(db: db, api: SyncApiService()).createMtnTopup({
             'uuid': uuid,
-            'driver_name': driverName.isEmpty ? null : driverName,
-            'vehicle_name': vehicleName.isEmpty ? null : vehicleName,
             'amount': value,
             'currency': currency,
-            'notes': memo,
+            'source_cashbox': null,
+            'target_cashbox': targetCashbox,
+            'notes': 'إضافة رصيد MTN فواتير إلى ${_walletLabel(targetCashbox)}',
             'occurred_at': stamp,
           });
+          await SyncService(db: db, api: SyncApiService())
+              .syncUnifiedBalances();
         } catch (_) {
           if (mounted) {
             ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
@@ -303,14 +348,148 @@ class _MtnInvoicesScreenState extends ConsumerState<MtnInvoicesScreen> {
         }
       }
     } else if (saved == true && mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('أدخل مبلغاً صحيحاً.')));
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('أدخل مبلغاً صحيحاً.')));
     }
-    for (final controller in [amount, driver, vehicle, notes, date]) {
-      controller.dispose();
-    }
+    amount.dispose();
     if (mounted) setState(() {});
   }
+
+  Future<void> _expense(AppDatabase db) async {
+    final amount = TextEditingController();
+    final note = TextEditingController();
+    final boxes = await db.rows(
+        "SELECT code,name,currency FROM cashboxes WHERE code IN ('GENERAL_SYP','GENERAL_USD','SHAM_SYP','SHAM_USD') ORDER BY name");
+    if (!mounted) {
+      amount.dispose();
+      note.dispose();
+      return;
+    }
+    var currency = 'SYP';
+    var cashbox = 'GENERAL_SYP';
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (dialogContext, refresh) => AlertDialog(
+          title: const Text('مصروف MTN فواتير'),
+          content: SizedBox(
+            width: 560,
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              _field(amount, 'المبلغ', numeric: true),
+              DropdownButtonFormField<String>(
+                initialValue: currency,
+                decoration: const InputDecoration(labelText: 'العملة'),
+                items: const [
+                  DropdownMenuItem(value: 'SYP', child: Text('ليرة سورية')),
+                  DropdownMenuItem(value: 'USD', child: Text('دولار أمريكي')),
+                ],
+                onChanged: (value) => refresh(() {
+                  currency = value ?? 'SYP';
+                  cashbox = 'GENERAL_$currency';
+                }),
+              ),
+              const SizedBox(height: 12),
+              _cashboxDropdown(boxes, currency, cashbox, 'الصندوق',
+                  onChanged: (value) => refresh(() => cashbox = value)),
+              const SizedBox(height: 12),
+              _field(note, 'ملاحظة'),
+            ]),
+          ),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(dialogContext, false),
+                child: const Text('إلغاء')),
+            FilledButton(
+                onPressed: () => Navigator.pop(dialogContext, true),
+                child: const Text('حفظ المصروف')),
+          ],
+        ),
+      ),
+    );
+    final value =
+        num.tryParse(amount.text.replaceAll(',', '').trim())?.toDouble();
+    if (saved == true && value != null && value > 0 && value.isFinite) {
+      final uuid = _uuid();
+      final occurred = DateTime.now();
+      try {
+        await db.recordMtnInvoiceExpense(
+          sourceId: uuid,
+          amount: value,
+          currency: currency,
+          cashbox: cashbox,
+          memo: note.text.trim(),
+          date: occurred,
+        );
+        try {
+          await SyncService(db: db, api: SyncApiService())
+              .createMtnInvoiceExpense({
+            'uuid': uuid,
+            'cashbox': cashbox,
+            'amount': value,
+            'currency': currency,
+            'notes': note.text.trim(),
+            'occurred_at': occurred.toIso8601String(),
+          });
+          await SyncService(db: db, api: SyncApiService())
+              .syncUnifiedBalances();
+        } catch (_) {
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+              content: Text('حُفظ المصروف محلياً وستتم مزامنته لاحقاً.'),
+            ));
+          }
+        }
+      } catch (error) {
+        if (mounted)
+          ScaffoldMessenger.of(context)
+              .showSnackBar(SnackBar(content: Text('$error')));
+      }
+    } else if (saved == true && mounted) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('أدخل مبلغاً صحيحاً.')));
+    }
+    amount.dispose();
+    note.dispose();
+    if (mounted) setState(() {});
+  }
+
+  Widget _cashboxDropdown(
+    List<Map<String, Object?>> boxes,
+    String currency,
+    String selected,
+    String label, {
+    String? exclude,
+    required ValueChanged<String> onChanged,
+  }) {
+    final options = boxes
+        .where((box) =>
+            '${box['currency']}' == currency && '${box['code']}' != exclude)
+        .toList();
+    final validSelection = options.any((box) => '${box['code']}' == selected)
+        ? selected
+        : (options.isEmpty ? null : '${options.first['code']}');
+    return DropdownButtonFormField<String>(
+      initialValue: validSelection,
+      decoration: InputDecoration(labelText: label),
+      items: options
+          .map((box) => DropdownMenuItem<String>(
+                value: '${box['code']}',
+                child: Text('${box['name']}  •  ${box['code']}'),
+              ))
+          .toList(),
+      onChanged: (value) {
+        if (value != null) onChanged(value);
+      },
+    );
+  }
+
+  String _walletLabel(Object? code) => switch ('$code') {
+        'GENERAL_SYP' => 'الصندوق العام — ليرة سورية',
+        'GENERAL_USD' => 'الصندوق العام — دولار',
+        'SHAM_SYP' => 'صندوق شام كاش — ليرة سورية',
+        'SHAM_USD' => 'صندوق شام كاش — دولار',
+        _ => '$code',
+      };
 
   Future<void> _report(List<Map<String, Object?>> source) async {
     final today = DateTime.now().toIso8601String().substring(0, 10);
@@ -339,7 +518,8 @@ class _MtnInvoicesScreenState extends ConsumerState<MtnInvoicesScreen> {
     if (accepted == true && start != null && end != null) {
       final rows = source.where((row) {
         final date = DateTime.tryParse('${row['occurred_at']}');
-        return date != null && !date.isBefore(start) &&
+        return date != null &&
+            !date.isBefore(start) &&
             date.isBefore(end.add(const Duration(days: 1)));
       }).toList();
       final settings = await ref
@@ -360,7 +540,7 @@ class _MtnInvoicesScreenState extends ConsumerState<MtnInvoicesScreen> {
   }
 
   Widget _field(TextEditingController controller, String label,
-      {bool numeric = false}) =>
+          {bool numeric = false}) =>
       Padding(
         padding: const EdgeInsets.symmetric(vertical: 4),
         child: TextField(
@@ -369,7 +549,9 @@ class _MtnInvoicesScreenState extends ConsumerState<MtnInvoicesScreen> {
               ? const TextInputType.numberWithOptions(decimal: true)
               : TextInputType.text,
           decoration: InputDecoration(
-              labelText: label, border: const OutlineInputBorder(), isDense: true),
+              labelText: label,
+              border: const OutlineInputBorder(),
+              isDense: true),
         ),
       );
 }

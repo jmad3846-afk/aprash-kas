@@ -96,7 +96,9 @@ class DailyReportService {
               : null);
       if (kind.contains('إرجاع') || kind.toLowerCase().contains('return')) {
         mtnReturns.add(mapped);
-      } else if (kind.contains('مصاريف') || kind.contains('expense')) {
+      } else if (kind.contains('مصروف') ||
+          kind.contains('مصاريف') ||
+          kind.contains('expense')) {
         mtnExpenses.add(mapped);
       } else {
         mtnSales.add(mapped);
