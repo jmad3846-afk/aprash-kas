@@ -34,7 +34,7 @@ class SyncController extends Controller
     public function pullReference(Request $request, UnifiedBalanceService $balances)
     {
         $vehicleChannel = match ($request->user()?->role) {
-            'mtn_driver' => 'mtn_regular',
+            'mtn_driver' => 'mtn_invoices',
             'distribution_driver' => 'distribution',
             'worker' => 'mtn_invoices',
             default => null,
@@ -605,9 +605,7 @@ class SyncController extends Controller
                     $entry['vehicle_id'] = $shift->vehicle_id;
                     $entry['vehicle_name'] = $shift->vehicle_name;
                     $entry['vehicle_channel'] = $shift->vehicle_channel;
-                    $entry['channel'] = $user->isMtnDriver()
-                        ? 'mtn_regular'
-                        : ($user->isDistributionDriver() ? 'distribution' : null);
+                    $entry['channel'] = $shift->vehicle_channel;
                 }
                 unset($entry['shift_uuid']);
             };
@@ -899,7 +897,7 @@ class SyncController extends Controller
 
                 $shiftData['account_id'] = $accountId;
                 if ($user->isMtnDriver() || $user->isDistributionDriver()) {
-                    $requiredChannel = $user->isDistributionDriver() ? 'distribution' : 'mtn_regular';
+                    $requiredChannel = $user->isDistributionDriver() ? 'distribution' : 'mtn_invoices';
                     $vehicle = Vehicle::whereKey($shiftData['vehicle_id'] ?? 0)
                         ->where('is_active', true)->first();
                     if (! $vehicle || $vehicle->channel !== $requiredChannel) {

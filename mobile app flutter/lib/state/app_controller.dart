@@ -145,6 +145,13 @@ class AppController extends ChangeNotifier {
     return jsonEncode(rows);
   }
 
+  String _vehicleSignature(List<Vehicle> vehicles) {
+    final rows = vehicles.map((vehicle) => vehicle.toJson()).toList()
+      ..sort((a, b) => '${a['channel']}:${a['id']}'
+          .compareTo('${b['channel']}:${b['id']}'));
+    return jsonEncode(rows);
+  }
+
   bool _sameStringList(List<String> first, List<String> second) {
     if (first.length != second.length) return false;
     final a = [...first]..sort();
@@ -267,6 +274,8 @@ class AppController extends ChangeNotifier {
     final initialWarehouseSignature = _warehouseSignature(
       LocalDb.getWarehouses(),
     );
+    final initialVehicleSignature =
+        _vehicleSignature(LocalDb.getVehicles());
     SyncResult? syncResult;
     syncing = true;
     if (!silent) {
@@ -323,6 +332,8 @@ class AppController extends ChangeNotifier {
           ) ||
           initialWarehouseSignature !=
               _warehouseSignature(LocalDb.getWarehouses()) ||
+          initialVehicleSignature !=
+              _vehicleSignature(LocalDb.getVehicles()) ||
           (syncResult != null &&
               (syncResult.pushedCount > 0 ||
                   syncResult.approvedCount > 0 ||
@@ -347,8 +358,19 @@ class AppController extends ChangeNotifier {
             (!movement.isInvoice && movement.type == 'mtn_expense'))) {
       return 'سائق MTN يملك صلاحية فاتورة إرجاع MTN ومصاريف MTN فقط.';
     }
-    if (mtnDriver && movement.channelScope == null) {
-      movement = movement.copyWith(channelScope: 'mtn_regular');
+    if (mtnDriver) {
+      final shift = LocalDb.getCurrentShift();
+      if (shift == null ||
+          shift.vehicleId == null ||
+          shift.vehicleChannel != 'mtn_invoices') {
+        return 'يرجى بدء وردية مرتبطة بسيارة من سيارات MTN فواتير.';
+      }
+      movement = movement.copyWith(
+        vehicleId: shift.vehicleId,
+        vehicleName: shift.vehicleName,
+        vehicleChannel: shift.vehicleChannel,
+        channelScope: shift.vehicleChannel,
+      );
     }
     if (user?.role == 'worker' && movement.isInvoice &&
         (movement.type == 'mtn_sale' || movement.type == 'mtn_return')) {
@@ -633,7 +655,7 @@ class AppController extends ChangeNotifier {
       return 'يرجى اختيار السيارة قبل بدء الوردية.';
     final expectedChannel = user?.isDistributionDriver == true
         ? 'distribution'
-        : 'mtn_regular';
+        : 'mtn_invoices';
     if (driver && vehicle!.channel != expectedChannel) {
       return 'السيارة المحددة لا تتبع قناة هذا الحساب.';
     }

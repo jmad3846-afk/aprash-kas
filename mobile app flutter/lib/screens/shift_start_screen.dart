@@ -41,7 +41,7 @@ class _ShiftStartScreenState extends State<ShiftStartScreen> {
       _workerCtrl.text = user?.name ?? '';
       _stationCtrl.text = user?.stationName ?? '';
       if (user?.isMtnDriver == true || user?.isDistributionDriver == true) {
-        context.read<AppController>().syncNow(silent: true);
+        context.read<AppController>().syncNow(silent: false);
       }
     });
   }
@@ -115,7 +115,7 @@ class _ShiftStartScreenState extends State<ShiftStartScreen> {
     );
     final vehicleChannel = controller.user?.isDistributionDriver == true
         ? 'distribution'
-        : 'mtn_regular';
+        : 'mtn_invoices';
     final vehicles = LocalDb.getVehicles(channel: vehicleChannel);
     return Scaffold(
       appBar: AppBar(title: const Text('طلب بداية وردية')),
@@ -172,10 +172,7 @@ class _ShiftStartScreenState extends State<ShiftStartScreen> {
               if (vehicles.isEmpty)
                 const Padding(
                   padding: EdgeInsets.only(top: 6),
-                  child: Text(
-                    'لا توجد سيارات متاحة لهذا النوع من السائقين. اطلب مزامنة قائمة السيارات من المحاسب.',
-                    style: TextStyle(color: Colors.deepOrange),
-                  ),
+                  child: _ShiftVehicleEmptyState(),
                 ),
             ],
             const SizedBox(height: 8),
@@ -229,6 +226,21 @@ class _ShiftStartScreenState extends State<ShiftStartScreen> {
         ),
       ),
     );
+  }
+}
+
+class _ShiftVehicleEmptyState extends StatelessWidget {
+  const _ShiftVehicleEmptyState();
+
+  @override
+  Widget build(BuildContext context) {
+    final controller = context.watch<AppController>();
+    final message = controller.syncing
+        ? 'جارٍ تحديث قائمة السيارات…'
+        : controller.error != null
+            ? 'تعذر تحديث السيارات: ${controller.error}'
+            : 'لا توجد سيارات متاحة لهذا النوع من السائقين. اطلب مزامنة قائمة السيارات من المحاسب.';
+    return Text(message, style: const TextStyle(color: Colors.deepOrange));
   }
 }
 

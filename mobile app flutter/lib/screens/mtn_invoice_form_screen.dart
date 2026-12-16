@@ -51,6 +51,9 @@ class _MtnInvoiceFormScreenState extends State<MtnInvoiceFormScreen> {
     setState(() => _saving = true);
     final now = DateTime.now();
     final day = '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
+    final controller = context.read<AppController>();
+    final workerInvoice = controller.user?.role == 'worker';
+    final shift = controller.currentShift;
     final movement = Movement(
       uuid: const Uuid().v4(),
       kind: Movement.kindInvoice,
@@ -64,18 +67,11 @@ class _MtnInvoiceFormScreenState extends State<MtnInvoiceFormScreen> {
       notes: _notes.text.trim().isEmpty ? null : _notes.text.trim(),
       date: day,
       createdAt: now.toIso8601String(),
-      vehicleId: context.read<AppController>().user?.role == 'worker'
-          ? _vehicle?.id
-          : null,
-      vehicleName: context.read<AppController>().user?.role == 'worker'
-          ? _vehicle?.name
-          : null,
-      vehicleChannel: context.read<AppController>().user?.role == 'worker'
-          ? _vehicle?.channel
-          : null,
-      channelScope: context.read<AppController>().user?.role == 'worker'
-          ? 'mtn_invoices'
-          : 'mtn_regular',
+      vehicleId: workerInvoice ? _vehicle?.id : shift?.vehicleId,
+      vehicleName: workerInvoice ? _vehicle?.name : shift?.vehicleName,
+      vehicleChannel:
+          workerInvoice ? _vehicle?.channel : shift?.vehicleChannel,
+      channelScope: 'mtn_invoices',
     );
     final error = await context.read<AppController>().saveMovement(movement);
     if (!mounted) return;

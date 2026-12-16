@@ -374,7 +374,7 @@ class SyncService {
       final vehicleName = invoice['vehicle_name']?.toString() ??
           account['station_name']?.toString();
       final movementChannel = invoice['channel']?.toString() ??
-          (account['role'] == 'mtn_driver' ? 'mtn_regular' : 'mtn_invoices');
+          'mtn_invoices';
       final vehicleRows = vehicleName == null || vehicleName.trim().isEmpty
           ? const <Map<String, Object?>>[]
           : await db.rows(
