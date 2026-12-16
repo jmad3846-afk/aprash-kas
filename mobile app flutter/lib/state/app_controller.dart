@@ -13,6 +13,7 @@ import '../models/party.dart';
 import '../models/shift.dart';
 import '../models/warehouse.dart';
 import '../models/warehouse_transfer.dart';
+import '../models/vehicle.dart';
 import '../services/api_service.dart';
 import '../services/local_db.dart';
 import '../services/sync_service.dart';
@@ -346,6 +347,15 @@ class AppController extends ChangeNotifier {
             (!movement.isInvoice && movement.type == 'mtn_expense'))) {
       return 'سائق MTN يملك صلاحية فاتورة إرجاع MTN ومصاريف MTN فقط.';
     }
+    if (mtnDriver && movement.channelScope == null) {
+      movement = movement.copyWith(channelScope: 'mtn_regular');
+    }
+    if (user?.role == 'worker' && movement.isInvoice &&
+        (movement.type == 'mtn_sale' || movement.type == 'mtn_return')) {
+      if (movement.channelScope != 'mtn_invoices' || movement.vehicleId == null) {
+        return 'يرجى اختيار سيارة من قائمة سيارات MTN فواتير.';
+      }
+    }
     if (movement.type == 'mtn_expense' &&
         (!mtnDriver ||
             movement.expenseMode != 'mtn_balance' ||
@@ -397,6 +407,14 @@ class AppController extends ChangeNotifier {
         return 'ابدأ وردية جديدة قبل تسجيل أي حركة تشغيلية حتى تُربط الحركات بالوردية الصحيحة.';
       }
       movement = movement.copyWith(shiftUuid: shift.uuid);
+    }
+    final activeShift = currentShift;
+    if (activeShift != null && movement.shiftUuid == activeShift.uuid) {
+      movement = movement.copyWith(
+        vehicleId: activeShift.vehicleId,
+        vehicleName: activeShift.vehicleName,
+        vehicleChannel: activeShift.vehicleChannel,
+      );
     }
     movement = movement.copyWith(ownerAccountId: user?.id);
     await LocalDb.saveMovement(movement);
@@ -607,7 +625,18 @@ class AppController extends ChangeNotifier {
     required String workerName,
     required String stationName,
     required List<ShiftMeterReading> readings,
+    Vehicle? vehicle,
   }) async {
+    final driver =
+        user?.isMtnDriver == true || user?.isDistributionDriver == true;
+    if (driver && vehicle == null)
+      return 'يرجى اختيار السيارة قبل بدء الوردية.';
+    final expectedChannel = user?.isDistributionDriver == true
+        ? 'distribution'
+        : 'mtn_regular';
+    if (driver && vehicle!.channel != expectedChannel) {
+      return 'السيارة المحددة لا تتبع قناة هذا الحساب.';
+    }
     final hasUnclosedShift = LocalDb.getShifts().any(
       (shift) =>
           (shift.ownerAccountId == null || shift.ownerAccountId == user?.id) &&
@@ -628,6 +657,9 @@ class AppController extends ChangeNotifier {
       startedAt: now,
       status: 'open',
       readings: readings,
+      vehicleId: vehicle?.id,
+      vehicleName: vehicle?.name,
+      vehicleChannel: vehicle?.channel,
       syncStatus: Movement.statusPending,
       ownerAccountId: user?.id,
     );

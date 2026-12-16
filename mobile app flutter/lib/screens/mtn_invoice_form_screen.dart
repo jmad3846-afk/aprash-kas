@@ -3,6 +3,8 @@ import 'package:provider/provider.dart';
 import 'package:uuid/uuid.dart';
 
 import '../models/movement.dart';
+import '../models/vehicle.dart';
+import '../services/local_db.dart';
 import '../state/app_controller.dart';
 
 class MtnInvoiceFormScreen extends StatefulWidget {
@@ -19,6 +21,18 @@ class _MtnInvoiceFormScreenState extends State<MtnInvoiceFormScreen> {
   final _price = TextEditingController();
   final _notes = TextEditingController();
   bool _saving = false;
+  Vehicle? _vehicle;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final controller = context.read<AppController>();
+      if (controller.user?.role == 'worker') {
+        controller.syncNow(silent: true);
+      }
+    });
+  }
 
   @override
   void dispose() {
@@ -50,6 +64,18 @@ class _MtnInvoiceFormScreenState extends State<MtnInvoiceFormScreen> {
       notes: _notes.text.trim().isEmpty ? null : _notes.text.trim(),
       date: day,
       createdAt: now.toIso8601String(),
+      vehicleId: context.read<AppController>().user?.role == 'worker'
+          ? _vehicle?.id
+          : null,
+      vehicleName: context.read<AppController>().user?.role == 'worker'
+          ? _vehicle?.name
+          : null,
+      vehicleChannel: context.read<AppController>().user?.role == 'worker'
+          ? _vehicle?.channel
+          : null,
+      channelScope: context.read<AppController>().user?.role == 'worker'
+          ? 'mtn_invoices'
+          : 'mtn_regular',
     );
     final error = await context.read<AppController>().saveMovement(movement);
     if (!mounted) return;
@@ -62,11 +88,33 @@ class _MtnInvoiceFormScreenState extends State<MtnInvoiceFormScreen> {
   }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
+  Widget build(BuildContext context) {
+    final controller = context.watch<AppController>();
+    final workerInvoice = controller.user?.role == 'worker';
+    final vehicles = LocalDb.getVehicles(channel: 'mtn_invoices');
+    return Scaffold(
     appBar: AppBar(title: Text(widget.type == 'mtn_return' ? 'فاتورة إرجاع ام تي ان' : 'فاتورة ام تي ان')),
     body: Form(
       key: _formKey,
       child: ListView(padding: const EdgeInsets.all(20), children: [
+        if (workerInvoice) ...[
+          DropdownButtonFormField<int>(
+            value: vehicles.any((v) => v.id == _vehicle?.id) ? _vehicle?.id : null,
+            decoration: const InputDecoration(labelText: 'اختيار السيارة'),
+            items: vehicles.map((v) => DropdownMenuItem<int>(
+              value: v.id,
+              child: Text('${v.name}${(v.plate ?? '').isEmpty ? '' : ' • ${v.plate}'}'),
+            )).toList(),
+            onChanged: (id) => setState(() => _vehicle = vehicles.where((v) => v.id == id).firstOrNull),
+            validator: (_) => _vehicle == null ? 'اختيار السيارة مطلوب' : null,
+          ),
+          if (vehicles.isEmpty)
+            const Padding(
+              padding: EdgeInsets.only(top: 6),
+              child: Text('لا توجد سيارات MTN فواتير متاحة. حدّث المزامنة بعد إضافة السيارة من الديسكتوب.', style: TextStyle(color: Colors.deepOrange)),
+            ),
+          const SizedBox(height: 14),
+        ],
         TextFormField(controller: _quantity, keyboardType: const TextInputType.numberWithOptions(decimal: true), decoration: InputDecoration(labelText: widget.type == 'mtn_return' ? 'كمية الإرجاع (لتر)' : 'الكمية'), validator: _positive),
         const SizedBox(height: 14),
         TextFormField(controller: _price, keyboardType: const TextInputType.numberWithOptions(decimal: true), decoration: const InputDecoration(labelText: 'سعر الليتر (ل.س)'), validator: _positive),
@@ -76,7 +124,8 @@ class _MtnInvoiceFormScreenState extends State<MtnInvoiceFormScreen> {
         FilledButton.icon(onPressed: _saving ? null : _save, icon: const Icon(Icons.save_outlined), label: Text(_saving ? 'جارٍ الحفظ…' : 'حفظ الفاتورة')),
       ]),
     ),
-  );
+    );
+  }
 
   String? _positive(String? value) {
     final parsed = double.tryParse((value ?? '').trim());

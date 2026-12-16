@@ -84,6 +84,10 @@ class Movement {
   final String createdAt;
   final int?
   ownerAccountId; // local-only account scope; omitted from API payloads
+  final int? vehicleId;
+  final String? vehicleName;
+  final String? vehicleChannel;
+  final String? channelScope;
 
   const Movement({
     required this.uuid,
@@ -107,6 +111,10 @@ class Movement {
     this.syncStatus = statusPending,
     required this.createdAt,
     this.ownerAccountId,
+    this.vehicleId,
+    this.vehicleName,
+    this.vehicleChannel,
+    this.channelScope,
   });
 
   bool get isInvoice => kind == kindInvoice;
@@ -146,6 +154,10 @@ class Movement {
     double? quantity,
     String? shiftUuid,
     int? ownerAccountId,
+    int? vehicleId,
+    String? vehicleName,
+    String? vehicleChannel,
+    String? channelScope,
   }) {
     return Movement(
       uuid: uuid,
@@ -169,6 +181,10 @@ class Movement {
       syncStatus: syncStatus ?? this.syncStatus,
       createdAt: createdAt,
       ownerAccountId: ownerAccountId ?? this.ownerAccountId,
+      vehicleId: vehicleId ?? this.vehicleId,
+      vehicleName: vehicleName ?? this.vehicleName,
+      vehicleChannel: vehicleChannel ?? this.vehicleChannel,
+      channelScope: channelScope ?? this.channelScope,
     );
   }
 
@@ -209,6 +225,10 @@ class Movement {
       syncStatus: json['sync_status'] as String? ?? statusPending,
       createdAt: json['created_at'] as String? ?? '',
       ownerAccountId: _movementNum(json['owner_account_id'])?.toInt(),
+      vehicleId: _movementNum(json['vehicle_id'])?.toInt(),
+      vehicleName: json['vehicle_name'] as String?,
+      vehicleChannel: json['vehicle_channel'] as String?,
+      channelScope: json['channel'] as String?,
     );
   }
 
@@ -234,6 +254,10 @@ class Movement {
     'sync_status': syncStatus,
     'created_at': createdAt,
     'owner_account_id': ownerAccountId,
+    'vehicle_id': vehicleId,
+    'vehicle_name': vehicleName,
+    'vehicle_channel': vehicleChannel,
+    'channel': channelScope,
   };
 
   Map<String, dynamic> toInvoicePayload() => {
@@ -246,6 +270,10 @@ class Movement {
     'payments': payments,
     'warehouse_external_id': warehouseId,
     'shift_uuid': shiftUuid,
+    'vehicle_id': vehicleId,
+    'vehicle_name': vehicleName,
+    'vehicle_channel': vehicleChannel,
+    'channel': channelScope,
     'invoice_date': date,
     'source_created_at': createdAt,
     'total_amount': totalAmount,
@@ -270,6 +298,10 @@ class Movement {
         : (quantity.isFinite && quantity > 0 ? quantity : 1.0),
     if (expenseMode == 'inventory') 'warehouse_id': warehouseId,
     'shift_uuid': shiftUuid,
+    'vehicle_id': vehicleId,
+    'vehicle_name': vehicleName,
+    'vehicle_channel': vehicleChannel,
+    'channel': channelScope,
     'voucher_date': date,
     'source_created_at': createdAt,
     'notes': notes,

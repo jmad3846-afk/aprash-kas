@@ -9,6 +9,7 @@ import '../models/party.dart';
 import '../models/shift.dart';
 import '../models/warehouse.dart';
 import '../models/warehouse_transfer.dart';
+import '../models/vehicle.dart';
 
 num? _localDbNum(Object? value) => value is num
     ? value
@@ -26,6 +27,7 @@ class LocalDb {
   static const String warehousesBox = 'warehouses';
   static const String cashboxesBox = 'cashboxes';
   static const String shiftsBox = 'shifts';
+  static const String vehiclesBox = 'vehicles';
   static const String walletTransfersBox = 'wallet_transfers';
   static const String warehouseTransfersBox = 'warehouse_transfers';
 
@@ -38,6 +40,7 @@ class LocalDb {
     await Hive.openBox(warehousesBox);
     await Hive.openBox(cashboxesBox);
     await Hive.openBox(shiftsBox);
+    await Hive.openBox(vehiclesBox);
     await Hive.openBox(walletTransfersBox);
     await Hive.openBox(warehouseTransfersBox);
   }
@@ -46,6 +49,33 @@ class LocalDb {
   static Box get _parties => Hive.box(partiesBox);
   static Box get _items => Hive.box(itemsBox);
   static Box get _movements => Hive.box(movementsBox);
+  static Box get _vehicles => Hive.box(vehiclesBox);
+
+  static List<Vehicle> getVehicles({String? channel}) {
+    final rows =
+        _vehicles.values
+            .map((e) => Vehicle.fromJson(Map<String, dynamic>.from(e as Map)))
+            .where((v) => channel == null || v.channel == channel)
+            .toList()
+          ..sort((a, b) => a.name.compareTo(b.name));
+    return rows;
+  }
+
+  static Future<void> saveVehicles(
+    List<Vehicle> vehicles, {
+    String? replaceChannel,
+  }) async {
+    final channels = {...vehicles.map((v) => v.channel), if (replaceChannel != null) replaceChannel};
+    for (final key in _vehicles.keys.toList()) {
+      final raw = _vehicles.get(key);
+      if (raw is Map && channels.contains(raw['channel'])) {
+        await _vehicles.delete(key);
+      }
+    }
+    for (final vehicle in vehicles) {
+      await _vehicles.put('${vehicle.channel}:${vehicle.id}', vehicle.toJson());
+    }
+  }
 
   // ---------- Settings ----------
 

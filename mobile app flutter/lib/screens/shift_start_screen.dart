@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../models/shift.dart';
+import '../models/vehicle.dart';
+import '../services/local_db.dart';
 import '../state/app_controller.dart';
 
 class ShiftStartScreen extends StatefulWidget {
@@ -18,6 +20,7 @@ class _ShiftStartScreenState extends State<ShiftStartScreen> {
   final List<_PumpLine> _pumps = [_PumpLine()];
   bool _saving = false;
   String? _error;
+  Vehicle? _vehicle;
 
   @override
   void dispose() {
@@ -37,11 +40,21 @@ class _ShiftStartScreenState extends State<ShiftStartScreen> {
       final user = context.read<AppController>().user;
       _workerCtrl.text = user?.name ?? '';
       _stationCtrl.text = user?.stationName ?? '';
+      if (user?.isMtnDriver == true || user?.isDistributionDriver == true) {
+        context.read<AppController>().syncNow(silent: true);
+      }
     });
   }
 
   Future<void> _save() async {
     final controller = context.read<AppController>();
+    final requiresVehicle =
+        controller.user?.isMtnDriver == true ||
+        controller.user?.isDistributionDriver == true;
+    if (requiresVehicle && _vehicle == null) {
+      setState(() => _error = 'يرجى اختيار السيارة قبل بدء الوردية.');
+      return;
+    }
     final current = controller.currentShift;
     if (controller.shifts.any(
       (shift) =>
@@ -74,6 +87,7 @@ class _ShiftStartScreenState extends State<ShiftStartScreen> {
           : _workerCtrl.text.trim(),
       stationName: _stationCtrl.text.trim(),
       readings: readings,
+      vehicle: _vehicle,
     );
     if (!mounted) return;
     setState(() => _saving = false);
@@ -82,7 +96,11 @@ class _ShiftStartScreenState extends State<ShiftStartScreen> {
       return;
     }
     ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('تم حفظ طلب بداية الوردية محلياً. اضغط «مزامنة» لإرساله للمحاسب.')),
+      const SnackBar(
+        content: Text(
+          'تم حفظ طلب بداية الوردية محلياً. اضغط «مزامنة» لإرساله للمحاسب.',
+        ),
+      ),
     );
     Navigator.of(context).pop(true);
   }
@@ -95,6 +113,10 @@ class _ShiftStartScreenState extends State<ShiftStartScreen> {
       (shift) =>
           shift.status == 'open' && shift.startApprovalStatus != 'rejected',
     );
+    final vehicleChannel = controller.user?.isDistributionDriver == true
+        ? 'distribution'
+        : 'mtn_regular';
+    final vehicles = LocalDb.getVehicles(channel: vehicleChannel);
     return Scaffold(
       appBar: AppBar(title: const Text('طلب بداية وردية')),
       body: Form(
@@ -122,6 +144,40 @@ class _ShiftStartScreenState extends State<ShiftStartScreen> {
               validator: (v) =>
                   (v == null || v.trim().isEmpty) ? 'أدخل اسم العامل' : null,
             ),
+            if (controller.user?.isMtnDriver == true ||
+                controller.user?.isDistributionDriver == true) ...[
+              const SizedBox(height: 8),
+              DropdownButtonFormField<int>(
+                value: vehicles.any((v) => v.id == _vehicle?.id)
+                    ? _vehicle!.id
+                    : null,
+                decoration: const InputDecoration(labelText: 'السيارة'),
+                items: vehicles
+                    .map(
+                      (v) => DropdownMenuItem<int>(
+                        value: v.id,
+                        child: Text(
+                          '${v.name}${(v.plate ?? '').isEmpty ? '' : ' • ${v.plate}'}',
+                        ),
+                      ),
+                    )
+                    .toList(),
+                onChanged: (id) => setState(
+                  () =>
+                      _vehicle = vehicles.where((v) => v.id == id).firstOrNull,
+                ),
+                validator: (_) =>
+                    _vehicle == null ? 'اختيار السيارة مطلوب' : null,
+              ),
+              if (vehicles.isEmpty)
+                const Padding(
+                  padding: EdgeInsets.only(top: 6),
+                  child: Text(
+                    'لا توجد سيارات متاحة لهذا النوع من السائقين. اطلب مزامنة قائمة السيارات من المحاسب.',
+                    style: TextStyle(color: Colors.deepOrange),
+                  ),
+                ),
+            ],
             const SizedBox(height: 8),
             TextFormField(
               controller: _stationCtrl,

@@ -2,9 +2,31 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:drift/drift.dart' show Variable;
 
 import '../providers/database_provider.dart';
 import '../services/pdf_service.dart';
+import '../services/sync_api_service.dart';
+import '../services/sync_service.dart';
+
+double _distributionNumber(Object? value) => value is num
+    ? value.toDouble()
+    : double.tryParse('${value ?? ''}'.trim()) ?? 0;
+
+DateTime? _distributionDate(Object? raw) {
+  final value = '${raw ?? ''}'.trim();
+  if (value.isEmpty) return null;
+  final parsed = DateTime.tryParse(value);
+  if (parsed != null) return parsed;
+  final match = RegExp(r'^\s*(\d{4})[-/](\d{1,2})[-/](\d{1,2})').firstMatch(value);
+  if (match == null) return null;
+  final year = int.tryParse(match.group(1)!);
+  final month = int.tryParse(match.group(2)!);
+  final day = int.tryParse(match.group(3)!);
+  if (year == null || month == null || day == null) return null;
+  return DateTime.tryParse(
+      '${year.toString().padLeft(4, '0')}-${month.toString().padLeft(2, '0')}-${day.toString().padLeft(2, '0')}');
+}
 
 class DistributionVehiclesScreen extends ConsumerStatefulWidget {
   const DistributionVehiclesScreen({super.key});
@@ -33,6 +55,70 @@ class _DistributionVehiclesScreenState
   String _date(DateTime value) =>
       '${value.year}-${value.month.toString().padLeft(2, '0')}-${value.day.toString().padLeft(2, '0')}';
 
+  Future<void> _editVehicle(Map<String, Object?>? vehicle) async {
+    final db = ref.read(databaseProvider);
+    final name = TextEditingController(text: '${vehicle?['name'] ?? ''}');
+    final plate = TextEditingController(text: '${vehicle?['plate'] ?? ''}');
+    final form = GlobalKey<FormState>();
+    final saved = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+              title: Text(
+                  vehicle == null ? 'إضافة سيارة توزيع' : 'تعديل سيارة توزيع'),
+              content: SizedBox(
+                  width: 440,
+                  child: Form(
+                      key: form,
+                      child: Column(mainAxisSize: MainAxisSize.min, children: [
+                        TextFormField(
+                            controller: name,
+                            decoration:
+                                const InputDecoration(labelText: 'اسم السيارة'),
+                            validator: (v) => (v == null || v.trim().isEmpty)
+                                ? 'اسم السيارة مطلوب'
+                                : null),
+                        TextFormField(
+                            controller: plate,
+                            decoration:
+                                const InputDecoration(labelText: 'رقم اللوحة')),
+                      ]))),
+              actions: [
+                TextButton(
+                    onPressed: () => Navigator.pop(context, false),
+                    child: const Text('إلغاء')),
+                FilledButton(
+                    onPressed: () {
+                      if (form.currentState!.validate())
+                        Navigator.pop(context, true);
+                    },
+                    child: const Text('حفظ'))
+              ],
+            ));
+    if (saved == true) {
+      if (vehicle == null) {
+        await db.exec(
+            "INSERT INTO mtn_vehicles(name,plate,channel) VALUES(?,?,'distribution')",
+            [Variable(name.text.trim()), Variable(plate.text.trim())]);
+      } else {
+        await db.exec(
+            "UPDATE mtn_vehicles SET name=?,plate=?,channel='distribution' WHERE id=?",
+            [
+              Variable(name.text.trim()),
+              Variable(plate.text.trim()),
+              Variable(vehicle['id'])
+            ]);
+      }
+      try {
+        await SyncService(db: db, api: SyncApiService()).pushReferenceData();
+      } catch (_) {
+        // Local vehicle edits remain available offline and retry at next sync.
+      }
+      if (mounted) setState(() {});
+    }
+    name.dispose();
+    plate.dispose();
+  }
+
   Future<void> _report(
     Map<String, Object?> driver,
     List<Map<String, Object?>> rows,
@@ -45,7 +131,7 @@ class _DistributionVehiclesScreenState
       return;
     }
     final filtered = rows.where((row) {
-      final date = DateTime.tryParse('${row['occurred_at'] ?? ''}');
+      final date = _distributionDate(row['occurred_at'] ?? row['created_at']);
       if (date == null) return false;
       final day = DateTime(date.year, date.month, date.day);
       return !day.isBefore(DateTime(_from.year, _from.month, _from.day)) &&
@@ -60,12 +146,54 @@ class _DistributionVehiclesScreenState
     );
   }
 
+  Future<void> _reportVehicle(
+    Map<String, Object?> vehicle,
+    List<Map<String, Object?>> rows,
+  ) async {
+    if (_from.isAfter(_to)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('تاريخ البداية يجب أن يسبق تاريخ النهاية.')),
+      );
+      return;
+    }
+    final name = '${vehicle['name'] ?? ''}';
+    final id = num.tryParse('${vehicle['id'] ?? ''}')?.toInt();
+    final filtered = rows.where((row) {
+      final rowVehicleId = num.tryParse('${row['vehicle_id'] ?? ''}')?.toInt();
+      final matchesVehicle = id != null
+          ? rowVehicleId == id
+          : (row['vehicle_name']?.toString() ?? '').trim() == name.trim();
+      final parsedDate =
+          _distributionDate(row['occurred_at'] ?? row['created_at']);
+      if (parsedDate == null) return false;
+      final day = DateTime(parsedDate.year, parsedDate.month, parsedDate.day);
+      return matchesVehicle &&
+          !day.isBefore(DateTime(_from.year, _from.month, _from.day)) &&
+          !day.isAfter(DateTime(_to.year, _to.month, _to.day));
+    }).toList();
+    try {
+      await PdfService.showDistributionVehiclePreview(
+        context,
+        vehicle,
+        filtered,
+        fromDate: _date(_from),
+        toDate: _date(_to),
+      );
+    } catch (error, stackTrace) {
+      debugPrint('Distribution vehicle PDF failed: $error\n$stackTrace');
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('تعذر إنشاء تقرير السيارة: $error')),
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final db = ref.watch(databaseProvider);
     return FutureBuilder<List<Map<String, Object?>>>(
       future: db.rows('''
-        SELECT * FROM distribution_driver_operations
+        SELECT * FROM distribution_driver_operations WHERE channel='distribution'
         ORDER BY account_id, occurred_at DESC, id DESC
       '''),
       builder: (context, snapshot) {
@@ -76,15 +204,15 @@ class _DistributionVehiclesScreenState
           return Center(
               child: Text('تعذر تحميل سجل سيارات التوزيع: ${snapshot.error}'));
         }
-        final grouped = <int, List<Map<String, Object?>>>{};
+        final grouped = <String, List<Map<String, Object?>>>{};
         final details = snapshot.data ?? const <Map<String, Object?>>[];
         for (final row in details) {
-          final id = (row['account_id'] as num?)?.toInt();
-          if (id != null) grouped.putIfAbsent(id, () => []).add(row);
-        }
-        if (grouped.isEmpty) {
-          return const Center(
-              child: Text('لا توجد حركات معتمدة لسائقي التوزيع بعد.'));
+          final vehicleId = num.tryParse('${row['vehicle_id'] ?? ''}')?.toInt();
+          final vehicleName = '${row['vehicle_name'] ?? ''}'.trim();
+          final key = vehicleId == null
+              ? (vehicleName.isEmpty ? 'unknown' : 'name:$vehicleName')
+              : 'id:$vehicleId';
+          grouped.putIfAbsent(key, () => []).add(row);
         }
         return ListView(
           padding: const EdgeInsets.all(20),
@@ -94,6 +222,50 @@ class _DistributionVehiclesScreenState
             const SizedBox(height: 8),
             const Text(
                 'سجل معلوماتي للحركات المعتمدة؛ لا يغيّر الأرصدة أو المخزون.'),
+            const SizedBox(height: 12),
+            Row(children: [
+              Text('سيارات التوزيع',
+                  style: Theme.of(context).textTheme.titleLarge),
+              const Spacer(),
+              FilledButton.icon(
+                  onPressed: () => _editVehicle(null),
+                  icon: const Icon(Icons.add),
+                  label: const Text('إضافة سيارة')),
+            ]),
+            FutureBuilder<List<Map<String, Object?>>>(
+              future: db.rows(
+                  "SELECT * FROM mtn_vehicles WHERE channel='distribution' ORDER BY name"),
+              builder: (context, vehicles) => Column(children: [
+                for (final vehicle
+                    in vehicles.data ?? const <Map<String, Object?>>[])
+                  Card(
+                      child: ListTile(
+                          title: Text('${vehicle['name']}'),
+                          subtitle: Text('${vehicle['plate'] ?? ''}'),
+                          trailing: Wrap(children: [
+                            IconButton(
+                                tooltip: 'تقرير PDF للمركبة',
+                                onPressed: () =>
+                                    _reportVehicle(vehicle, details),
+                                icon:
+                                    const Icon(Icons.picture_as_pdf_outlined)),
+                            IconButton(
+                                tooltip: 'تعديل',
+                                onPressed: () => _editVehicle(vehicle),
+                                icon: const Icon(Icons.edit_outlined))
+                          ]))),
+                if (vehicles.connectionState == ConnectionState.done &&
+                    (vehicles.data?.isEmpty ?? true))
+                  const Text('لا توجد سيارات توزيع مسجلة.'),
+              ]),
+            ),
+            const Divider(height: 28),
+            Text('سجل الحركات المعتمدة',
+                style: Theme.of(context).textTheme.titleLarge),
+            if (grouped.isEmpty)
+              const Padding(
+                  padding: EdgeInsets.all(16),
+                  child: Text('لا توجد حركات معتمدة لسائقي التوزيع بعد.')),
             const SizedBox(height: 16),
             Wrap(spacing: 10, runSpacing: 8, children: [
               OutlinedButton.icon(
@@ -107,9 +279,9 @@ class _DistributionVehiclesScreenState
             ]),
             const SizedBox(height: 12),
             for (final entry in grouped.entries)
-              _DriverOperationsCard(
+              _VehicleOperationsCard(
                 rows: entry.value,
-                onReport: (driver) => _report(driver, entry.value),
+                onReport: (vehicle) => _reportVehicle(vehicle, entry.value),
               ),
           ],
         );
@@ -118,31 +290,31 @@ class _DistributionVehiclesScreenState
   }
 }
 
-class _DriverOperationsCard extends StatelessWidget {
+class _VehicleOperationsCard extends StatelessWidget {
   final List<Map<String, Object?>> rows;
   final Future<void> Function(Map<String, Object?> driver) onReport;
 
-  const _DriverOperationsCard({required this.rows, required this.onReport});
+  const _VehicleOperationsCard({required this.rows, required this.onReport});
 
   @override
   Widget build(BuildContext context) {
     final first = rows.first;
-    final driver = <String, Object?>{
-      'account_id': first['account_id'],
-      'name': first['driver_name'],
+    final vehicle = <String, Object?>{
+      'id': num.tryParse('${first['vehicle_id'] ?? ''}')?.toInt(),
+      'name': first['vehicle_name'] ?? 'مركبة غير محددة',
       'vehicle_name': first['vehicle_name'],
     };
     final syp = rows.where((r) => r['currency'] == 'SYP').fold<double>(
-        0, (s, r) => s + ((r['amount'] as num?)?.toDouble() ?? 0));
+        0, (s, r) => s + _distributionNumber(r['amount']));
     final usd = rows.where((r) => r['currency'] == 'USD').fold<double>(
-        0, (s, r) => s + ((r['amount'] as num?)?.toDouble() ?? 0));
+        0, (s, r) => s + _distributionNumber(r['amount']));
     final liters = rows.fold<double>(
-        0, (s, r) => s + ((r['quantity'] as num?)?.toDouble() ?? 0));
+        0, (s, r) => s + _distributionNumber(r['quantity']));
     return Card(
       clipBehavior: Clip.antiAlias,
       child: ExpansionTile(
         title: Text(
-            '${first['driver_name'] ?? 'سائق'}${first['vehicle_name'] == null ? '' : ' • ${first['vehicle_name']}'}',
+            '${first['vehicle_name'] ?? 'مركبة غير محددة'}',
             style: const TextStyle(fontWeight: FontWeight.w700)),
         subtitle: Text(
             '${rows.length} حركة • ${syp.toStringAsFixed(2)} ل.س • ${usd.toStringAsFixed(2)} USD • ${liters.toStringAsFixed(3)} لتر'),
@@ -151,7 +323,7 @@ class _DriverOperationsCard extends StatelessWidget {
           Align(
               alignment: AlignmentDirectional.centerStart,
               child: FilledButton.icon(
-                  onPressed: () => onReport(driver),
+                  onPressed: () => onReport(vehicle),
                   icon: const Icon(Icons.picture_as_pdf),
                   label: const Text('تقرير PDF'))),
           const SizedBox(height: 8),
@@ -182,15 +354,15 @@ class _OperationTile extends StatelessWidget {
       leading: const Icon(Icons.sync_alt),
       title: Text(detail),
       subtitle: Text(
-          '${row['occurred_at'] ?? '—'} • ${row['reference'] ?? '—'}${row['warehouse_name'] == null ? '' : ' • ${row['warehouse_name']}'}${row['notes'] == null || '${row['notes']}'.isEmpty ? '' : '\n${row['notes']}'}'),
+          '${row['occurred_at'] ?? '—'} • ${row['reference'] ?? '—'}${'${row['driver_name'] ?? ''}'.trim().isEmpty ? '' : ' • من قام بالعملية: ${row['driver_name']}'}${row['warehouse_name'] == null ? '' : ' • ${row['warehouse_name']}'}${row['notes'] == null || '${row['notes']}'.isEmpty ? '' : '\n${row['notes']}'}'),
       trailing: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           crossAxisAlignment: CrossAxisAlignment.end,
           children: [
             Text(
-                '${(row['amount'] as num?)?.toStringAsFixed(2) ?? '0.00'} ${row['currency'] ?? ''}'),
-            if (((row['quantity'] as num?)?.toDouble() ?? 0) > 0)
-              Text('${(row['quantity'] as num).toStringAsFixed(3)} لتر'),
+                '${_distributionNumber(row['amount']).toStringAsFixed(2)} ${row['currency'] ?? ''}'),
+            if (_distributionNumber(row['quantity']) > 0)
+              Text('${_distributionNumber(row['quantity']).toStringAsFixed(3)} لتر'),
           ]),
     );
   }

@@ -4,6 +4,7 @@ import '../models/movement.dart';
 import '../models/party.dart';
 import '../models/warehouse.dart';
 import '../models/warehouse_transfer.dart';
+import '../models/vehicle.dart';
 import 'api_service.dart';
 import 'local_db.dart';
 
@@ -87,6 +88,17 @@ class SyncService {
     await LocalDb.saveParties(parties);
     await LocalDb.saveItems(items);
     await LocalDb.saveCashboxes(cashboxes);
+    final vehicles = <Vehicle>[];
+    for (final e in (ref['vehicles'] as List? ?? const [])) {
+      if (e is! Map) continue;
+      try {
+        vehicles.add(Vehicle.fromJson(Map<String, dynamic>.from(e)));
+      } catch (_) {}
+    }
+    await LocalDb.saveVehicles(
+      vehicles,
+      replaceChannel: ref['vehicle_channel']?.toString(),
+    );
 
     final assignedRaw = ref['assigned_warehouse_ids'];
     List<String>? assignedIds;
@@ -326,8 +338,8 @@ class SyncService {
       final localStatus = m.syncStatus == Movement.statusApproved
           ? Movement.statusApproved
           : s == Movement.statusPending
-              ? Movement.statusSynced
-              : s;
+          ? Movement.statusSynced
+          : s;
       if (localStatus != null && localStatus != m.syncStatus) {
         await LocalDb.saveMovement(m.copyWith(syncStatus: localStatus));
         if (localStatus == Movement.statusApproved) approved++;
@@ -342,7 +354,8 @@ class SyncService {
           : shiftSettlementStatuses[sh.uuid];
       final changed =
           (startStatus != null && startStatus != sh.startApprovalStatus) ||
-          (settlementStatus != null && settlementStatus != sh.settlementStatus) ||
+          (settlementStatus != null &&
+              settlementStatus != sh.settlementStatus) ||
           (sh.status == 'closed' &&
               (finalStatus == Movement.statusApproved ||
                   finalStatus == Movement.statusRejected) &&
@@ -387,7 +400,8 @@ class SyncService {
           quantity: _syncNum(row['quantity'])?.toDouble(),
           notes: row['notes']?.toString(),
           createdAt: row['occurred_at']?.toString(),
-          syncStatus: transfer.syncStatus == WarehouseTransfer.statusRejected ||
+          syncStatus:
+              transfer.syncStatus == WarehouseTransfer.statusRejected ||
                   remoteStatus == 'rejected'
               ? WarehouseTransfer.statusRejected
               : WarehouseTransfer.statusSynced,

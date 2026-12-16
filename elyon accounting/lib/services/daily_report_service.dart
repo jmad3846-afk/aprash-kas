@@ -82,6 +82,7 @@ class DailyReportService {
       "SELECT * FROM mtn_balance_movements WHERE substr(COALESCE(occurred_at,created_at),1,10)=? ORDER BY occurred_at,id",
     );
     final mtnSales = <Map<String, Object?>>[];
+    final mtnRegular = <Map<String, Object?>>[];
     final mtnReturns = <Map<String, Object?>>[];
     final mtnExpenses = <Map<String, Object?>>[];
     for (final row in mtnRows ?? const []) {
@@ -94,6 +95,10 @@ class DailyReportService {
           serverId: _text(row['source_type']) == 'invoice'
               ? row['source_id']
               : null);
+      if (_text(row['channel']) == 'mtn_regular') {
+        mtnRegular.add(mapped);
+        continue;
+      }
       if (kind.contains('إرجاع') || kind.toLowerCase().contains('return')) {
         mtnReturns.add(mapped);
       } else if (kind.contains('مصروف') ||
@@ -108,13 +113,14 @@ class DailyReportService {
       "SELECT * FROM mtn_revenues WHERE substr(created_at,1,10)=? ORDER BY created_at,id",
     );
     for (final row in mtnInvoices ?? const []) {
-      mtnSales.add(_row(row,
+      mtnRegular.add(_row(row,
           type: 'إيراد/فاتورة MTN',
           amount: row['amount'],
           quantity: row['quantity'],
           party: row['memo']));
     }
     sections['mtnInvoices'] = mtnSales;
+    sections['mtnRegular'] = mtnRegular;
     sections['mtnReturns'] = mtnReturns;
     sections['mtnExpenses'] = mtnExpenses;
 
@@ -271,9 +277,9 @@ class DailyReportService {
       final map = Map<String, dynamic>.from(row);
       final kind = '${map['kind']}';
       if (kind == 'mtn_sale') {
-        addRemote('mtnInvoices', map);
+        addRemote(map['channel'] == 'mtn_regular' ? 'mtnRegular' : 'mtnInvoices', map);
       } else if (kind == 'mtn_return') {
-        addRemote('mtnReturns', map);
+        addRemote(map['channel'] == 'mtn_regular' ? 'mtnRegular' : 'mtnReturns', map);
       } else if (kind == 'sale') {
         addRemote('salesInvoices', map);
       } else if (kind == 'توريد') {
@@ -286,6 +292,11 @@ class DailyReportService {
       if (row is! Map) continue;
       final map = Map<String, dynamic>.from(row);
       final type = '${map['type']}';
+      final channel = '${map['channel'] ?? 'mtn_invoices'}';
+      if (channel == 'mtn_regular') {
+        addRemote('mtnRegular', map);
+        continue;
+      }
       addRemote(
         type.contains('إرجاع') || type.contains('return')
             ? 'mtnReturns'
@@ -294,6 +305,10 @@ class DailyReportService {
                 : 'mtnInvoices',
         map,
       );
+    }
+    for (final row in (remoteSections['mtnRegular'] as List? ?? const [])) {
+      if (row is! Map) continue;
+      addRemote('mtnRegular', Map<String, dynamic>.from(row));
     }
     for (final row in (remoteSections['shifts'] as List? ?? const [])) {
       if (row is! Map) continue;

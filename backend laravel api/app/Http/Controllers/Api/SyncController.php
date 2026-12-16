@@ -11,6 +11,7 @@ use App\Models\PendingInvoice;
 use App\Models\PendingVoucher;
 use App\Models\Shift;
 use App\Models\Warehouse;
+use App\Models\Vehicle;
 use App\Models\WarehouseTransfer;
 use App\Models\WarehouseItemPrice;
 use App\Models\User;
@@ -32,6 +33,12 @@ class SyncController extends Controller
      */
     public function pullReference(Request $request, UnifiedBalanceService $balances)
     {
+        $vehicleChannel = match ($request->user()?->role) {
+            'mtn_driver' => 'mtn_regular',
+            'distribution_driver' => 'distribution',
+            'worker' => 'mtn_invoices',
+            default => null,
+        };
         // Serve the shared live warehouse quantity: opening stock, the Desktop
         // snapshot, and all non-rejected server movements. The unified service
         // excludes records already represented by Desktop's applied IDs.
@@ -84,6 +91,10 @@ class SyncController extends Controller
             'cashboxes' => Cashbox::where('is_active', true)->orderBy('name')->get([
                 'id', 'external_id', 'code', 'name', 'currency', 'owner_type',
             ]),
+            'vehicles' => Vehicle::where('is_active', true)
+                ->when($vehicleChannel !== null, fn ($q) => $q->where('channel', $vehicleChannel))
+                ->orderBy('name')->get(['id', 'name', 'plate', 'channel']),
+            'vehicle_channel' => $vehicleChannel,
             'assigned_warehouse_ids' => $request->user()?->assigned_warehouse_ids ?? [],
             'synced_at' => now()->toIso8601String(),
         ]);
@@ -180,9 +191,15 @@ class SyncController extends Controller
             'cashboxes.*.name' => ['required', 'string', 'max:255'],
             'cashboxes.*.currency' => ['nullable', Rule::in(['SYP', 'USD'])],
             'cashboxes.*.owner_type' => ['nullable', Rule::in(['system', 'worker'])],
+            'vehicles' => ['nullable', 'array'],
+            'vehicles.*.id' => ['nullable', 'integer'],
+            'vehicles.*.external_id' => ['required', 'string', 'max:100'],
+            'vehicles.*.name' => ['required', 'string', 'max:255'],
+            'vehicles.*.plate' => ['nullable', 'string', 'max:100'],
+            'vehicles.*.channel' => ['required', Rule::in(['mtn_invoices', 'mtn_regular', 'distribution'])],
         ]);
 
-        $counts = ['parties' => 0, 'items' => 0, 'warehouses' => 0, 'prices' => 0, 'cashboxes' => 0];
+        $counts = ['parties' => 0, 'items' => 0, 'warehouses' => 0, 'prices' => 0, 'cashboxes' => 0, 'vehicles' => 0];
 
         DB::transaction(function () use ($data, &$counts) {
             foreach ($data['parties'] ?? [] as $row) {
@@ -268,6 +285,14 @@ class SyncController extends Controller
                 Cashbox::updateOrCreate(['code' => $row['code']], $payload);
                 $counts['cashboxes']++;
             }
+
+            foreach ($data['vehicles'] ?? [] as $row) {
+                Vehicle::updateOrCreate(['external_id' => $row['external_id']], [
+                    'name' => $row['name'], 'plate' => $row['plate'] ?? null,
+                    'channel' => $row['channel'], 'is_active' => true,
+                ]);
+                $counts['vehicles']++;
+            }
         });
 
         return response()->json([
@@ -277,6 +302,7 @@ class SyncController extends Controller
             'warehouses_received' => $counts['warehouses'],
             'prices_received' => $counts['prices'],
             'cashboxes_received' => $counts['cashboxes'],
+            'vehicles_received' => $counts['vehicles'],
         ]);
     }
 
@@ -298,6 +324,10 @@ class SyncController extends Controller
             'invoices.*.warehouse_external_id' => ['nullable', 'integer'],
             'invoices.*.shift_id' => ['nullable', 'integer'],
             'invoices.*.shift_uuid' => ['nullable', 'string', 'max:64'],
+            'invoices.*.vehicle_id' => ['nullable', 'integer', 'exists:vehicles,id'],
+            'invoices.*.vehicle_name' => ['nullable', 'string', 'max:255'],
+            'invoices.*.vehicle_channel' => ['nullable', Rule::in(['mtn_invoices', 'mtn_regular', 'distribution'])],
+            'invoices.*.channel' => ['nullable', Rule::in(['mtn_invoices', 'mtn_regular', 'distribution'])],
             'invoices.*.invoice_date' => ['nullable', 'date'],
             'invoices.*.source_created_at' => ['nullable', 'date'],
             'invoices.*.created_at' => ['nullable', 'date'],
@@ -334,6 +364,10 @@ class SyncController extends Controller
             'vouchers.*.cashbox' => ['nullable', 'string', Rule::in(['GENERAL_SYP','GENERAL_USD','SHAM_SYP','SHAM_USD'])],
             'vouchers.*.shift_id' => ['nullable', 'integer'],
             'vouchers.*.shift_uuid' => ['nullable', 'string', 'max:64'],
+            'vouchers.*.vehicle_id' => ['nullable', 'integer', 'exists:vehicles,id'],
+            'vouchers.*.vehicle_name' => ['nullable', 'string', 'max:255'],
+            'vouchers.*.vehicle_channel' => ['nullable', Rule::in(['mtn_invoices', 'mtn_regular', 'distribution'])],
+            'vouchers.*.channel' => ['nullable', Rule::in(['mtn_invoices', 'mtn_regular', 'distribution'])],
             'vouchers.*.amount' => ['required', 'numeric', 'min:0'],
             'vouchers.*.voucher_date' => ['nullable', 'date'],
             'vouchers.*.source_created_at' => ['nullable', 'date'],
@@ -342,6 +376,9 @@ class SyncController extends Controller
 
             'shifts' => ['nullable', 'array'],
             'shifts.*.uuid' => ['required', 'string', 'max:64'],
+            'shifts.*.vehicle_id' => ['nullable', 'integer', 'exists:vehicles,id'],
+            'shifts.*.vehicle_name' => ['nullable', 'string', 'max:255'],
+            'shifts.*.vehicle_channel' => ['nullable', Rule::in(['mtn_invoices', 'mtn_regular', 'distribution'])],
             'shifts.*.status' => ['nullable', Rule::in(['open', 'closed'])],
             'shifts.*.worker_name' => ['nullable', 'string', 'max:255'],
             'shifts.*.station_name' => ['nullable', 'string', 'max:255'],
@@ -551,6 +588,27 @@ class SyncController extends Controller
                     ]);
                 }
                 $entry['shift_id'] = $shift->id;
+                $type = $entry['type'] ?? '';
+                $workerMtnInvoice = $user->role === User::ROLE_WORKER
+                    && in_array($type, ['mtn_sale', 'mtn_return'], true);
+                if ($workerMtnInvoice) {
+                    $vehicle = Vehicle::whereKey($entry['vehicle_id'] ?? 0)
+                        ->where('channel', 'mtn_invoices')->where('is_active', true)->first();
+                    if (! $vehicle) {
+                        throw ValidationException::withMessages(['vehicle_id' => 'يرجى اختيار سيارة MTN فواتير فعالة.']);
+                    }
+                    $entry['vehicle_id'] = $vehicle->id;
+                    $entry['vehicle_name'] = $vehicle->name;
+                    $entry['vehicle_channel'] = $vehicle->channel;
+                    $entry['channel'] = 'mtn_invoices';
+                } else {
+                    $entry['vehicle_id'] = $shift->vehicle_id;
+                    $entry['vehicle_name'] = $shift->vehicle_name;
+                    $entry['vehicle_channel'] = $shift->vehicle_channel;
+                    $entry['channel'] = $user->isMtnDriver()
+                        ? 'mtn_regular'
+                        : ($user->isDistributionDriver() ? 'distribution' : null);
+                }
                 unset($entry['shift_uuid']);
             };
             foreach ($data['invoices'] ?? [] as $invoiceData) {
@@ -840,6 +898,22 @@ class SyncController extends Controller
                 }
 
                 $shiftData['account_id'] = $accountId;
+                if ($user->isMtnDriver() || $user->isDistributionDriver()) {
+                    $requiredChannel = $user->isDistributionDriver() ? 'distribution' : 'mtn_regular';
+                    $vehicle = Vehicle::whereKey($shiftData['vehicle_id'] ?? 0)
+                        ->where('is_active', true)->first();
+                    if (! $vehicle || $vehicle->channel !== $requiredChannel) {
+                        throw ValidationException::withMessages([
+                            'shifts' => 'يجب اختيار سيارة فعالة تابعة لقناة هذا السائق قبل بدء الوردية.',
+                        ]);
+                    }
+                    $shiftData['vehicle_name'] = $vehicle->name;
+                    $shiftData['vehicle_channel'] = $vehicle->channel;
+                } else {
+                    $shiftData['vehicle_id'] = null;
+                    $shiftData['vehicle_name'] = null;
+                    $shiftData['vehicle_channel'] = null;
+                }
                 $shiftData['status'] = $incomingStatus;
                 $shiftData['start_meter'] = $shiftData['start_meter'] ?? 0;
                 $shiftData['end_meter'] = $shiftData['end_meter'] ?? 0;

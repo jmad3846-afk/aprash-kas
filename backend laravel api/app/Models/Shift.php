@@ -18,6 +18,9 @@ class Shift extends Model
     protected $fillable = [
         'uuid',
         'account_id',
+        'vehicle_id',
+        'vehicle_name',
+        'vehicle_channel',
         'worker_name',
         'station_name',
         'status',

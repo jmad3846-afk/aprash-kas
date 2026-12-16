@@ -2,6 +2,7 @@ import 'dart:math';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:drift/drift.dart' show Variable;
 
 import '../data/database/app_database.dart';
 import '../providers/database_provider.dart';
@@ -21,6 +22,71 @@ class MtnInvoicesScreen extends ConsumerStatefulWidget {
 class _MtnInvoicesScreenState extends ConsumerState<MtnInvoicesScreen> {
   Future<void>? _refreshFuture;
 
+  Future<void> _editVehicle(
+      AppDatabase db, Map<String, Object?>? vehicle) async {
+    final name = TextEditingController(text: '${vehicle?['name'] ?? ''}');
+    final plate = TextEditingController(text: '${vehicle?['plate'] ?? ''}');
+    final form = GlobalKey<FormState>();
+    final saved = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+              title: Text(vehicle == null
+                  ? 'إضافة سيارة MTN فواتير'
+                  : 'تعديل سيارة MTN فواتير'),
+              content: SizedBox(
+                  width: 440,
+                  child: Form(
+                      key: form,
+                      child: Column(mainAxisSize: MainAxisSize.min, children: [
+                        TextFormField(
+                            controller: name,
+                            decoration:
+                                const InputDecoration(labelText: 'اسم السيارة'),
+                            validator: (v) => (v == null || v.trim().isEmpty)
+                                ? 'اسم السيارة مطلوب'
+                                : null),
+                        TextFormField(
+                            controller: plate,
+                            decoration:
+                                const InputDecoration(labelText: 'رقم اللوحة')),
+                      ]))),
+              actions: [
+                TextButton(
+                    onPressed: () => Navigator.pop(context, false),
+                    child: const Text('إلغاء')),
+                FilledButton(
+                    onPressed: () {
+                      if (form.currentState!.validate())
+                        Navigator.pop(context, true);
+                    },
+                    child: const Text('حفظ'))
+              ],
+            ));
+    if (saved == true) {
+      if (vehicle == null) {
+        await db.exec(
+            "INSERT INTO mtn_vehicles(name,plate,channel) VALUES(?,?,'mtn_invoices')",
+            [Variable(name.text.trim()), Variable(plate.text.trim())]);
+      } else {
+        await db.exec(
+            "UPDATE mtn_vehicles SET name=?,plate=?,channel='mtn_invoices' WHERE id=?",
+            [
+              Variable(name.text.trim()),
+              Variable(plate.text.trim()),
+              Variable(vehicle['id'])
+            ]);
+      }
+      try {
+        await SyncService(db: db, api: SyncApiService()).pushReferenceData();
+      } catch (_) {
+        // Local edits remain available offline and publish on the next sync.
+      }
+      if (mounted) setState(() {});
+    }
+    name.dispose();
+    plate.dispose();
+  }
+
   String _uuid() {
     final random = Random.secure();
     String hex(int value, int width) =>
@@ -38,13 +104,14 @@ class _MtnInvoicesScreenState extends ConsumerState<MtnInvoicesScreen> {
     try {
       final sync = SyncService(db: db, api: SyncApiService());
       for (final row in await db.rows(
-          "SELECT * FROM mtn_balance_movements WHERE source_type='topup'")) {
+          "SELECT * FROM mtn_balance_movements WHERE channel='mtn_invoices' AND source_type='topup'")) {
         final currency = '${row['currency'] ?? 'SYP'}';
         final targetCashbox = row['target_cashbox']?.toString() ??
             row['source_cashbox']?.toString() ??
             'GENERAL_$currency';
         await sync.createMtnTopup({
           'uuid': '${row['source_id']}',
+          'channel': 'mtn_invoices',
           'amount': row['amount'],
           'currency': currency,
           'source_cashbox': row['source_cashbox'],
@@ -54,9 +121,10 @@ class _MtnInvoicesScreenState extends ConsumerState<MtnInvoicesScreen> {
         });
       }
       for (final row in await db.rows(
-          "SELECT * FROM mtn_balance_movements WHERE source_type='desktop_invoice_expense'")) {
+          "SELECT * FROM mtn_balance_movements WHERE channel='mtn_invoices' AND source_type='desktop_invoice_expense'")) {
         await sync.createMtnInvoiceExpense({
           'uuid': '${row['source_id']}',
+          'channel': 'mtn_invoices',
           'cashbox': row['source_cashbox'],
           'amount': row['amount'],
           'currency': row['currency'],
@@ -65,10 +133,11 @@ class _MtnInvoicesScreenState extends ConsumerState<MtnInvoicesScreen> {
         });
       }
       for (final row in await db.rows(
-          "SELECT * FROM mtn_balance_movements WHERE source_type='desktop_expense'")) {
+          "SELECT * FROM mtn_balance_movements WHERE channel='mtn_invoices' AND source_type='desktop_expense'")) {
         await sync.createMtnMovement({
           'uuid': '${row['source_id']}',
           'movement_type': 'mtn_expense',
+          'channel': 'mtn_invoices',
           'driver_name': row['driver_name'],
           'vehicle_name': row['vehicle_name'],
           'amount': row['amount'],
@@ -86,6 +155,12 @@ class _MtnInvoicesScreenState extends ConsumerState<MtnInvoicesScreen> {
       for (final value in (response['entries'] as List? ?? const [])) {
         if (value is! Map) continue;
         final row = Map<String, dynamic>.from(value);
+        final vehicleName = row['vehicle_name']?.toString();
+        final vehicleRows = vehicleName == null || vehicleName.trim().isEmpty
+            ? const <Map<String, Object?>>[]
+            : await db.rows(
+                "SELECT id FROM mtn_vehicles WHERE channel='mtn_invoices' AND name=? ORDER BY id LIMIT 1",
+                [Variable(vehicleName)]);
         double number(Object? raw) =>
             raw is num ? raw.toDouble() : double.tryParse('${raw ?? ''}') ?? 0;
         await db.recordMtnBalanceMovement(
@@ -103,6 +178,10 @@ class _MtnInvoicesScreenState extends ConsumerState<MtnInvoicesScreen> {
               : null,
           driverName: row['driver_name']?.toString(),
           vehicleName: row['vehicle_name']?.toString(),
+          channel: 'mtn_invoices',
+          vehicleId: vehicleRows.isEmpty
+              ? null
+              : num.tryParse('${vehicleRows.first['id']}')?.toInt(),
           notes: row['notes']?.toString(),
           sourceCashbox: row['source_cashbox']?.toString(),
           targetCashbox: row['target_cashbox']?.toString(),
@@ -138,7 +217,7 @@ class _MtnInvoicesScreenState extends ConsumerState<MtnInvoicesScreen> {
       future: _refreshFuture,
       builder: (context, sync) => FutureBuilder<List<Map<String, Object?>>>(
         future: db.rows(
-            'SELECT * FROM mtn_balance_movements ORDER BY occurred_at DESC,id DESC'),
+            "SELECT * FROM mtn_balance_movements WHERE channel='mtn_invoices' ORDER BY occurred_at DESC,id DESC"),
         builder: (context, snapshot) {
           if (!snapshot.hasData) {
             return const Center(child: CircularProgressIndicator());
@@ -148,10 +227,12 @@ class _MtnInvoicesScreenState extends ConsumerState<MtnInvoicesScreen> {
           for (final row in rows) {
             final driver = '${row['driver_name'] ?? ''}'.trim();
             final vehicle = '${row['vehicle_name'] ?? ''}'.trim();
-            final title = [driver.isEmpty ? 'غير محدد' : driver, vehicle]
-                .where((part) => part.isNotEmpty)
-                .join(' • ');
-            groups.putIfAbsent(title, () => []).add(row);
+            final title = vehicle.isEmpty
+                ? (driver.isEmpty ? 'مركبة غير محددة' : driver)
+                : vehicle;
+            final vehicleId = row['vehicle_id'];
+            final groupKey = vehicleId == null ? title : '$vehicleId';
+            groups.putIfAbsent(groupKey, () => []).add(row);
           }
           return Column(children: [
             Padding(
@@ -183,6 +264,29 @@ class _MtnInvoicesScreenState extends ConsumerState<MtnInvoicesScreen> {
                 ],
               ),
             ),
+            FutureBuilder<List<Map<String, Object?>>>(
+              future: db.rows(
+                  "SELECT * FROM mtn_vehicles WHERE channel='mtn_invoices' ORDER BY name"),
+              builder: (context, vehicles) => ExpansionTile(
+                title: const Text('سيارات MTN فواتير'),
+                subtitle: const Text('مخصصة لفواتير MTN'),
+                trailing: IconButton(
+                    tooltip: 'إضافة سيارة',
+                    onPressed: () => _editVehicle(db, null),
+                    icon: const Icon(Icons.add)),
+                children: [
+                  for (final vehicle
+                      in vehicles.data ?? const <Map<String, Object?>>[])
+                    ListTile(
+                        title: Text('${vehicle['name']}'),
+                        subtitle: Text('${vehicle['plate'] ?? ''}'),
+                        trailing: IconButton(
+                            tooltip: 'تعديل',
+                            onPressed: () => _editVehicle(db, vehicle),
+                            icon: const Icon(Icons.edit_outlined)))
+                ],
+              ),
+            ),
             if (sync.hasError)
               const Padding(
                 padding: EdgeInsets.all(8),
@@ -191,10 +295,10 @@ class _MtnInvoicesScreenState extends ConsumerState<MtnInvoicesScreen> {
             Expanded(
               child: rows.isEmpty
                   ? const Center(child: Text('لا توجد حركات فواتير MTN'))
-                  : ListView(
+                      : ListView(
                       children: groups.entries
                           .map((group) => ExpansionTile(
-                                title: Text(group.key),
+                                title: Text('${group.value.first['vehicle_name'] ?? group.value.first['driver_name'] ?? 'مركبة غير محددة'}'),
                                 trailing: IconButton(
                                   tooltip: 'تقرير PDF لهذا السائق / المركبة',
                                   onPressed: () => _report(group.value),
@@ -215,6 +319,8 @@ class _MtnInvoicesScreenState extends ConsumerState<MtnInvoicesScreen> {
                                     ),
                                     title: Text('${row['movement_type']}'),
                                     subtitle: Text([
+                                      if ('${row['driver_name'] ?? ''}'.trim().isNotEmpty)
+                                        'من قام بالعملية: ${row['driver_name']}',
                                       if (row['source_cashbox'] != null)
                                         'الصندوق: ${_walletLabel(row['source_cashbox'])}',
                                       if (row['target_cashbox'] != null)

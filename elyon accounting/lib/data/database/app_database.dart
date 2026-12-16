@@ -13,7 +13,7 @@ num? _databaseNum(Object? value) => value is num
 class AppDatabase extends _$AppDatabase {
   AppDatabase() : super(driftDatabase(name: 'elyon_accounting'));
   @override
-  int get schemaVersion => 33;
+  int get schemaVersion => 38;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -36,13 +36,13 @@ class AppDatabase extends _$AppDatabase {
           await customStatement(
               'CREATE TABLE IF NOT EXISTS expense_inventory_details(expense_id INTEGER PRIMARY KEY REFERENCES expenses(id) ON DELETE CASCADE,warehouse_id INTEGER NOT NULL REFERENCES warehouses(id),quantity REAL NOT NULL)');
           await customStatement(
-              'CREATE TABLE IF NOT EXISTS distribution_driver_operations(id INTEGER PRIMARY KEY AUTOINCREMENT,server_type TEXT NOT NULL,server_id INTEGER NOT NULL,account_id INTEGER NOT NULL,driver_name TEXT NOT NULL,vehicle_name TEXT,operation_type TEXT NOT NULL,occurred_at TEXT,reference TEXT,amount REAL NOT NULL DEFAULT 0,currency TEXT NOT NULL DEFAULT \'SYP\',quantity REAL NOT NULL DEFAULT 0,warehouse_name TEXT,notes TEXT,details_json TEXT,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,UNIQUE(server_type,server_id))');
+              'CREATE TABLE IF NOT EXISTS distribution_driver_operations(id INTEGER PRIMARY KEY AUTOINCREMENT,server_type TEXT NOT NULL,server_id INTEGER NOT NULL,account_id INTEGER NOT NULL,driver_name TEXT NOT NULL,vehicle_name TEXT,operation_type TEXT NOT NULL,occurred_at TEXT,reference TEXT,amount REAL NOT NULL DEFAULT 0,currency TEXT NOT NULL DEFAULT \'SYP\',quantity REAL NOT NULL DEFAULT 0,warehouse_name TEXT,notes TEXT,details_json TEXT,vehicle_id INTEGER REFERENCES mtn_vehicles(id) ON DELETE SET NULL,channel TEXT NOT NULL DEFAULT \'distribution\',created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,UNIQUE(server_type,server_id))');
           await customStatement(
               'CREATE TABLE IF NOT EXISTS pending_server_edits(server_type TEXT NOT NULL,server_id INTEGER NOT NULL,payload_json TEXT NOT NULL,updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,PRIMARY KEY(server_type,server_id))');
           await customStatement(
               'CREATE TABLE mtn_vehicle_refuels(id INTEGER PRIMARY KEY AUTOINCREMENT,vehicle_id INTEGER NOT NULL REFERENCES mtn_vehicles(id) ON DELETE CASCADE,quantity REAL NOT NULL,refuel_date TEXT NOT NULL,memo TEXT,job_id INTEGER REFERENCES mtn_driver_jobs(id) ON DELETE SET NULL)');
           await customStatement(
-              'CREATE TABLE IF NOT EXISTS mtn_balance_movements(id INTEGER PRIMARY KEY AUTOINCREMENT,source_type TEXT NOT NULL,source_id TEXT NOT NULL,account_id INTEGER,driver_name TEXT,vehicle_name TEXT,movement_type TEXT NOT NULL,amount REAL NOT NULL,currency TEXT NOT NULL DEFAULT \'SYP\',quantity REAL NOT NULL DEFAULT 0,unit_price REAL NOT NULL DEFAULT 0,notes TEXT,occurred_at TEXT NOT NULL,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,UNIQUE(source_type,source_id))');
+              'CREATE TABLE IF NOT EXISTS mtn_balance_movements(id INTEGER PRIMARY KEY AUTOINCREMENT,source_type TEXT NOT NULL,source_id TEXT NOT NULL,account_id INTEGER,driver_name TEXT,vehicle_name TEXT,vehicle_id INTEGER REFERENCES mtn_vehicles(id) ON DELETE SET NULL,channel TEXT NOT NULL DEFAULT \'mtn_invoices\',movement_type TEXT NOT NULL,amount REAL NOT NULL,currency TEXT NOT NULL DEFAULT \'SYP\',quantity REAL NOT NULL DEFAULT 0,unit_price REAL NOT NULL DEFAULT 0,notes TEXT,occurred_at TEXT NOT NULL,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,UNIQUE(source_type,source_id))');
           await customStatement(
               'ALTER TABLE mtn_balance_movements ADD COLUMN source_cashbox TEXT');
           await customStatement(
@@ -430,7 +430,7 @@ class AppDatabase extends _$AppDatabase {
             await customStatement(
                 'CREATE TABLE IF NOT EXISTS expense_inventory_details(expense_id INTEGER PRIMARY KEY REFERENCES expenses(id) ON DELETE CASCADE,warehouse_id INTEGER NOT NULL REFERENCES warehouses(id),quantity REAL NOT NULL)');
             await customStatement(
-                'CREATE TABLE IF NOT EXISTS distribution_driver_operations(id INTEGER PRIMARY KEY AUTOINCREMENT,server_type TEXT NOT NULL,server_id INTEGER NOT NULL,account_id INTEGER NOT NULL,driver_name TEXT NOT NULL,vehicle_name TEXT,operation_type TEXT NOT NULL,occurred_at TEXT,reference TEXT,amount REAL NOT NULL DEFAULT 0,currency TEXT NOT NULL DEFAULT \'SYP\',quantity REAL NOT NULL DEFAULT 0,warehouse_name TEXT,notes TEXT,details_json TEXT,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,UNIQUE(server_type,server_id))');
+                'CREATE TABLE IF NOT EXISTS distribution_driver_operations(id INTEGER PRIMARY KEY AUTOINCREMENT,server_type TEXT NOT NULL,server_id INTEGER NOT NULL,account_id INTEGER NOT NULL,driver_name TEXT NOT NULL,vehicle_name TEXT,operation_type TEXT NOT NULL,occurred_at TEXT,reference TEXT,amount REAL NOT NULL DEFAULT 0,currency TEXT NOT NULL DEFAULT \'SYP\',quantity REAL NOT NULL DEFAULT 0,warehouse_name TEXT,notes TEXT,details_json TEXT,vehicle_id INTEGER REFERENCES mtn_vehicles(id) ON DELETE SET NULL,channel TEXT NOT NULL DEFAULT \'distribution\',created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,UNIQUE(server_type,server_id))');
           }
           if (from < 26) {
             await customStatement(
@@ -448,7 +448,7 @@ class AppDatabase extends _$AppDatabase {
           }
           if (from < 28) {
             await customStatement(
-                'CREATE TABLE IF NOT EXISTS mtn_balance_movements(id INTEGER PRIMARY KEY AUTOINCREMENT,source_type TEXT NOT NULL,source_id TEXT NOT NULL,account_id INTEGER,driver_name TEXT,vehicle_name TEXT,movement_type TEXT NOT NULL,amount REAL NOT NULL,currency TEXT NOT NULL DEFAULT \'SYP\',quantity REAL NOT NULL DEFAULT 0,unit_price REAL NOT NULL DEFAULT 0,notes TEXT,occurred_at TEXT NOT NULL,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,UNIQUE(source_type,source_id))');
+                'CREATE TABLE IF NOT EXISTS mtn_balance_movements(id INTEGER PRIMARY KEY AUTOINCREMENT,source_type TEXT NOT NULL,source_id TEXT NOT NULL,account_id INTEGER,driver_name TEXT,vehicle_name TEXT,vehicle_id INTEGER REFERENCES mtn_vehicles(id) ON DELETE SET NULL,channel TEXT NOT NULL DEFAULT \'mtn_invoices\',movement_type TEXT NOT NULL,amount REAL NOT NULL,currency TEXT NOT NULL DEFAULT \'SYP\',quantity REAL NOT NULL DEFAULT 0,unit_price REAL NOT NULL DEFAULT 0,notes TEXT,occurred_at TEXT NOT NULL,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,UNIQUE(source_type,source_id))');
           }
           if (from < 29) {
             await customStatement(
@@ -490,6 +490,39 @@ class AppDatabase extends _$AppDatabase {
                 'ALTER TABLE mtn_balance_movements ADD COLUMN source_cashbox TEXT');
             await addColumnIfMissing('mtn_balance_movements', 'target_cashbox',
                 'ALTER TABLE mtn_balance_movements ADD COLUMN target_cashbox TEXT');
+          }
+          if (from < 34) {
+            await addColumnIfMissing('mtn_vehicles', 'channel',
+                "ALTER TABLE mtn_vehicles ADD COLUMN channel TEXT NOT NULL DEFAULT 'mtn_invoices'");
+          }
+          if (from < 35) {
+            await addColumnIfMissing('invoices', 'vehicle_id',
+                'ALTER TABLE invoices ADD COLUMN vehicle_id INTEGER REFERENCES mtn_vehicles(id) ON DELETE SET NULL');
+            await addColumnIfMissing('invoices', 'vehicle_name',
+                'ALTER TABLE invoices ADD COLUMN vehicle_name TEXT');
+            await addColumnIfMissing(
+                'distribution_driver_operations',
+                'vehicle_id',
+                'ALTER TABLE distribution_driver_operations ADD COLUMN vehicle_id INTEGER REFERENCES mtn_vehicles(id) ON DELETE SET NULL');
+          }
+          if (from < 36) {
+            await addColumnIfMissing('mtn_balance_movements', 'vehicle_id',
+                'ALTER TABLE mtn_balance_movements ADD COLUMN vehicle_id INTEGER REFERENCES mtn_vehicles(id) ON DELETE SET NULL');
+          }
+          if (from < 37) {
+            await addColumnIfMissing('mtn_balance_movements', 'channel',
+                "ALTER TABLE mtn_balance_movements ADD COLUMN channel TEXT NOT NULL DEFAULT 'mtn_invoices'");
+            await addColumnIfMissing('invoices', 'channel',
+                'ALTER TABLE invoices ADD COLUMN channel TEXT');
+            await addColumnIfMissing('distribution_driver_operations', 'channel',
+                "ALTER TABLE distribution_driver_operations ADD COLUMN channel TEXT NOT NULL DEFAULT 'distribution'");
+            await customStatement("UPDATE mtn_balance_movements SET channel='mtn_regular' WHERE source_type='voucher'");
+            await customStatement("UPDATE mtn_balance_movements SET channel=COALESCE((SELECT channel FROM mtn_vehicles WHERE id=mtn_balance_movements.vehicle_id),'mtn_invoices') WHERE vehicle_id IS NOT NULL AND source_type!='voucher'");
+            await customStatement("UPDATE mtn_vehicles SET channel='distribution' WHERE EXISTS (SELECT 1 FROM distribution_driver_operations o WHERE o.vehicle_id=mtn_vehicles.id) OR EXISTS (SELECT 1 FROM distribution_driver_operations o WHERE TRIM(COALESCE(o.vehicle_name,''))=TRIM(mtn_vehicles.name))");
+          }
+          if (from < 38) {
+            await customStatement("UPDATE mtn_vehicles SET channel='mtn_regular' WHERE EXISTS (SELECT 1 FROM mtn_driver_jobs j WHERE j.vehicle_id=mtn_vehicles.id)");
+            await customStatement("UPDATE mtn_balance_movements SET channel='mtn_regular' WHERE source_type='voucher'");
           }
           if (from < 22) {
             await addColumnIfMissing('cash_movements', 'source_account',
@@ -557,7 +590,7 @@ class AppDatabase extends _$AppDatabase {
     'CREATE TABLE persons(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,phone TEXT,address TEXT,type TEXT NOT NULL DEFAULT \'كلاهما\',notes TEXT,balance_syp REAL NOT NULL DEFAULT 0,balance_usd REAL NOT NULL DEFAULT 0,balance_sham REAL NOT NULL DEFAULT 0,old_debt REAL NOT NULL DEFAULT 0,old_debt_direction TEXT NOT NULL DEFAULT \'عليه\',old_debt_syp REAL NOT NULL DEFAULT 0,old_debt_usd REAL NOT NULL DEFAULT 0,old_debt_sham REAL NOT NULL DEFAULT 0,opening_locked INTEGER NOT NULL DEFAULT 0,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)',
     'CREATE TABLE units(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL UNIQUE)',
     'CREATE TABLE products(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,code TEXT,unit_id INTEGER NOT NULL REFERENCES units(id),currency TEXT NOT NULL,cost_price REAL NOT NULL,sale_price REAL NOT NULL,cost_syp REAL NOT NULL DEFAULT 0,sale_syp REAL NOT NULL DEFAULT 0,cost_usd REAL NOT NULL DEFAULT 0,sale_usd REAL NOT NULL DEFAULT 0,quantity REAL NOT NULL DEFAULT 0,opening_qty REAL NOT NULL DEFAULT 0,opening_locked INTEGER NOT NULL DEFAULT 0)',
-    'CREATE TABLE invoices(id INTEGER PRIMARY KEY AUTOINCREMENT,kind TEXT NOT NULL,person_id INTEGER NOT NULL REFERENCES persons(id),currency TEXT NOT NULL,payment TEXT NOT NULL,total REAL NOT NULL,discount REAL NOT NULL DEFAULT 0,first_payment REAL NOT NULL DEFAULT 0,cashbox TEXT NOT NULL DEFAULT \'MULTI\',created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)',
+    'CREATE TABLE invoices(id INTEGER PRIMARY KEY AUTOINCREMENT,kind TEXT NOT NULL,person_id INTEGER NOT NULL REFERENCES persons(id),currency TEXT NOT NULL,payment TEXT NOT NULL,total REAL NOT NULL,discount REAL NOT NULL DEFAULT 0,first_payment REAL NOT NULL DEFAULT 0,cashbox TEXT NOT NULL DEFAULT \'MULTI\',created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,vehicle_id INTEGER REFERENCES mtn_vehicles(id) ON DELETE SET NULL,vehicle_name TEXT,channel TEXT)',
     'CREATE TABLE invoice_payments(id INTEGER PRIMARY KEY AUTOINCREMENT,invoice_id INTEGER NOT NULL REFERENCES invoices(id) ON DELETE CASCADE,wallet TEXT NOT NULL,amount REAL NOT NULL,invoice_amount REAL NOT NULL,exchange_rate REAL)',
     'CREATE TABLE invoice_items(id INTEGER PRIMARY KEY AUTOINCREMENT,invoice_id INTEGER NOT NULL REFERENCES invoices(id),product_id INTEGER NOT NULL REFERENCES products(id),warehouse_id INTEGER REFERENCES warehouses(id),quantity REAL NOT NULL,unit_price REAL NOT NULL,cost_price REAL NOT NULL,line_total REAL NOT NULL,previous_cost_price REAL,previous_sale_price REAL)',
     'CREATE TABLE vouchers(id INTEGER PRIMARY KEY AUTOINCREMENT,kind TEXT NOT NULL,person_id INTEGER NOT NULL REFERENCES persons(id),amount REAL NOT NULL,currency TEXT NOT NULL,cashbox TEXT NOT NULL DEFAULT \'GENERAL_SYP\',converted_amount REAL,converted_currency TEXT,exchange_rate REAL,memo TEXT,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)',
@@ -577,7 +610,7 @@ class AppDatabase extends _$AppDatabase {
   ];
 
   static const _mtnSchema = <String>[
-    'CREATE TABLE IF NOT EXISTS mtn_vehicles(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,plate TEXT,color TEXT,model TEXT,notes TEXT)',
+    "CREATE TABLE IF NOT EXISTS mtn_vehicles(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,plate TEXT,color TEXT,model TEXT,notes TEXT,channel TEXT NOT NULL DEFAULT 'mtn_invoices')",
     'CREATE TABLE IF NOT EXISTS mtn_drivers(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,phone TEXT,assistant_name TEXT,assistant_phone TEXT)',
     'CREATE TABLE IF NOT EXISTS mtn_driver_jobs(id INTEGER PRIMARY KEY AUTOINCREMENT,driver_id INTEGER NOT NULL REFERENCES mtn_drivers(id),job_date TEXT NOT NULL,task_qty REAL NOT NULL,actual_dabol_qty REAL NOT NULL,settled INTEGER NOT NULL DEFAULT 0,assistant_name TEXT,vehicle_id INTEGER REFERENCES mtn_vehicles(id) ON DELETE SET NULL)',
     'CREATE TABLE IF NOT EXISTS mtn_driver_payments(id INTEGER PRIMARY KEY AUTOINCREMENT,driver_id INTEGER NOT NULL REFERENCES mtn_drivers(id),amount REAL NOT NULL,currency TEXT NOT NULL,job_ids TEXT NOT NULL,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)',
@@ -586,7 +619,7 @@ class AppDatabase extends _$AppDatabase {
     'CREATE TABLE IF NOT EXISTS mtn_expense_categories(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL UNIQUE)',
     'CREATE TABLE IF NOT EXISTS mtn_expenses(id INTEGER PRIMARY KEY AUTOINCREMENT,category_id INTEGER NOT NULL,amount REAL NOT NULL,currency TEXT NOT NULL,memo TEXT,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,cashbox TEXT NOT NULL DEFAULT \'GENERAL_SYP\')',
     'CREATE TABLE IF NOT EXISTS mtn_revenue_distributions(id INTEGER PRIMARY KEY AUTOINCREMENT,revenue_id INTEGER NOT NULL REFERENCES mtn_revenues(id) ON DELETE CASCADE,vehicle_id INTEGER NOT NULL REFERENCES mtn_vehicles(id) ON DELETE CASCADE,trip_count INTEGER NOT NULL,ratio REAL NOT NULL,share REAL NOT NULL)',
-    'CREATE TABLE IF NOT EXISTS mtn_balance_movements(id INTEGER PRIMARY KEY AUTOINCREMENT,source_type TEXT NOT NULL,source_id TEXT NOT NULL,account_id INTEGER,driver_name TEXT,vehicle_name TEXT,movement_type TEXT NOT NULL,amount REAL NOT NULL,currency TEXT NOT NULL DEFAULT \'SYP\',quantity REAL NOT NULL DEFAULT 0,unit_price REAL NOT NULL DEFAULT 0,notes TEXT,occurred_at TEXT NOT NULL,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,UNIQUE(source_type,source_id))',
+    'CREATE TABLE IF NOT EXISTS mtn_balance_movements(id INTEGER PRIMARY KEY AUTOINCREMENT,source_type TEXT NOT NULL,source_id TEXT NOT NULL,account_id INTEGER,driver_name TEXT,vehicle_name TEXT,vehicle_id INTEGER REFERENCES mtn_vehicles(id) ON DELETE SET NULL,channel TEXT NOT NULL DEFAULT \'mtn_invoices\',movement_type TEXT NOT NULL,amount REAL NOT NULL,currency TEXT NOT NULL DEFAULT \'SYP\',quantity REAL NOT NULL DEFAULT 0,unit_price REAL NOT NULL DEFAULT 0,notes TEXT,occurred_at TEXT NOT NULL,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,UNIQUE(source_type,source_id))',
   ];
 
   Future<List<Map<String, Object?>>> rows(
@@ -1106,6 +1139,9 @@ class AppDatabase extends _$AppDatabase {
     required List<Map<String, Object?>> items,
     double discount = 0,
     String sourceAccount = 'Desktop',
+    int? vehicleId,
+    String? vehicleName,
+    String? channelScope,
     Map<int, double> warehouseStockAdjustments = const {},
   }) async =>
       transaction(() async {
@@ -1193,7 +1229,7 @@ class AppDatabase extends _$AppDatabase {
           throw Exception('إجمالي الدفعة يتجاوز صافي الفاتورة');
         final outstanding = (total - paidTotal).clamp(0.0, total).toDouble();
         await exec(
-          'INSERT INTO invoices(kind,person_id,currency,payment,total,discount,first_payment,cashbox) VALUES(?,?,?,?,?,?,?,?)',
+          'INSERT INTO invoices(kind,person_id,currency,payment,total,discount,first_payment,cashbox,vehicle_id,vehicle_name,channel) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
           [
             Variable(kind),
             Variable(person),
@@ -1203,6 +1239,9 @@ class AppDatabase extends _$AppDatabase {
             Variable(discount),
             Variable(paidTotal.clamp(0.0, total)),
             const Variable('MULTI'),
+            Variable(vehicleId),
+            Variable(vehicleName),
+            Variable(channelScope),
           ],
         );
         final id =
@@ -1950,6 +1989,7 @@ class AppDatabase extends _$AppDatabase {
     required int accountId,
     required String driverName,
     String? vehicleName,
+    int? vehicleId,
     required String operationType,
     String? occurredAt,
     String? reference,
@@ -1961,7 +2001,7 @@ class AppDatabase extends _$AppDatabase {
     String? detailsJson,
   }) =>
       exec(
-        'INSERT INTO distribution_driver_operations(server_type,server_id,account_id,driver_name,vehicle_name,operation_type,occurred_at,reference,amount,currency,quantity,warehouse_name,notes,details_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(server_type,server_id) DO UPDATE SET account_id=excluded.account_id,driver_name=excluded.driver_name,vehicle_name=excluded.vehicle_name,operation_type=excluded.operation_type,occurred_at=excluded.occurred_at,reference=excluded.reference,amount=excluded.amount,currency=excluded.currency,quantity=excluded.quantity,warehouse_name=excluded.warehouse_name,notes=excluded.notes,details_json=excluded.details_json',
+        'INSERT INTO distribution_driver_operations(server_type,server_id,account_id,driver_name,vehicle_name,operation_type,occurred_at,reference,amount,currency,quantity,warehouse_name,notes,details_json,vehicle_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(server_type,server_id) DO UPDATE SET account_id=excluded.account_id,driver_name=excluded.driver_name,vehicle_name=excluded.vehicle_name,operation_type=excluded.operation_type,occurred_at=excluded.occurred_at,reference=excluded.reference,amount=excluded.amount,currency=excluded.currency,quantity=excluded.quantity,warehouse_name=excluded.warehouse_name,notes=excluded.notes,details_json=excluded.details_json,vehicle_id=excluded.vehicle_id',
         [
           Variable(serverType),
           Variable(serverId),
@@ -1977,6 +2017,7 @@ class AppDatabase extends _$AppDatabase {
           Variable(warehouseName),
           Variable(notes),
           Variable(detailsJson),
+          Variable(vehicleId),
         ],
       );
 
@@ -2434,6 +2475,8 @@ class AppDatabase extends _$AppDatabase {
     int? accountId,
     String? driverName,
     String? vehicleName,
+    int? vehicleId,
+    String channel = 'mtn_invoices',
     String? notes,
     String? sourceCashbox,
     String? targetCashbox,
@@ -2448,15 +2491,17 @@ class AppDatabase extends _$AppDatabase {
       throw ArgumentError('بيانات حركة رصيد MTN غير صالحة.');
     }
     await exec(
-      'INSERT INTO mtn_balance_movements(source_type,source_id,account_id,driver_name,vehicle_name,movement_type,amount,currency,quantity,unit_price,notes,occurred_at,source_cashbox,target_cashbox) '
-      'VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(source_type,source_id) DO UPDATE SET '
-      'account_id=excluded.account_id,driver_name=excluded.driver_name,vehicle_name=excluded.vehicle_name,movement_type=excluded.movement_type,amount=excluded.amount,currency=excluded.currency,quantity=excluded.quantity,unit_price=excluded.unit_price,notes=excluded.notes,occurred_at=excluded.occurred_at,source_cashbox=excluded.source_cashbox,target_cashbox=excluded.target_cashbox',
+      'INSERT INTO mtn_balance_movements(source_type,source_id,account_id,driver_name,vehicle_name,vehicle_id,channel,movement_type,amount,currency,quantity,unit_price,notes,occurred_at,source_cashbox,target_cashbox) '
+      'VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(source_type,source_id) DO UPDATE SET '
+      'account_id=excluded.account_id,driver_name=excluded.driver_name,vehicle_name=excluded.vehicle_name,vehicle_id=excluded.vehicle_id,channel=excluded.channel,movement_type=excluded.movement_type,amount=excluded.amount,currency=excluded.currency,quantity=excluded.quantity,unit_price=excluded.unit_price,notes=excluded.notes,occurred_at=excluded.occurred_at,source_cashbox=excluded.source_cashbox,target_cashbox=excluded.target_cashbox',
       [
         Variable(sourceType),
         Variable(sourceId),
         Variable(accountId),
         Variable(driverName),
         Variable(vehicleName),
+        Variable(vehicleId),
+        Variable(channel),
         Variable(movementType),
         Variable(amount),
         Variable(currency),

@@ -24,9 +24,10 @@ class DesktopController extends Controller
     public function mtnBalance()
     {
         $entries = [];
-        foreach (DB::table('mtn_balance_topups')->orderBy('occurred_at')->get() as $row) {
+        foreach (DB::table('mtn_balance_topups')->where('channel', 'mtn_invoices')->orderBy('occurred_at')->get() as $row) {
             $entries[] = [
                 'source_type' => 'topup', 'source_id' => (string) $row->uuid,
+                'channel' => 'mtn_invoices',
                 'account_id' => $row->account_id, 'driver_name' => $row->driver_name,
                 'vehicle_name' => $row->vehicle_name, 'movement_type' => 'تعبئة رصيد',
                 'amount' => (float) $row->amount, 'currency' => $row->currency,
@@ -35,34 +36,39 @@ class DesktopController extends Controller
                 'occurred_at' => $row->occurred_at,
             ];
         }
-        foreach (PendingInvoice::with('account')->whereIn('type', ['mtn_sale', 'mtn_return'])
+        foreach (PendingInvoice::with('account')->where('channel', 'mtn_invoices')->whereIn('type', ['mtn_sale', 'mtn_return'])
             ->where('approval_status', PendingInvoice::STATUS_APPROVED)->orderBy('invoice_date')->get() as $invoice) {
             $quantity = (float) $invoice->items()->sum('quantity');
             $entries[] = [
                 'source_type' => 'invoice', 'source_id' => (string) $invoice->id,
                 'account_id' => $invoice->account_id, 'driver_name' => $invoice->account?->name,
-                'vehicle_name' => $invoice->account?->station_name, 'movement_type' => $invoice->type === 'mtn_return' ? 'فاتورة إرجاع MTN' : 'فاتورة MTN',
+                'vehicle_name' => $invoice->vehicle_name ?? $invoice->account?->station_name, 'movement_type' => $invoice->type === 'mtn_return' ? 'فاتورة إرجاع MTN' : 'فاتورة MTN',
+                'vehicle_id' => $invoice->vehicle_id,
+                'channel' => $invoice->channel,
                 'amount' => (float) $invoice->total_amount, 'currency' => $invoice->currency,
                 'quantity' => $quantity, 'unit_price' => $quantity > 0 ? (float) $invoice->total_amount / $quantity : 0.0,
                 'notes' => $invoice->notes, 'occurred_at' => $invoice->invoice_date,
             ];
         }
-        foreach (PendingVoucher::with('account')->where('type', 'mtn_expense')
+        foreach (PendingVoucher::with('account')->where('channel', 'mtn_invoices')->where('type', 'mtn_expense')
             ->where('approval_status', PendingVoucher::STATUS_APPROVED)->orderBy('voucher_date')->get() as $voucher) {
             $entries[] = [
                 'source_type' => 'voucher', 'source_id' => (string) $voucher->id,
                 'account_id' => $voucher->account_id, 'driver_name' => $voucher->account?->name,
-                'vehicle_name' => $voucher->account?->station_name, 'movement_type' => 'مصاريف MTN',
+                'vehicle_name' => $voucher->vehicle_name ?? $voucher->account?->station_name, 'vehicle_id' => $voucher->vehicle_id, 'movement_type' => 'مصاريف MTN',
+                'channel' => $voucher->channel,
                 'amount' => (float) $voucher->amount, 'currency' => $voucher->currency,
                 'quantity' => 0.0, 'unit_price' => 0.0, 'notes' => $voucher->notes,
                 'occurred_at' => $voucher->voucher_date,
             ];
         }
-        foreach (DB::table('mtn_balance_movements')->orderBy('occurred_at')->get() as $row) {
+        foreach (DB::table('mtn_balance_movements')->where('channel', 'mtn_invoices')->orderBy('occurred_at')->get() as $row) {
             $entries[] = [
                 'source_type' => $row->source_type, 'source_id' => (string) $row->source_id,
                 'account_id' => null, 'driver_name' => $row->driver_name,
                 'vehicle_name' => $row->vehicle_name, 'movement_type' => $row->movement_type,
+                'vehicle_id' => $row->vehicle_id ?? null,
+                'channel' => $row->channel,
                 'amount' => (float) $row->amount, 'currency' => $row->currency,
                 'quantity' => (float) $row->quantity, 'unit_price' => (float) $row->unit_price,
                 'source_cashbox' => $row->source_cashbox ?? null, 'target_cashbox' => $row->target_cashbox ?? null,
@@ -121,6 +127,7 @@ class DesktopController extends Controller
             'driver_name' => ['nullable', 'string', 'max:255'],
             'vehicle_name' => ['nullable', 'string', 'max:255'],
             'movement_type' => ['required', Rule::in(['mtn_expense'])],
+            'channel' => ['nullable', Rule::in(['mtn_invoices'])],
             'amount' => ['required', 'numeric', 'gt:0'],
             'currency' => ['required', Rule::in(['SYP', 'USD'])],
             'notes' => ['nullable', 'string', 'max:2000'],
@@ -132,6 +139,7 @@ class DesktopController extends Controller
             [
                 'driver_name' => $data['driver_name'] ?? null,
                 'vehicle_name' => $data['vehicle_name'] ?? null,
+                'channel' => 'mtn_invoices',
                 'movement_type' => $data['movement_type'], 'amount' => $data['amount'],
                 'currency' => $data['currency'], 'quantity' => 0, 'unit_price' => 0,
                 'notes' => $data['notes'] ?? null, 'occurred_at' => $data['occurred_at'],
@@ -922,6 +930,7 @@ class DesktopController extends Controller
                 'id' => $row->id,
                 'server_id' => $row->id,
                 'kind' => $row->type,
+                'channel' => $row->channel,
                 'type' => $row->type === 'receipt' ? 'سند قبض' : ($row->type === 'payment' ? 'سند دفع' : $row->type),
                 'party' => $row->account?->name,
                 'amount' => $num($row->amount),
@@ -989,11 +998,15 @@ class DesktopController extends Controller
         }
 
         $mtnMovements = [];
-        foreach (DB::table('mtn_balance_topups')->whereBetween('occurred_at', [$date.' 00:00:00', $next.' 00:00:00'])->get() as $row) {
-            $mtnMovements[] = ['id' => 'topup-'.$row->uuid, 'server_id' => 'topup-'.$row->uuid, 'type' => 'تعبئة رصيد MTN', 'amount' => $num($row->amount), 'currency' => $row->currency, 'quantity' => 0, 'date' => substr((string) $row->occurred_at, 0, 10), 'notes' => $row->notes];
+        $mtnRegularMovements = [];
+        foreach (DB::table('mtn_balance_topups')->where('channel', 'mtn_invoices')->whereBetween('occurred_at', [$date.' 00:00:00', $next.' 00:00:00'])->get() as $row) {
+            $mtnMovements[] = ['id' => 'topup-'.$row->uuid, 'server_id' => 'topup-'.$row->uuid, 'channel' => $row->channel, 'type' => 'تعبئة رصيد MTN', 'amount' => $num($row->amount), 'currency' => $row->currency, 'quantity' => 0, 'date' => substr((string) $row->occurred_at, 0, 10), 'notes' => $row->notes];
         }
-        foreach (DB::table('mtn_balance_movements')->whereBetween('occurred_at', [$date.' 00:00:00', $next.' 00:00:00'])->get() as $row) {
-            $mtnMovements[] = ['id' => $row->source_type.'-'.$row->source_id, 'server_id' => $row->source_type.'-'.$row->source_id, 'type' => $row->movement_type, 'amount' => $num($row->amount), 'currency' => $row->currency, 'quantity' => $num($row->quantity), 'date' => substr((string) $row->occurred_at, 0, 10), 'notes' => $row->notes];
+        foreach (DB::table('mtn_balance_movements')->where('channel', 'mtn_invoices')->whereBetween('occurred_at', [$date.' 00:00:00', $next.' 00:00:00'])->get() as $row) {
+            $mtnMovements[] = ['id' => $row->source_type.'-'.$row->source_id, 'server_id' => $row->source_type.'-'.$row->source_id, 'channel' => $row->channel, 'type' => $row->movement_type, 'amount' => $num($row->amount), 'currency' => $row->currency, 'quantity' => $num($row->quantity), 'date' => substr((string) $row->occurred_at, 0, 10), 'notes' => $row->notes];
+        }
+        foreach (DB::table('mtn_balance_movements')->where('channel', 'mtn_regular')->whereBetween('occurred_at', [$date.' 00:00:00', $next.' 00:00:00'])->get() as $row) {
+            $mtnRegularMovements[] = ['id' => $row->source_type.'-'.$row->source_id, 'server_id' => $row->source_type.'-'.$row->source_id, 'channel' => $row->channel, 'type' => $row->movement_type, 'amount' => $num($row->amount), 'currency' => $row->currency, 'quantity' => $num($row->quantity), 'date' => substr((string) $row->occurred_at, 0, 10), 'notes' => $row->notes];
         }
 
         $snapshot = [
@@ -1004,6 +1017,7 @@ class DesktopController extends Controller
                 'vouchers' => $vouchers,
                 'invoices' => $invoices,
                 'mtn' => $mtnMovements,
+                'mtnRegular' => $mtnRegularMovements,
                 'shifts' => $shifts,
                 'warehouseTransfers' => $transfers,
             ],

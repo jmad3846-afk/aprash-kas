@@ -315,6 +315,7 @@ class SyncApiService {
     List<Map<String, dynamic>> warehouses = const [],
     List<Map<String, dynamic>> prices = const [],
     List<Map<String, dynamic>> cashboxes = const [],
+    List<Map<String, dynamic>> vehicles = const [],
   }) =>
       _request('POST', '/sync/reference', body: {
         'parties': parties,
@@ -322,5 +323,6 @@ class SyncApiService {
         'warehouses': warehouses,
         'prices': prices,
         'cashboxes': cashboxes,
+        'vehicles': vehicles,
       });
 }

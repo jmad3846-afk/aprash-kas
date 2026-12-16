@@ -125,7 +125,7 @@ class _ProfitIncomeScreenState extends State<ProfitIncomeScreen> {
         vars,
       ),
       widget.db.rows(
-        "SELECT source_type,movement_type,COUNT(*) n,COALESCE(SUM(amount),0) amount FROM mtn_balance_movements WHERE currency=? AND date(occurred_at) BETWEEN ? AND ? GROUP BY source_type,movement_type",
+        "SELECT channel,source_type,movement_type,COUNT(*) n,COALESCE(SUM(amount),0) amount FROM mtn_balance_movements WHERE currency=? AND date(occurred_at) BETWEEN ? AND ? GROUP BY channel,source_type,movement_type",
         vars,
       ),
       widget.db.rows(
@@ -160,13 +160,13 @@ class _ProfitIncomeScreenState extends State<ProfitIncomeScreen> {
     final revenueLines = <_IncomeLine>[
       line('فواتير البيع والمرتجعات', first(results[0])),
       ...results[1].map((row) => line('${row['label']}', row)),
-      ...results[2].map((row) => line('إيرادات MTN • ${row['label']}', row)),
+      ...results[2].map((row) => line('إيرادات MTN العادي • ${row['label']}', row)),
     ];
     final expenseLines = <_IncomeLine>[
       line('تكلفة البضاعة المباعة بعد المرتجعات', first(results[3])),
       ...results[4].map((row) => line('${row['label']}', row)),
       line('استهلاك المخزون المسجل كمصروف', first(results[5])),
-      ...results[6].map((row) => line('مصروفات MTN • ${row['label']}', row)),
+      ...results[6].map((row) => line('مصروفات MTN العادي • ${row['label']}', row)),
     ];
     final cashInflows = <_IncomeLine>[
       line('سندات القبض • تحصيلات', first(results[8]),
@@ -186,8 +186,20 @@ class _ProfitIncomeScreenState extends State<ProfitIncomeScreen> {
     for (final row in results[7]) {
       final source = '${row['source_type']}';
       final type = '${row['movement_type']}';
+      final channel = '${row['channel'] ?? 'mtn_invoices'}';
       final rowLine = line;
-      if (source == 'topup') {
+      if (channel == 'mtn_regular' && source == 'voucher') {
+        expenseLines.add(rowLine('مصروف MTN العادي • سند معتمد', row));
+      } else if (channel == 'mtn_regular' && source == 'invoice') {
+        final isReturn = type.contains('إرجاع') || type.toLowerCase().contains('return');
+        revenueLines.add(_IncomeLine(
+          isReturn ? 'مرتجعات MTN العادي' : 'فواتير MTN العادي',
+          _incomeNum(row['amount']) * (isReturn ? -1 : 1),
+          _incomeId(row['n']) ?? 0,
+        ));
+      } else if (channel != 'mtn_invoices') {
+        continue;
+      } else if (source == 'topup') {
         cashInflows.add(rowLine('تعبئة رصيد MTN فواتير', row,
             included: false,
             note: 'إضافة رصيد للصندوق وصفحة MTN؛ ليست إيراداً تشغيلياً.'));

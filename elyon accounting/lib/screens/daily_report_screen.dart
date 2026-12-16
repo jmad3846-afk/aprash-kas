@@ -277,6 +277,7 @@ class _DailyReportScreenState extends ConsumerState<DailyReportScreen> {
     'salesInvoices': 'فواتير البيع',
     'generalInvoices': 'الفواتير العامة',
     'mtnInvoices': 'فواتير MTN',
+    'mtnRegular': 'حركات MTN العادي',
     'mtnReturns': 'مرتجعات MTN',
     'mtnExpenses': 'مصاريف MTN',
     'otherInvoices': 'سائر الفواتير والحركات',

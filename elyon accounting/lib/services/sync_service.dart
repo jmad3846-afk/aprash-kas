@@ -371,6 +371,15 @@ class SyncService {
           : <String, dynamic>{};
       final stamp =
           '${invoice['invoice_date'] ?? invoice['created_at'] ?? DateTime.now().toIso8601String()}';
+      final vehicleName = invoice['vehicle_name']?.toString() ??
+          account['station_name']?.toString();
+      final movementChannel = invoice['channel']?.toString() ??
+          (account['role'] == 'mtn_driver' ? 'mtn_regular' : 'mtn_invoices');
+      final vehicleRows = vehicleName == null || vehicleName.trim().isEmpty
+          ? const <Map<String, Object?>>[]
+          : await db.rows(
+              'SELECT id FROM mtn_vehicles WHERE channel=? AND name=? ORDER BY id LIMIT 1',
+              [Variable(movementChannel), Variable(vehicleName)]);
       final localId = serverId;
       await db.transaction(() async {
         await db.recordMtnBalanceMovement(
@@ -384,7 +393,10 @@ class SyncService {
           unitPrice: total / quantity,
           accountId: _integer(account['id']),
           driverName: '${account['name'] ?? 'حساب موبايل'}',
-          vehicleName: account['station_name']?.toString(),
+          vehicleName: vehicleName,
+          vehicleId:
+              vehicleRows.isEmpty ? null : _integer(vehicleRows.first['id']),
+          channel: movementChannel,
           notes: _movementNotes(invoice),
         );
         await db.recordSyncApproval(
@@ -422,6 +434,19 @@ class SyncService {
         ? '${accountInfo['name'] ?? 'حساب موبايل'}'
         : '${accountInfo['name'] ?? 'حساب موبايل'} — ${accountInfo['station_name']}';
     final distributionDriver = accountRole == 'distribution_driver';
+    final vehicleName = invoice['vehicle_name']?.toString() ??
+        accountInfo['station_name']?.toString();
+    final vehicleChannel = '${invoice['vehicle_channel'] ?? invoice['channel'] ?? (distributionDriver ? 'distribution' : '')}';
+    final vehicleRows = vehicleName == null || vehicleName.trim().isEmpty
+        ? const <Map<String, Object?>>[]
+        : await db.rows(
+            "SELECT id FROM mtn_vehicles WHERE channel=? AND name=? ORDER BY id LIMIT 1",
+            [
+                Variable(vehicleChannel),
+                Variable(vehicleName),
+              ]);
+    final localVehicleId =
+        vehicleRows.isEmpty ? null : _integer(vehicleRows.first['id']);
     final deferWalletCash = accountRole == 'worker' ||
         distributionDriver ||
         accountRole == 'station';
@@ -462,6 +487,9 @@ class SyncService {
         items: items,
         discount: 0,
         sourceAccount: sourceAccount,
+        vehicleId: localVehicleId,
+        vehicleName: vehicleName,
+        channelScope: invoice['channel']?.toString(),
       );
       localId = await _latestId('invoices');
       await db.recordSyncApproval(
@@ -477,7 +505,8 @@ class SyncService {
           serverId: serverId,
           accountId: _integer(accountInfo['id']) ?? 0,
           driverName: '${accountInfo['name'] ?? 'سائق التوزيع'}',
-          vehicleName: accountInfo['station_name'] as String?,
+          vehicleName: vehicleName,
+          vehicleId: localVehicleId,
           operationType:
               invoice['type'] == 'sale' ? 'فاتورة بيع' : 'فاتورة شراء',
           occurredAt:
@@ -644,12 +673,22 @@ class SyncService {
           final warehouse = voucher['warehouse'] is Map
               ? Map<String, dynamic>.from(voucher['warehouse'] as Map)
               : <String, dynamic>{};
+          final vehicleName = voucher['vehicle_name']?.toString() ??
+              accountInfo['station_name']?.toString();
+          final localVehicleRows = vehicleName == null
+              ? const <Map<String, Object?>>[]
+              : await db.rows(
+                  "SELECT id FROM mtn_vehicles WHERE channel='distribution' AND name=? ORDER BY id LIMIT 1",
+                  [Variable(vehicleName)]);
           await db.recordDistributionDriverOperation(
             serverType: serverType,
             serverId: serverId,
             accountId: _integer(accountInfo['id']) ?? 0,
             driverName: '${accountInfo['name'] ?? 'سائق التوزيع'}',
-            vehicleName: accountInfo['station_name'] as String?,
+            vehicleName: vehicleName,
+            vehicleId: localVehicleRows.isEmpty
+                ? null
+                : _integer(localVehicleRows.first['id']),
             operationType: switch (type) {
               'expense' => inventoryExpense ? 'مصروف لترات' : 'مصروف عام',
               'receipt' => 'سند قبض',
@@ -986,13 +1025,23 @@ class SyncService {
         final shift = transfer['shift'] is Map
             ? Map<String, dynamic>.from(transfer['shift'] as Map)
             : <String, dynamic>{};
+        final vehicleName = shift['vehicle_name']?.toString() ??
+            account['station_name']?.toString();
+        final localVehicleRows = vehicleName == null
+            ? const <Map<String, Object?>>[]
+            : await db.rows(
+                "SELECT id FROM mtn_vehicles WHERE channel='distribution' AND name=? ORDER BY id LIMIT 1",
+                [Variable(vehicleName)]);
         await db.recordDistributionDriverOperation(
           serverType: 'warehouse_transfer',
           serverId: serverId,
           accountId: _integer(account['id']) ?? 0,
           driverName:
               '${account['name'] ?? shift['worker_name'] ?? 'سائق التوزيع'}',
-          vehicleName: account['station_name'] as String?,
+          vehicleName: vehicleName,
+          vehicleId: localVehicleRows.isEmpty
+              ? null
+              : _integer(localVehicleRows.first['id']),
           operationType: 'نقل بين المستودعات',
           occurredAt: transfer['occurred_at']?.toString(),
           reference: 'نقل #$serverId',
@@ -1548,6 +1597,8 @@ class SyncService {
     final warehouses = await db.rows('SELECT * FROM warehouses ORDER BY name');
     final prices = await db.rows('SELECT * FROM warehouse_product_prices');
     final cashboxes = await db.rows('SELECT * FROM cashboxes ORDER BY name');
+    final vehicles = await db.rows(
+        'SELECT id,name,plate,channel FROM mtn_vehicles ORDER BY channel,name');
 
     final parties = persons.map((p) {
       final type = _mapPersonType('${p['type']}');
@@ -1626,6 +1677,15 @@ class SyncService {
       warehouses: warehousePayload,
       prices: pricePayload,
       cashboxes: cashboxPayload,
+      vehicles: vehicles
+          .map((v) => <String, dynamic>{
+                'id': _integer(v['id']),
+                'external_id': 'desktop_vehicle_${v['id']}',
+                'name': '${v['name']}',
+                'plate': v['plate']?.toString(),
+                'channel': v['channel']?.toString() ?? 'mtn_invoices',
+              })
+          .toList(),
     );
     return ReferenceSyncResult(
       partiesSent: _integer(data['parties_received']) ?? parties.length,

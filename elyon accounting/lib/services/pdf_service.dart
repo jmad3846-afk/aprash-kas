@@ -1815,8 +1815,10 @@ class PdfService {
     final header = await _centerHeader(center, font);
     final rows = movements.map((movement) {
       final type = '${movement['movement_type'] ?? ''}';
-      final positive = type == 'topup' || type == 'تعبئة رصيد' ||
-          type == 'mtn_return' || type == 'فاتورة إرجاع MTN';
+      final positive = type == 'topup' ||
+          type == 'تعبئة رصيد' ||
+          type == 'mtn_return' ||
+          type == 'فاتورة إرجاع MTN';
       final amount = _safeDouble(movement['amount']);
       return <String>[
         _dateOnly(movement['occurred_at']),
@@ -1830,10 +1832,13 @@ class PdfService {
           if ('${row['currency']}' != currency) return sum;
           final type = '${row['movement_type'] ?? ''}';
           final amount = _safeDouble(row['amount']);
-          return sum + ((type == 'topup' || type == 'تعبئة رصيد' ||
-                  type == 'mtn_return' || type == 'فاتورة إرجاع MTN')
-              ? amount
-              : -amount);
+          return sum +
+              ((type == 'topup' ||
+                      type == 'تعبئة رصيد' ||
+                      type == 'mtn_return' ||
+                      type == 'فاتورة إرجاع MTN')
+                  ? amount
+                  : -amount);
         });
     doc.addPage(pw.MultiPage(
       pageFormat: PdfPageFormat.a4,
@@ -1841,32 +1846,50 @@ class PdfService {
       theme: pw.ThemeData.withFont(base: font),
       header: (_) => pw.Column(children: [
         ...header,
-        pw.Text('ام تي ان فواتير • تقرير الحركات', style: _ts(font, size: 15, bold: true)),
+        pw.Text('ام تي ان فواتير • تقرير الحركات',
+            style: _ts(font, size: 15, bold: true)),
         pw.Text('من $from إلى $to', style: _ts(font, size: 10)),
       ]),
       footer: (_) => _centerFooter(center, font),
       build: (_) => [
         pw.SizedBox(height: 10),
         pw.Row(mainAxisAlignment: pw.MainAxisAlignment.spaceAround, children: [
-          pw.Text('صافي رصيد التقرير: ${total('SYP').toStringAsFixed(2)} ل.س', style: _ts(font, bold: true)),
-          pw.Text('${total('USD').toStringAsFixed(2)} USD', style: _ts(font, bold: true)),
+          pw.Text('صافي رصيد التقرير: ${total('SYP').toStringAsFixed(2)} ل.س',
+              style: _ts(font, bold: true)),
+          pw.Text('${total('USD').toStringAsFixed(2)} USD',
+              style: _ts(font, bold: true)),
         ]),
         pw.SizedBox(height: 12),
         pw.Directionality(
           textDirection: pw.TextDirection.rtl,
           child: pw.Table.fromTextArray(
-            headers: const ['التاريخ', 'السائق • المركبة', 'الحركة', 'القيمة', 'البيان'],
+            headers: const [
+              'التاريخ',
+              'السائق • المركبة',
+              'الحركة',
+              'القيمة',
+              'البيان'
+            ],
             data: rows,
-            headerStyle: pw.TextStyle(font: font, fontSize: 8, color: PdfColors.white, fontWeight: pw.FontWeight.bold, fontFallback: _fallback),
-            headerDecoration: const pw.BoxDecoration(color: PdfColor.fromInt(0xff176B87)),
-            cellStyle: pw.TextStyle(font: font, fontSize: 8, fontFallback: _fallback),
+            headerStyle: pw.TextStyle(
+                font: font,
+                fontSize: 8,
+                color: PdfColors.white,
+                fontWeight: pw.FontWeight.bold,
+                fontFallback: _fallback),
+            headerDecoration:
+                const pw.BoxDecoration(color: PdfColor.fromInt(0xff176B87)),
+            cellStyle:
+                pw.TextStyle(font: font, fontSize: 8, fontFallback: _fallback),
             cellAlignment: pw.Alignment.centerRight,
-            border: pw.TableBorder.all(color: const PdfColor.fromInt(0xffDCE4EC), width: .4),
+            border: pw.TableBorder.all(
+                color: const PdfColor.fromInt(0xffDCE4EC), width: .4),
           ),
         ),
       ],
     ));
-    await _showPreview(context, await doc.save(), 'mtn-$from-$to.pdf', 'تقرير حركات MTN');
+    await _showPreview(
+        context, await doc.save(), 'mtn-$from-$to.pdf', 'تقرير حركات MTN');
   }
 
   static Future<void> showDistributionDriverPreview(
@@ -1875,17 +1898,23 @@ class PdfService {
     List<Map<String, Object?>> operations, {
     required String fromDate,
     required String toDate,
+    String reportTitle = 'تقرير سائق التوزيع',
     Map<String, Object?> center = const {},
   }) async {
     final font = await _font();
     final doc = pw.Document();
     final header = await _centerHeader(center, font);
-    final syp = operations.where((r) => r['currency'] == 'SYP').fold<double>(
-        0, (s, r) => s + ((r['amount'] as num?)?.toDouble() ?? 0));
-    final usd = operations.where((r) => r['currency'] == 'USD').fold<double>(
-        0, (s, r) => s + ((r['amount'] as num?)?.toDouble() ?? 0));
-    final liters = operations.fold<double>(
-        0, (s, r) => s + ((r['quantity'] as num?)?.toDouble() ?? 0));
+    double number(Object? value) => value is num
+        ? value.toDouble()
+        : double.tryParse('${value ?? ''}') ?? 0;
+    final syp = operations
+        .where((r) => r['currency'] == 'SYP')
+        .fold<double>(0, (s, r) => s + number(r['amount']));
+    final usd = operations
+        .where((r) => r['currency'] == 'USD')
+        .fold<double>(0, (s, r) => s + number(r['amount']));
+    final liters =
+        operations.fold<double>(0, (s, r) => s + number(r['quantity']));
     pw.Widget table(List<String> headers, List<List<Object?>> data) =>
         pw.Directionality(
           textDirection: pw.TextDirection.rtl,
@@ -1915,7 +1944,7 @@ class PdfService {
       footer: (_) => _centerFooter(center, font),
       build: (_) => [
         ...header,
-        pw.Text('تقرير سائق التوزيع • ${driver['name'] ?? ''}',
+        pw.Text('$reportTitle • ${driver['name'] ?? ''}',
             style: pw.TextStyle(
                 font: font,
                 fontSize: 18,
@@ -1943,6 +1972,7 @@ class PdfService {
         table(
             [
               'التاريخ',
+              'من قام بالعملية',
               'الحركة',
               'المرجع',
               'المبلغ',
@@ -1953,6 +1983,7 @@ class PdfService {
             operations
                 .map((r) => [
                       r['occurred_at'] ?? '',
+                      r['driver_name'] ?? '—',
                       r['operation_type'] ?? '',
                       r['reference'] ?? '',
                       '${r['amount'] ?? 0} ${r['currency'] ?? ''}',
@@ -1965,6 +1996,258 @@ class PdfService {
     ));
     await _showPreview(context, await doc.save(),
         'تقرير-سائق-${driver['name'] ?? 'توزيع'}.pdf', 'تقرير سائق التوزيع');
+  }
+
+  static Future<void> showDistributionVehiclePreview(
+    BuildContext context,
+    Map<String, Object?> vehicle,
+    List<Map<String, Object?>> operations, {
+    required String fromDate,
+    required String toDate,
+    Map<String, Object?> center = const {},
+  }) async {
+    final font = await _font();
+    final doc = pw.Document();
+    final header = await _centerHeader(center, font);
+    final generatedAt = DateTime.now().toIso8601String().replaceFirst('T', ' ').substring(0, 19);
+
+    double number(Object? value) {
+      final parsed = value is num
+          ? value.toDouble()
+          : double.tryParse('${value ?? ''}'.trim().replaceAll(',', ''));
+      return parsed != null && parsed.isFinite ? parsed : 0;
+    }
+
+    String dateText(Object? raw) {
+      final value = '${raw ?? ''}'.trim();
+      if (value.isEmpty) return '—';
+      final parsed = DateTime.tryParse(value);
+      if (parsed != null) {
+        return '${parsed.year.toString().padLeft(4, '0')}-${parsed.month.toString().padLeft(2, '0')}-${parsed.day.toString().padLeft(2, '0')}';
+      }
+      final match = RegExp(r'^\s*(\d{4})[-/](\d{1,2})[-/](\d{1,2})')
+          .firstMatch(value);
+      if (match == null) return '—';
+      final year = int.tryParse(match.group(1)!);
+      final month = int.tryParse(match.group(2)!);
+      final day = int.tryParse(match.group(3)!);
+      if (year == null || month == null || day == null) return '—';
+      return '${year.toString().padLeft(4, '0')}-${month.toString().padLeft(2, '0')}-${day.toString().padLeft(2, '0')}';
+    }
+
+    String readableDetails(Object? raw) {
+      final value = '${raw ?? ''}'.trim();
+      if (value.isEmpty) return '';
+      try {
+        final decoded = jsonDecode(value);
+        if (decoded is Map) {
+          final summary = '${decoded['summary'] ?? ''}'.trim();
+          if (summary.isNotEmpty) return summary;
+          final items = decoded['items'];
+          if (items is List) {
+            final labels = items
+                .whereType<Map>()
+                .map((item) => '${item['name'] ?? item['item_name'] ?? ''}'.trim())
+                .where((label) => label.isNotEmpty)
+                .toList();
+            if (labels.isNotEmpty) return labels.join('، ');
+          }
+        }
+      } catch (_) {}
+      return value;
+    }
+
+    final syp = operations
+        .where((row) => '${row['currency'] ?? ''}'.toUpperCase() == 'SYP')
+        .fold<double>(0, (sum, row) => sum + number(row['amount']));
+    final usd = operations
+        .where((row) => '${row['currency'] ?? ''}'.toUpperCase() == 'USD')
+        .fold<double>(0, (sum, row) => sum + number(row['amount']));
+    final quantity = operations.fold<double>(
+        0, (sum, row) => sum + number(row['quantity']));
+
+    pw.Widget metric(String label, String value, {bool emphasize = false}) =>
+        pw.Expanded(
+          child: pw.Container(
+            padding: const pw.EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+            decoration: pw.BoxDecoration(
+              color: emphasize ? _tealBg : _surface,
+              border: pw.Border.all(
+                  color: emphasize ? _tealBorder : _line, width: .7),
+              borderRadius: pw.BorderRadius.circular(7),
+            ),
+            child: pw.Column(
+              crossAxisAlignment: pw.CrossAxisAlignment.end,
+              children: [
+                pw.Text(label, style: _ts(font, size: 8, color: _muted)),
+                pw.SizedBox(height: 4),
+                pw.Text(value,
+                    style: _ts(font,
+                        size: 12, color: _navy, bold: true)),
+              ],
+            ),
+          ),
+        );
+
+    pw.Widget cell(String value,
+        {bool bold = false, PdfColor color = _ink, bool centered = false}) =>
+        pw.Container(
+          padding: const pw.EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+          alignment: centered ? pw.Alignment.center : pw.Alignment.centerRight,
+          child: pw.Text(value,
+              textAlign: centered ? pw.TextAlign.center : pw.TextAlign.right,
+              style: _ts(font, size: 8.5, color: color, bold: bold)),
+        );
+
+    final tableRows = <pw.TableRow>[
+      pw.TableRow(
+        decoration: const pw.BoxDecoration(color: _navy),
+        children: [
+          cell('التاريخ', bold: true, color: PdfColors.white, centered: true),
+          cell('نوع الحركة / البيان', bold: true, color: PdfColors.white),
+          cell('المنفّذ', bold: true, color: PdfColors.white),
+          cell('الكمية / التفاصيل', bold: true, color: PdfColors.white),
+          cell('القيمة / المبلغ', bold: true, color: PdfColors.white, centered: true),
+        ],
+      ),
+      for (var index = 0; index < operations.length; index++)
+        () {
+          final row = operations[index];
+          final currency = '${row['currency'] ?? ''}'.trim();
+          final amount = number(row['amount']);
+          final movement = <String>[
+            '${row['operation_type'] ?? 'حركة'}'.trim(),
+            if ('${row['reference'] ?? ''}'.trim().isNotEmpty)
+              'المرجع: ${row['reference']}',
+            if ('${row['warehouse_name'] ?? ''}'.trim().isNotEmpty)
+              'المستودع: ${row['warehouse_name']}',
+            if ('${row['notes'] ?? ''}'.trim().isNotEmpty)
+              '${row['notes']}',
+          ].join('\n');
+          final details = <String>[
+            if (number(row['quantity']) != 0)
+              '${number(row['quantity']).toStringAsFixed(3)}',
+            if (readableDetails(row['details_json']).isNotEmpty)
+              readableDetails(row['details_json']),
+            if (number(row['quantity']) == 0 &&
+                '${row['warehouse_name'] ?? ''}'.trim().isNotEmpty)
+              '${row['warehouse_name']}',
+          ].join('\n');
+          return pw.TableRow(
+            decoration: pw.BoxDecoration(
+              color: index.isEven ? PdfColors.white : _surface,
+            ),
+            children: [
+              cell(dateText(row['occurred_at']), centered: true),
+              cell(movement, bold: true),
+              cell('${row['driver_name'] ?? '—'}'),
+              cell(details.isEmpty ? '—' : details, centered: true),
+              cell('${amount.toStringAsFixed(2)}${currency.isEmpty ? '' : ' $currency'}',
+                  bold: true, color: amount < 0 ? _amber : _teal, centered: true),
+            ],
+          );
+        }(),
+    ];
+
+    doc.addPage(pw.MultiPage(
+      pageFormat: PdfPageFormat.a4.landscape,
+      margin: const pw.EdgeInsets.fromLTRB(30, 28, 30, 34),
+      theme: pw.ThemeData.withFont(base: font),
+      textDirection: pw.TextDirection.rtl,
+      footer: (page) => pw.Container(
+        padding: const pw.EdgeInsets.only(top: 7),
+        decoration: const pw.BoxDecoration(
+            border: pw.Border(top: pw.BorderSide(color: _line, width: .6))),
+        child: pw.Row(
+          mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+          children: [
+            pw.Text('تاريخ الإنشاء: $generatedAt',
+                style: _ts(font, size: 7.5, color: _muted)),
+            pw.Text('صفحة ${page.pageNumber} من ${page.pagesCount}',
+                style: _ts(font, size: 7.5, color: _muted)),
+          ],
+        ),
+      ),
+      build: (_) => [
+        ...header,
+        pw.Container(
+          padding: const pw.EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+          decoration: pw.BoxDecoration(
+            color: _navy,
+            border: const pw.Border(right: pw.BorderSide(color: _teal, width: 5)),
+          ),
+          child: pw.Row(
+            mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+            children: [
+              pw.Expanded(
+                child: pw.Column(
+                  crossAxisAlignment: pw.CrossAxisAlignment.end,
+                  children: [
+                    pw.Text('تقرير حركات سيارة التوزيع',
+                        style: _ts(font,
+                            size: 17, color: PdfColors.white, bold: true)),
+                    pw.SizedBox(height: 4),
+                    pw.Text(
+                        'السيارة: ${vehicle['name'] ?? vehicle['vehicle_name'] ?? '—'}${'${vehicle['plate'] ?? ''}'.trim().isEmpty ? '' : ' • ${vehicle['plate']}'}',
+                        style: _ts(font,
+                            size: 10,
+                            color: PdfColor.fromInt(0xffDDE7F0))),
+                  ],
+                ),
+              ),
+              pw.SizedBox(width: 14),
+              pw.Container(
+                padding: const pw.EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                decoration: pw.BoxDecoration(
+                  color: PdfColor.fromInt(0xff30445A),
+                  borderRadius: pw.BorderRadius.circular(6),
+                ),
+                child: pw.Text('الفترة: $fromDate — $toDate',
+                    style: _ts(font, size: 9, color: PdfColors.white, bold: true)),
+              ),
+            ],
+          ),
+        ),
+        pw.SizedBox(height: 13),
+        pw.Row(children: [
+          metric('عدد الحركات', '${operations.length}', emphasize: true),
+          pw.SizedBox(width: 8),
+          metric('إجمالي المبالغ • ليرة سورية', '${syp.toStringAsFixed(2)} SYP'),
+          pw.SizedBox(width: 8),
+          metric('إجمالي المبالغ • دولار', '${usd.toStringAsFixed(2)} USD'),
+          pw.SizedBox(width: 8),
+          metric('إجمالي الكميات', '${quantity.toStringAsFixed(3)}'),
+        ]),
+        pw.SizedBox(height: 15),
+        pw.Table(
+          columnWidths: const {
+            0: pw.FixedColumnWidth(78),
+            1: pw.FlexColumnWidth(2.2),
+            2: pw.FlexColumnWidth(1.25),
+            3: pw.FlexColumnWidth(1.35),
+            4: pw.FixedColumnWidth(112),
+          },
+          border: pw.TableBorder(
+            top: const pw.BorderSide(color: _lineStrong, width: .8),
+            bottom: const pw.BorderSide(color: _lineStrong, width: .8),
+            horizontalInside: const pw.BorderSide(color: _line, width: .55),
+            verticalInside: const pw.BorderSide(color: _line, width: .4),
+          ),
+          children: tableRows,
+        ),
+        if (operations.isEmpty)
+          pw.Container(
+            width: double.infinity,
+            padding: const pw.EdgeInsets.all(18),
+            alignment: pw.Alignment.center,
+            child: pw.Text('لا توجد حركات لهذه السيارة خلال الفترة المحددة',
+                style: _ts(font, size: 10, color: _muted)),
+          ),
+      ],
+    ));
+    await _showPreview(context, await doc.save(),
+        'تقرير-سيارة-توزيع-${vehicle['name'] ?? 'مركبة'}.pdf',
+        'تقرير حركات سيارة التوزيع');
   }
 
   static Future<void> showDailyReportPreview(
@@ -1994,6 +2277,7 @@ class PdfService {
       'salesInvoices': 'فواتير البيع',
       'generalInvoices': 'الفواتير العامة',
       'mtnInvoices': 'فواتير MTN',
+      'mtnRegular': 'حركات MTN العادي',
       'mtnReturns': 'مرتجعات MTN',
       'mtnExpenses': 'مصاريف MTN',
       'otherInvoices': 'سائر الفواتير والحركات',
