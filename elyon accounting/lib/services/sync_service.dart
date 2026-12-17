@@ -349,17 +349,18 @@ class SyncService {
           .whereType<Map>()
           .map((item) => Map<String, dynamic>.from(item))
           .toList();
-      final quantity = rawItems.fold<double>(
-        0,
-        (sum, item) => sum + (_number(item['quantity']) ?? 0),
-      );
-      final total = _number(invoice['total_amount']) ??
-          rawItems.fold<double>(
-              0,
-              (sum, item) =>
-                  sum +
-                  (_number(item['quantity']) ?? 0) *
-                      (_number(item['price']) ?? 0));
+      final currencyCode =
+          '${invoice['currency'] ?? 'SYP'}' == 'USD' ? 'USD' : 'SYP';
+      final items =
+          await _resolveMtnInvoiceItems(invoice, rawItems, currencyCode);
+      final quantity = items.fold<double>(
+          0, (sum, item) => sum + (_number(item['quantity']) ?? 0));
+      final itemsTotal = items.fold<double>(
+          0,
+          (sum, item) =>
+              sum +
+              (_number(item['quantity']) ?? 0) * (_number(item['price']) ?? 0));
+      final total = _number(invoice['total_amount']) ?? itemsTotal;
       if (quantity <= 0 ||
           total <= 0 ||
           !quantity.isFinite ||
@@ -369,48 +370,96 @@ class SyncService {
       final account = invoice['account'] is Map
           ? Map<String, dynamic>.from(invoice['account'] as Map)
           : <String, dynamic>{};
+      final mtnAccountRole = '${account['role'] ?? ''}';
+      final mtnSourceAccount = account['station_name'] == null ||
+              account['station_name'] == account['name']
+          ? '${account['name'] ?? 'حساب موبايل'}'
+          : '${account['name'] ?? 'حساب موبايل'} — ${account['station_name']}';
       final stamp =
           '${invoice['invoice_date'] ?? invoice['created_at'] ?? DateTime.now().toIso8601String()}';
       final vehicleName = invoice['vehicle_name']?.toString() ??
           account['station_name']?.toString();
-      final movementChannel = invoice['channel']?.toString() ??
-          'mtn_invoices';
-      final vehicleRows = vehicleName == null || vehicleName.trim().isEmpty
-          ? const <Map<String, Object?>>[]
-          : await db.rows(
-              'SELECT id FROM mtn_vehicles WHERE channel=? AND name=? ORDER BY id LIMIT 1',
-              [Variable(movementChannel), Variable(vehicleName)]);
-      final localId = serverId;
+      const movementChannel = 'mtn_invoices';
+      final localVehicleId =
+          await _resolveVehicleId(vehicleName, movementChannel);
+      final personId = await _resolvePerson(invoice);
+      final wallet =
+          _walletFor(currencyCode, '${invoice['cashbox'] ?? await cashbox()}');
+      // Keep the invoice financially settled without touching a cashbox: the
+      // MTN balance ledger and shift settlement remain the cash authority.
+      final payments = <Map<String, Object?>>[
+        {
+          'wallet': wallet,
+          'amount': total,
+          'invoice_amount': total,
+          'exchange_rate': null,
+        }
+      ];
+      final kind = invoiceType == 'mtn_return' ? 'مرتجع مبيعات' : 'بيع';
+      final notes = _movementNotes(invoice);
+      int? localId;
       await db.transaction(() async {
+        await db.saveInvoice(
+          kind: kind,
+          person: personId,
+          currency: currencyCode,
+          payments: payments,
+          postPaymentsToCashbox: false,
+          items: items,
+          discount: 0,
+          sourceAccount: mtnSourceAccount,
+          vehicleId: localVehicleId,
+          vehicleName: vehicleName,
+          channelScope: movementChannel,
+        );
+        localId = await _latestId('invoices');
+        await db.recordSyncApproval(
+          serverType: serverType,
+          serverId: serverId,
+          localKind: 'invoice',
+          localId: localId,
+          notes: notes,
+        );
         await db.recordMtnBalanceMovement(
           sourceType: 'invoice',
           sourceId: '$serverId',
           movementType: invoiceType,
           amount: total,
-          currency: '${invoice['currency'] ?? 'SYP'}',
+          currency: currencyCode,
           occurredAt: stamp,
           quantity: quantity,
           unitPrice: total / quantity,
           accountId: _integer(account['id']),
           driverName: '${account['name'] ?? 'حساب موبايل'}',
           vehicleName: vehicleName,
-          vehicleId:
-              vehicleRows.isEmpty ? null : _integer(vehicleRows.first['id']),
+          vehicleId: localVehicleId,
           channel: movementChannel,
-          notes: _movementNotes(invoice),
+          notes: notes,
         );
-        await db.recordSyncApproval(
+        if (mtnAccountRole == 'distribution_driver') {
+          await db.recordDistributionDriverOperation(
             serverType: serverType,
             serverId: serverId,
-            localKind: 'mtn_balance',
-            localId: localId,
-            notes: _movementNotes(invoice));
+            accountId: _integer(account['id']) ?? 0,
+            driverName: '${account['name'] ?? 'سائق التوزيع'}',
+            vehicleName: vehicleName,
+            vehicleId: localVehicleId,
+            operationType: invoiceType == 'mtn_return' ? 'مرتجع' : 'فاتورة بيع',
+            occurredAt: stamp,
+            reference: 'فاتورة #$serverId',
+            amount: total,
+            currency: currencyCode,
+            notes: notes,
+            detailsJson: jsonEncode({'summary': kind, 'items': items}),
+          );
+        }
       });
       await _confirmWithServer(serverType, serverId);
       await db.clearPendingServerEdit(serverType, serverId);
+      await _publishPartyBalances();
       return invoiceType == 'mtn_sale'
-          ? 'تم اعتماد فاتورة MTN.'
-          : 'تم اعتماد فاتورة إرجاع MTN.';
+          ? 'تم اعتماد فاتورة MTN وتهجيرها إلى فواتير المبيعات.'
+          : 'تم اعتماد فاتورة إرجاع MTN وتهجيرها إلى المرتجعات.';
     }
     final kind = _mapInvoiceKind('${invoice['type']}');
     final currencyCode = '${invoice['currency'] ?? await currency()}';
@@ -565,12 +614,27 @@ class SyncService {
 
     int? localId;
     String localKind;
+    final mtnVehicleName = voucher['vehicle_name']?.toString() ??
+        accountInfo['station_name']?.toString();
+    final mtnVehicleId = await _resolveVehicleId(mtnVehicleName, 'mtn_invoices');
 
     await db.transaction(() async {
       if (mtnExpense) {
         if (amount <= 0 || !amount.isFinite) {
           throw SyncApiException('قيمة مصروف MTN غير صالحة.');
         }
+        final expenseCategory =
+            await db.ensureExpenseCategory('مصروف MTN فواتير');
+        await db.saveExpense(
+          category: expenseCategory,
+          amount: amount,
+          currency: currencyCode,
+          memo: notes.isEmpty ? 'مصروف MTN فواتير' : notes,
+          cashbox: wallet,
+          sourceAccount: sourceAccount,
+          postCashMovement: false,
+        );
+        localId = await _latestId('expenses');
         await db.recordMtnBalanceMovement(
           sourceType: 'voucher',
           sourceId: '$serverId',
@@ -581,25 +645,27 @@ class SyncService {
               '${voucher['voucher_date'] ?? voucher['created_at'] ?? DateTime.now().toIso8601String()}',
           accountId: _integer(accountInfo['id']),
           driverName: '${accountInfo['name'] ?? 'سائق ام تي ان'}',
-          vehicleName: accountInfo['station_name']?.toString(),
+          vehicleName: mtnVehicleName,
+          vehicleId: mtnVehicleId,
+          channel: 'mtn_invoices',
           notes: notes,
         );
-        localKind = 'mtn_balance';
-        localId = serverId;
+        localKind = 'expense';
+        await db.recordSyncApproval(
+          serverType: serverType,
+          serverId: serverId,
+          localKind: localKind,
+          localId: localId,
+          notes: notes,
+        );
       } else {
         switch (type) {
           case 'expense':
             final category =
                 await db.ensureExpenseCategory(mobileExpenseCategory);
             if (inventoryExpense) {
-              final candidates =
-                  await db.rows('SELECT id,name FROM warehouses');
-              final match = candidates.where((row) {
-                return '${row['name'] ?? ''}'.trim() ==
-                    '${voucher['warehouse'] is Map ? (voucher['warehouse'] as Map)['name'] ?? '' : ''}'
-                        .trim();
-              }).firstOrNull;
-              final localWarehouseId = _integer(match?['id']);
+              final localWarehouseId =
+                  await _resolveVoucherWarehouseId(voucher);
               final quantity = _number(voucher['quantity']);
               if (localWarehouseId == null ||
                   quantity == null ||
@@ -612,7 +678,7 @@ class SyncService {
                 warehouseId: localWarehouseId,
                 quantity: quantity,
                 currency: currencyCode,
-                memo: notes,
+                memo: notes.isEmpty ? 'مصروف مخزون' : notes,
               );
             } else {
               await db.saveExpense(
@@ -1200,6 +1266,188 @@ class SyncService {
     }
     // سند بدون طرف → الطرف الافتراضي
     return db.ensurePerson(defaultPersonName);
+  }
+
+  Future<int?> _resolveVehicleId(String? name, String channel) async {
+    final trimmed = name?.trim() ?? '';
+    if (trimmed.isEmpty) return null;
+    final exact = await db.rows(
+      'SELECT id FROM mtn_vehicles WHERE channel=? AND name=? ORDER BY id LIMIT 1',
+      [Variable(channel), Variable(trimmed)],
+    );
+    if (exact.isNotEmpty) return _integer(exact.first['id']);
+    final any = await db.rows(
+      'SELECT id FROM mtn_vehicles WHERE name=? ORDER BY id LIMIT 1',
+      [Variable(trimmed)],
+    );
+    if (any.isNotEmpty) return _integer(any.first['id']);
+    return null;
+  }
+
+  Future<int?> _localWarehouseIdFromValue(Object? raw) async {
+    if (raw == null) return null;
+    final value = raw.toString().trim();
+    if (value.isEmpty) return null;
+    final prefixed = RegExp(r'^desktop_warehouse_(\d+)$').firstMatch(value);
+    final localId = prefixed != null
+        ? int.tryParse(prefixed.group(1)!)
+        : int.tryParse(value);
+    if (localId != null) {
+      final rows = await db.rows(
+        'SELECT id FROM warehouses WHERE id=? LIMIT 1',
+        [Variable(localId)],
+      );
+      if (rows.isNotEmpty) return _integer(rows.first['id']);
+    }
+    final byName = await db.rows(
+      'SELECT id FROM warehouses WHERE TRIM(name)=? LIMIT 1',
+      [Variable(value)],
+    );
+    if (byName.isNotEmpty) return _integer(byName.first['id']);
+    return null;
+  }
+
+  Future<int?> _resolveVoucherWarehouseId(Map<String, dynamic> voucher) async {
+    final warehouse = voucher['warehouse'] is Map
+        ? Map<String, dynamic>.from(voucher['warehouse'] as Map)
+        : <String, dynamic>{};
+    for (final candidate in [
+      warehouse['external_id'],
+      warehouse['id'],
+      voucher['warehouse_id'],
+      warehouse['name'],
+    ]) {
+      final id = await _localWarehouseIdFromValue(candidate);
+      if (id != null) return id;
+    }
+    return null;
+  }
+
+  /// Resolve MTN sale/return items. MTN items may not carry a warehouse id in
+  /// older queued payloads, so fall back to the item/invoice warehouse refs,
+  /// linked product warehouse, or the first active warehouse.
+  Future<List<Map<String, Object?>>> _resolveMtnInvoiceItems(
+    Map<String, dynamic> invoice,
+    List<Map<String, dynamic>> rawItems,
+    String currencyCode,
+  ) async {
+    if (rawItems.isEmpty) {
+      throw SyncApiException('الفاتورة بدون بنود — لا يمكن اعتمادها.');
+    }
+    final costColumn = currencyCode == 'USD' ? 'cost_usd' : 'cost_syp';
+    final result = <Map<String, Object?>>[];
+    for (final item in rawItems) {
+      final itemName = '${item['item_name'] ?? 'مادة'}';
+      final quantity = _number(item['quantity']) ?? 1;
+      final unitPrice =
+          (currencyCode == 'USD' ? _number(item['unit_price_usd']) : null) ??
+              _number(item['unit_price']) ??
+              _number(item['price']) ??
+              0;
+      int? warehouseId;
+      for (final candidate in [
+        item['warehouse_external_key'],
+        item['warehouse_external_id'],
+        item['warehouse_name'],
+        invoice['warehouse_external_id'],
+        invoice['warehouse_external_key'],
+        invoice['warehouse_name'],
+      ]) {
+        warehouseId = await _localWarehouseIdFromValue(candidate);
+        if (warehouseId != null) break;
+      }
+
+      Map<String, Object?>? warehouseRow;
+      if (warehouseId != null) {
+        final rows = await db.rows(
+            'SELECT * FROM warehouses WHERE id=? LIMIT 1', [Variable(warehouseId)]);
+        if (rows.isNotEmpty) warehouseRow = rows.first;
+      }
+
+      int? productId;
+      final itemExternalId = '${item['item_external_id'] ?? ''}';
+      const itemPrefix = 'desktop_item_';
+      if (itemExternalId.startsWith(itemPrefix)) {
+        final localId =
+            int.tryParse(itemExternalId.substring(itemPrefix.length));
+        if (localId != null) {
+          final rows = await db.rows(
+              'SELECT id FROM products WHERE id=? LIMIT 1', [Variable(localId)]);
+          if (rows.isNotEmpty) productId = _integer(rows.first['id']);
+        }
+      }
+      if (productId == null && itemName.trim().isNotEmpty) {
+        final product = await db.findProductByName(itemName.trim());
+        productId = _integer(product?['id']);
+      }
+      if (productId == null && warehouseRow != null) {
+        productId = _integer(warehouseRow['product_id']);
+      }
+      if (productId == null && warehouseId != null) {
+        final stockProduct = await db.rows(
+          'SELECT product_id AS id FROM warehouse_product_stock WHERE warehouse_id=? ORDER BY product_id LIMIT 1',
+          [Variable(warehouseId)],
+        );
+        if (stockProduct.isNotEmpty) {
+          productId = _integer(stockProduct.first['id']);
+        }
+      }
+      if (warehouseId != null && productId != null) {
+        final linked = await db.rows(
+          'SELECT w.id FROM warehouses w WHERE w.id=? AND '
+          '(w.product_id=? OR EXISTS(SELECT 1 FROM warehouse_product_stock s WHERE s.warehouse_id=w.id AND s.product_id=?) '
+          'OR EXISTS(SELECT 1 FROM warehouse_product_prices p WHERE p.warehouse_id=w.id AND p.product_id=?))',
+          [
+            Variable(warehouseId),
+            Variable(productId),
+            Variable(productId),
+            Variable(productId),
+          ],
+        );
+        if (linked.isEmpty) {
+          final warehouseProduct = _integer(warehouseRow?['product_id']);
+          if (warehouseProduct != null) productId = warehouseProduct;
+        }
+      }
+      if (productId != null && warehouseId == null) {
+        final linked = await db.rows(
+          'SELECT id FROM warehouses WHERE product_id=? ORDER BY id LIMIT 1',
+          [Variable(productId)],
+        );
+        if (linked.isNotEmpty) warehouseId = _integer(linked.first['id']);
+      }
+      if (warehouseId == null) {
+        final fallback = await db.rows(
+          'SELECT * FROM warehouses ORDER BY (approved=1) DESC, id ASC LIMIT 1',
+        );
+        if (fallback.isNotEmpty) {
+          warehouseRow = fallback.first;
+          warehouseId = _integer(warehouseRow['id']);
+          productId ??= _integer(warehouseRow['product_id']);
+        }
+      }
+      if (warehouseId == null || productId == null) {
+        throw SyncApiException(
+            'لا يوجد مستودع أو مادة محلية مرتبطة بحركة MTN "$itemName".');
+      }
+      final productRows = await db.rows(
+          'SELECT name,$costColumn FROM products WHERE id=? LIMIT 1',
+          [Variable(productId)]);
+      if (productRows.isEmpty) {
+        throw SyncApiException('المادة "$itemName" غير موجودة محلياً.');
+      }
+      final productCost = _number(productRows.first[costColumn]) ?? 0;
+      final cost = productCost > 0 ? productCost : unitPrice;
+      result.add({
+        'product': productId,
+        'warehouse': warehouseId,
+        'name': '${productRows.first['name'] ?? itemName}',
+        'quantity': quantity,
+        'price': unitPrice,
+        'cost': cost,
+      });
+    }
+    return result;
   }
 
   /// يحل بنود الفاتورة إلى منتجات محلية.

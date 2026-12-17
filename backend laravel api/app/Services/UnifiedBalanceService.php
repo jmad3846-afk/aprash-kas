@@ -212,8 +212,8 @@ class UnifiedBalanceService
                 'sale_usd' => (float) ($line->sale_price_usd ?? 0),
             ];
             $direction = match ($line->type) {
-                'sale', 'purchase_return' => -1.0,
-                'purchase', 'sale_return' => 1.0,
+                'sale', 'mtn_sale', 'purchase_return' => -1.0,
+                'purchase', 'sale_return', 'mtn_return' => 1.0,
                 default => 0.0,
             };
             $item['quantity'] += $direction * (float) $line->quantity;

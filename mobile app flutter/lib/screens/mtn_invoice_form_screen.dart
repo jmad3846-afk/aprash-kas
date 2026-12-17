@@ -4,6 +4,7 @@ import 'package:uuid/uuid.dart';
 
 import '../models/movement.dart';
 import '../models/vehicle.dart';
+import '../models/warehouse.dart';
 import '../services/local_db.dart';
 import '../state/app_controller.dart';
 
@@ -22,6 +23,7 @@ class _MtnInvoiceFormScreenState extends State<MtnInvoiceFormScreen> {
   final _notes = TextEditingController();
   bool _saving = false;
   Vehicle? _vehicle;
+  Warehouse? _warehouse;
 
   @override
   void initState() {
@@ -61,9 +63,11 @@ class _MtnInvoiceFormScreenState extends State<MtnInvoiceFormScreen> {
       items: [MovementItem(
         itemName: 'رصيد MTN', quantity: quantity, unit: 'وحدة',
         unitPrice: price, total: quantity * price,
+        warehouseExternalId: _warehouse?.id,
       )],
       totalAmount: quantity * price,
       currency: 'SYP',
+      warehouseId: _warehouse?.id,
       notes: _notes.text.trim().isEmpty ? null : _notes.text.trim(),
       date: day,
       createdAt: now.toIso8601String(),
@@ -88,6 +92,29 @@ class _MtnInvoiceFormScreenState extends State<MtnInvoiceFormScreen> {
     final controller = context.watch<AppController>();
     final workerInvoice = controller.user?.role == 'worker';
     final vehicles = LocalDb.getVehicles(channel: 'mtn_invoices');
+    final assigned = controller.user?.assignedWarehouseIds ?? const <String>[];
+    final allWarehouses = LocalDb.getWarehouses()
+        .where((warehouse) => warehouse.isActive)
+        .toList();
+    final assignedWarehouses = assigned.isEmpty
+        ? allWarehouses
+        : allWarehouses
+            .where((warehouse) =>
+                assigned.contains(warehouse.id.toString()) ||
+                assigned.contains(warehouse.uniqueKey) ||
+                (warehouse.externalId != null &&
+                    assigned.contains(warehouse.externalId)))
+            .toList();
+    final warehouses = assignedWarehouses.isEmpty
+        ? allWarehouses
+        : assignedWarehouses;
+    if (_warehouse != null &&
+        !warehouses.any((w) => w.uniqueKey == _warehouse!.uniqueKey)) {
+      _warehouse = null;
+    }
+    if (_warehouse == null && warehouses.isNotEmpty) {
+      _warehouse = warehouses.first;
+    }
     return Scaffold(
     appBar: AppBar(title: Text(widget.type == 'mtn_return' ? 'فاتورة إرجاع ام تي ان' : 'فاتورة ام تي ان')),
     body: Form(
@@ -111,6 +138,28 @@ class _MtnInvoiceFormScreenState extends State<MtnInvoiceFormScreen> {
             ),
           const SizedBox(height: 14),
         ],
+        DropdownButtonFormField<int>(
+          value: warehouses.any((w) => w.id == _warehouse?.id)
+              ? _warehouse?.id
+              : null,
+          decoration: const InputDecoration(labelText: 'المستودع'),
+          items: warehouses
+              .map((w) => DropdownMenuItem<int>(
+                    value: w.id,
+                    child: Text('${w.name} • ${w.type}'),
+                  ))
+              .toList(),
+          onChanged: (id) => setState(() => _warehouse =
+              warehouses.where((w) => w.id == id).firstOrNull),
+          validator: (_) => _warehouse == null ? 'اختيار المستودع مطلوب' : null,
+        ),
+        if (warehouses.isEmpty)
+          const Padding(
+            padding: EdgeInsets.only(top: 6),
+            child: Text('لا توجد مستودعات متاحة. حدّث المزامنة أولاً.',
+                style: TextStyle(color: Colors.deepOrange)),
+          ),
+        const SizedBox(height: 14),
         TextFormField(controller: _quantity, keyboardType: const TextInputType.numberWithOptions(decimal: true), decoration: InputDecoration(labelText: widget.type == 'mtn_return' ? 'كمية الإرجاع (لتر)' : 'الكمية'), validator: _positive),
         const SizedBox(height: 14),
         TextFormField(controller: _price, keyboardType: const TextInputType.numberWithOptions(decimal: true), decoration: const InputDecoration(labelText: 'سعر الليتر (ل.س)'), validator: _positive),

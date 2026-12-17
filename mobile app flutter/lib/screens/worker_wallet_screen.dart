@@ -225,12 +225,20 @@ class _WorkerWalletScreenState extends State<WorkerWalletScreen> {
     final fromCode = '${result['from']}';
     final toCode = '${result['to']}';
     final occurredAt = DateTime.now().toIso8601String();
+    final rawAmount = result['amount'];
+    final transferAmount = rawAmount is num
+        ? rawAmount.toDouble()
+        : num.tryParse('$rawAmount')?.toDouble() ?? 0;
+    final rawConverted = result['converted'];
+    final convertedAmount = rawConverted is num
+        ? rawConverted.toDouble()
+        : num.tryParse('$rawConverted')?.toDouble() ?? 0;
     final entries = <Map<String, dynamic>>[
       {
         'uuid': const Uuid().v4(),
         'cashbox_code': fromCode,
         'currency': result['from_currency'],
-        'amount': -(result['amount'] as double),
+        'amount': -transferAmount,
         'kind': 'wallet_transfer_out',
         'reference': transferId,
         'memo':
@@ -242,7 +250,7 @@ class _WorkerWalletScreenState extends State<WorkerWalletScreen> {
         'uuid': const Uuid().v4(),
         'cashbox_code': toCode,
         'currency': result['to_currency'],
-        'amount': result['converted'],
+        'amount': convertedAmount,
         'kind': 'wallet_transfer_in',
         'reference': transferId,
         'memo':

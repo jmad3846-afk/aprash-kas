@@ -13,7 +13,7 @@ num? _databaseNum(Object? value) => value is num
 class AppDatabase extends _$AppDatabase {
   AppDatabase() : super(driftDatabase(name: 'elyon_accounting'));
   @override
-  int get schemaVersion => 38;
+  int get schemaVersion => 39;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -534,6 +534,71 @@ class AppDatabase extends _$AppDatabase {
                 (CASE WHEN cashbox LIKE 'SHAM%' THEN 'SHAM_' ELSE 'GENERAL_' END) || (CASE WHEN cashbox LIKE '%USD%' OR currency='USD' THEN 'USD' ELSE 'SYP' END),
                 CASE WHEN currency='USD' THEN 'USD' ELSE 'SYP' END, amount, created_at, created_at
               FROM cash_movements
+            ''');
+          }
+          if (from < 39) {
+            // Backfill native revenues/expenses from MTN ledger rows recorded by
+            // older versions so native screens and the income summary stay a
+            // single source of truth without double counting.
+            await customStatement(
+                "INSERT OR IGNORE INTO revenue_categories(name) VALUES('إيراد تعبئة رصيد MTN')");
+            await customStatement(
+                "INSERT OR IGNORE INTO revenue_categories(name) VALUES('إيراد مخزون')");
+            await customStatement(
+                "INSERT OR IGNORE INTO revenue_categories(name) VALUES('إيراد عام')");
+            await customStatement(
+                "INSERT OR IGNORE INTO expense_categories(name,is_default) VALUES('مصروف MTN فواتير',0)");
+            await customStatement('''
+              INSERT OR IGNORE INTO revenue_categories(name)
+              SELECT DISTINCT TRIM(name) FROM mtn_revenue_categories
+              WHERE name IS NOT NULL AND TRIM(name)<>''
+            ''');
+            await customStatement('''
+              INSERT INTO revenues(amount,currency,memo,created_at,category_id)
+              SELECT m.amount,m.currency,'MTN • تعبئة رصيد • ' || COALESCE(m.notes,''),m.occurred_at,
+                (SELECT id FROM revenue_categories WHERE name='إيراد تعبئة رصيد MTN' LIMIT 1)
+              FROM mtn_balance_movements m
+              WHERE m.source_type='topup' AND m.amount>0
+                AND NOT EXISTS (
+                  SELECT 1 FROM revenues r WHERE r.currency=m.currency AND ABS(r.amount-m.amount)<0.000001
+                    AND COALESCE(r.memo,'') LIKE 'MTN • تعبئة رصيد%'
+                    AND substr(COALESCE(r.created_at,''),1,10)=substr(COALESCE(m.occurred_at,''),1,10)
+                )
+            ''');
+            await customStatement('''
+              INSERT INTO expenses(category_id,amount,currency,memo,created_at)
+              SELECT (SELECT id FROM expense_categories WHERE name='مصروف MTN فواتير' LIMIT 1),
+                m.amount,m.currency,'MTN • ' || COALESCE(m.notes,''),m.occurred_at
+              FROM mtn_balance_movements m
+              WHERE m.source_type='desktop_invoice_expense' AND m.amount>0
+                AND NOT EXISTS (
+                  SELECT 1 FROM expenses e WHERE e.currency=m.currency AND ABS(e.amount-m.amount)<0.000001
+                    AND COALESCE(e.memo,'') LIKE 'MTN • %'
+                    AND substr(COALESCE(e.created_at,''),1,10)=substr(COALESCE(m.occurred_at,''),1,10)
+                )
+            ''');
+            await customStatement('''
+              INSERT INTO revenues(amount,currency,memo,created_at,category_id)
+              SELECT r.amount,r.currency,'MTN • ' || COALESCE(r.memo,''),r.created_at,
+                COALESCE((SELECT id FROM revenue_categories WHERE name=c.name LIMIT 1),
+                  (SELECT id FROM revenue_categories WHERE name='إيراد عام' LIMIT 1))
+              FROM mtn_revenues r LEFT JOIN mtn_revenue_categories c ON c.id=r.category_id
+              WHERE r.amount<>0 AND NOT EXISTS (
+                SELECT 1 FROM revenues x WHERE x.currency=r.currency AND ABS(x.amount-r.amount)<0.000001
+                  AND COALESCE(x.memo,'') LIKE 'MTN • %'
+                  AND substr(COALESCE(x.created_at,''),1,10)=substr(COALESCE(r.created_at,''),1,10)
+              )
+            ''');
+            await customStatement('''
+              INSERT INTO revenues(amount,currency,memo,created_at,category_id)
+              SELECT r.amount,r.currency,COALESCE(r.memo,''),r.created_at,
+                (SELECT id FROM revenue_categories WHERE name='إيراد مخزون' LIMIT 1)
+              FROM mtn_revenues r
+              WHERE r.movement_type='مخزون'
+                AND NOT EXISTS (
+                  SELECT 1 FROM revenues x WHERE COALESCE(x.memo,'')='مخزون • ' || COALESCE(r.memo,'')
+                    AND substr(COALESCE(x.created_at,''),1,10)=substr(COALESCE(r.created_at,''),1,10)
+                )
             ''');
           }
         },
@@ -1980,6 +2045,10 @@ class AppDatabase extends _$AppDatabase {
           'INSERT INTO warehouse_product_stock(warehouse_id,product_id,quantity) VALUES(?,?,?) ON CONFLICT(warehouse_id,product_id) DO UPDATE SET quantity=quantity+excluded.quantity',
           [Variable(warehouseId), Variable(productId), Variable(-quantity)],
         );
+        await exec(
+          'UPDATE products SET quantity=quantity-? WHERE id=?',
+          [Variable(quantity), Variable(productId)],
+        );
         return expenseId;
       });
 
@@ -2325,6 +2394,18 @@ class AppDatabase extends _$AppDatabase {
             Variable(stamp),
           ],
         );
+        final revenueCategory =
+            await ensureRevenueCategory('إيراد تعبئة رصيد MTN');
+        await exec(
+          'INSERT INTO revenues(amount,currency,memo,created_at,category_id) VALUES(?,?,?,?,?)',
+          [
+            Variable(amount),
+            Variable(currency),
+            Variable('MTN • تعبئة رصيد • $memo'),
+            Variable(stamp),
+            Variable(revenueCategory),
+          ],
+        );
         await recordMtnBalanceMovement(
           sourceType: 'topup',
           sourceId: sourceId,
@@ -2379,6 +2460,18 @@ class AppDatabase extends _$AppDatabase {
             Variable(stamp),
           ],
         );
+        final expenseCategory =
+            await ensureExpenseCategory('مصروف MTN فواتير');
+        await exec(
+          'INSERT INTO expenses(category_id,amount,currency,memo,created_at) VALUES(?,?,?,?,?)',
+          [
+            Variable(expenseCategory),
+            Variable(amount),
+            Variable(currency),
+            Variable('MTN • $cleanMemo'),
+            Variable(stamp),
+          ],
+        );
         await recordMtnBalanceMovement(
           sourceType: 'desktop_invoice_expense',
           sourceId: sourceId,
@@ -2404,6 +2497,13 @@ class AppDatabase extends _$AppDatabase {
         if (amount <= 0) throw Exception('أدخل مبلغاً صحيحاً');
         final stamp = (date ?? DateTime.now()).toIso8601String();
         if (revenue) {
+          final categoryRows = await rows(
+              'SELECT name FROM mtn_revenue_categories WHERE id=?',
+              [Variable(category)]);
+          final categoryName = categoryRows.isEmpty
+              ? 'إيراد MTN'
+              : '${categoryRows.first['name']}';
+          final revenueCategory = await ensureRevenueCategory(categoryName);
           await exec(
               'INSERT INTO mtn_revenues(category_id,amount,currency,memo,created_at,movement_type) VALUES(?,?,?,?,?,\'مالي\')',
               [
@@ -2413,7 +2513,22 @@ class AppDatabase extends _$AppDatabase {
                 Variable(memo),
                 Variable(stamp)
               ]);
+          await exec(
+              'INSERT INTO revenues(amount,currency,memo,created_at,category_id) VALUES(?,?,?,?,?)',
+              [
+                Variable(amount),
+                Variable(currency),
+                Variable('MTN • $memo'),
+                Variable(stamp),
+                Variable(revenueCategory),
+              ]);
         } else {
+          final type = await rows(
+              'SELECT name FROM mtn_expense_categories WHERE id=?',
+              [Variable(category)]);
+          if (type.isEmpty) throw Exception('نوع المصروف غير موجود');
+          final typeName = '${type.first['name']}';
+          final expenseCategory = await ensureExpenseCategory(typeName);
           await exec(
               'INSERT INTO mtn_expenses(category_id,amount,currency,memo,created_at,cashbox) VALUES(?,?,?,?,?,?)',
               [
@@ -2423,6 +2538,15 @@ class AppDatabase extends _$AppDatabase {
                 Variable(memo),
                 Variable(stamp),
                 Variable(cashbox)
+              ]);
+          await exec(
+              'INSERT INTO expenses(category_id,amount,currency,memo,created_at) VALUES(?,?,?,?,?)',
+              [
+                Variable(expenseCategory),
+                Variable(amount),
+                Variable(currency),
+                Variable('MTN • $memo'),
+                Variable(stamp),
               ]);
         }
         await exec(
@@ -2434,33 +2558,6 @@ class AppDatabase extends _$AppDatabase {
               Variable(cashbox),
               Variable(memo)
             ]);
-        if (revenue)
-          await exec(
-              'INSERT INTO revenues(amount,currency,memo,created_at) VALUES(?,?,?,?)',
-              [
-                Variable(amount),
-                Variable(currency),
-                Variable('MTN • $memo'),
-                Variable(stamp)
-              ]);
-        else {
-          final type = await rows(
-              'SELECT name FROM mtn_expense_categories WHERE id=?',
-              [Variable(category)]);
-          if (type.isEmpty) throw Exception('نوع المصروف غير موجود');
-          final typeName = '${type.first['name']}';
-          await exec('INSERT OR IGNORE INTO expense_categories(name) VALUES(?)',
-              [Variable(typeName)]);
-          await exec(
-              'INSERT INTO expenses(category_id,amount,currency,memo,created_at) SELECT id,?,?,?,? FROM expense_categories WHERE name=?',
-              [
-                Variable(amount),
-                Variable(currency),
-                Variable('MTN • $memo'),
-                Variable(stamp),
-                Variable(typeName)
-              ]);
-        }
       });
 
   Future<void> recordMtnBalanceMovement({
@@ -2515,6 +2612,58 @@ class AppDatabase extends _$AppDatabase {
     );
   }
 
+  /// Record MTN regular stock revenue (litres added to warehouse) in both
+  /// native revenues and the MTN ledger so screens and income summary agree.
+  Future<void> saveMtnStockRevenue({
+    required int vehicleId,
+    required int jobId,
+    required int warehouseId,
+    required int productId,
+    required double quantity,
+    required DateTime date,
+    String memo = '',
+  }) async =>
+      transaction(() async {
+        if (!quantity.isFinite || quantity <= 0) {
+          throw ArgumentError('أدخل كمية إيراد مخزون صحيحة.');
+        }
+        await exec("INSERT OR IGNORE INTO mtn_revenue_categories(name) VALUES('إيراد مخزون')");
+        final cats = await rows(
+            "SELECT id FROM mtn_revenue_categories WHERE name='إيراد مخزون'");
+        if (cats.isEmpty) throw StateError('نوع إيراد المخزون غير موجود');
+        final catId = _databaseNum(cats.first['id'])!.toInt();
+        final revenueCategory = await ensureRevenueCategory('إيراد مخزون');
+        final stamp = date.toIso8601String();
+        await exec(
+            'UPDATE products SET quantity=quantity+? WHERE id=?',
+            [Variable(quantity), Variable(productId)]);
+        await exec(
+            'INSERT INTO warehouse_product_stock(warehouse_id,product_id,quantity) VALUES(?,?,?) ON CONFLICT(warehouse_id,product_id) DO UPDATE SET quantity=quantity+excluded.quantity',
+            [Variable(warehouseId), Variable(productId), Variable(quantity)]);
+        final cleanMemo = memo.trim();
+        await exec(
+            "INSERT INTO mtn_revenues(category_id,amount,currency,memo,created_at,movement_type,product_id,warehouse_id,quantity,vehicle_id,job_id) VALUES(?,0,'SYP',?,?,'مخزون',?,?,?,?,?)",
+            [
+              Variable(catId),
+              Variable(cleanMemo),
+              Variable(stamp),
+              Variable(productId),
+              Variable(warehouseId),
+              Variable(quantity),
+              Variable(vehicleId),
+              Variable(jobId),
+            ]);
+        await exec(
+            'INSERT INTO revenues(amount,currency,memo,created_at,category_id) VALUES(?,?,?,?,?)',
+            [
+              const Variable(0),
+              const Variable('SYP'),
+              Variable('مخزون • $cleanMemo'),
+              Variable(stamp),
+              Variable(revenueCategory),
+            ]);
+      });
+
   Future<void> saveMtnRevenueDistribution(
           {required int category,
           required double amount,
@@ -2529,6 +2678,11 @@ class AppDatabase extends _$AppDatabase {
         if (amount <= 0 || allocations.isEmpty)
           throw Exception('لا توجد رحلات لتوزيع الإيراد');
         final stamp = date.toIso8601String();
+        final categoryRows = await rows(
+            'SELECT name FROM mtn_revenue_categories WHERE id=?',
+            [Variable(category)]);
+        final revenueCategory = await ensureRevenueCategory(
+            categoryRows.isEmpty ? 'إيراد MTN' : '${categoryRows.first['name']}');
         await exec(
             "INSERT INTO mtn_revenues(category_id,amount,currency,memo,created_at,movement_type) VALUES(?,?,?,?,?,'مالي')",
             [
@@ -2551,12 +2705,13 @@ class AppDatabase extends _$AppDatabase {
               Variable(memo)
             ]);
         await exec(
-            'INSERT INTO revenues(amount,currency,memo,created_at) VALUES(?,?,?,?)',
+            'INSERT INTO revenues(amount,currency,memo,created_at,category_id) VALUES(?,?,?,?,?)',
             [
               Variable(amount),
               Variable(currency),
               Variable('MTN • $memo'),
-              Variable(stamp)
+              Variable(stamp),
+              Variable(revenueCategory),
             ]);
         for (final a in allocations) {
           await exec(

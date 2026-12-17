@@ -256,11 +256,22 @@ class _MtnScreenState extends ConsumerState<MtnScreen> with SingleTickerProvider
       const Text('يُضاف الإيراد من السيارة إلى المستودع المحدد دون خصمه من المستودع الرئيسي أو التأثير على الصندوق.',style:TextStyle(color:Colors.blueGrey)),
     ]))),actions:[TextButton(onPressed:()=>Navigator.pop(c,false),child:const Text('إلغاء')),FilledButton(onPressed:()=>Navigator.pop(c,true),child:const Text('حفظ'))])));
     final n=double.tryParse(qty.text)??0;
-    if(ok==true&&n>0&&jobId!=null&&warehouseId!=null&&productId!=null){await db.exec("INSERT OR IGNORE INTO mtn_revenue_categories(name) VALUES('إيراد مخزون')");final cats=await db.rows("SELECT id FROM mtn_revenue_categories WHERE name='إيراد مخزون'");final catId=cats.first['id'];await db.transaction(()async{
-      await db.exec('UPDATE products SET quantity=quantity+? WHERE id=?',[Variable(n),Variable(productId)]);
-      await db.exec('INSERT INTO warehouse_product_stock(warehouse_id,product_id,quantity) VALUES(?,?,?) ON CONFLICT(warehouse_id,product_id) DO UPDATE SET quantity=quantity+excluded.quantity',[Variable(warehouseId),Variable(productId),Variable(n)]);
-      await db.exec("INSERT INTO mtn_revenues(category_id,amount,currency,memo,created_at,movement_type,product_id,warehouse_id,quantity,vehicle_id,job_id) VALUES(?,0,'SYP',?,?,'مخزون',?,?,?,?,?)",[Variable(catId),Variable(memo.text),Variable(date.text),Variable(productId),Variable(warehouseId),Variable(n),Variable(vehicle['id']),Variable(jobId)]);
-    });}
+    final selectedJobId=jobId,selectedWarehouseId=warehouseId,selectedProductId=productId;
+    final selectedDate=DateTime.tryParse(date.text) ?? DateTime.now();
+    final selectedMemo=memo.text;
+    if(ok==true&&n>0&&selectedJobId!=null&&selectedWarehouseId!=null&&selectedProductId!=null){
+      try{
+        await db.saveMtnStockRevenue(
+          vehicleId: _mtnInt(vehicle['id']) ?? 0,
+          jobId: selectedJobId,
+          warehouseId: selectedWarehouseId,
+          productId: selectedProductId,
+          quantity: n,
+          date: selectedDate,
+          memo: selectedMemo,
+        );
+      }catch(e){if(mounted)ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text('$e')));}
+    }
     qty.dispose();date.dispose();memo.dispose();if(mounted)setState((){});
   }
 

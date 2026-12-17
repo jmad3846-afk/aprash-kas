@@ -334,9 +334,13 @@ class LocalDb {
         next.add(warehouse);
       } else {
         final rawQuantity = row['quantity'];
-        final quantity = rawQuantity is num
+        final parsedQuantity = rawQuantity is num
             ? rawQuantity.toDouble()
-            : double.tryParse('$rawQuantity') ?? warehouse.quantity;
+            : num.tryParse('$rawQuantity'.trim().replaceAll(',', ''))
+                ?.toDouble();
+        final quantity = parsedQuantity != null && parsedQuantity.isFinite
+            ? parsedQuantity
+            : warehouse.quantity;
         next.add(
           warehouse.copyWith(
             quantity: quantity,
@@ -382,8 +386,8 @@ class LocalDb {
       }
       if (!movement.isInvoice) continue;
       final direction = switch (movement.type) {
-        'sale' || 'purchase_return' => -1.0,
-        'purchase' || 'sale_return' => 1.0,
+        'sale' || 'mtn_sale' || 'purchase_return' => -1.0,
+        'purchase' || 'sale_return' || 'mtn_return' => 1.0,
         _ => 0.0,
       };
       if (direction == 0) continue;

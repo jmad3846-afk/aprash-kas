@@ -101,11 +101,7 @@ class _ProfitIncomeScreenState extends State<ProfitIncomeScreen> {
         vars,
       ),
       widget.db.rows(
-        "SELECT COALESCE(rc.name,'إيرادات متنوعة') label,COUNT(*) n,COALESCE(SUM(r.amount),0) amount FROM revenues r LEFT JOIN revenue_categories rc ON rc.id=r.category_id WHERE r.currency=? AND date(r.created_at) BETWEEN ? AND ? AND COALESCE(r.memo,'') NOT LIKE 'MTN • %' GROUP BY rc.id,rc.name ORDER BY rc.name",
-        vars,
-      ),
-      widget.db.rows(
-        "SELECT COALESCE(c.name,'إيراد MTN') label,COUNT(*) n,COALESCE(SUM(r.amount),0) amount FROM mtn_revenues r LEFT JOIN mtn_revenue_categories c ON c.id=r.category_id WHERE r.currency=? AND date(r.created_at) BETWEEN ? AND ? AND r.movement_type='مالي' AND r.amount<>0 GROUP BY c.id,c.name ORDER BY c.name",
+        "SELECT COALESCE(rc.name,'إيرادات متنوعة') label,COUNT(*) n,COALESCE(SUM(r.amount),0) amount FROM revenues r LEFT JOIN revenue_categories rc ON rc.id=r.category_id WHERE r.currency=? AND date(r.created_at) BETWEEN ? AND ? GROUP BY rc.id,rc.name ORDER BY rc.name",
         vars,
       ),
       widget.db.rows(
@@ -113,19 +109,11 @@ class _ProfitIncomeScreenState extends State<ProfitIncomeScreen> {
         vars,
       ),
       widget.db.rows(
-        "SELECT COALESCE(c.name,'مصروفات') label,COUNT(*) n,COALESCE(SUM(e.amount),0) amount FROM expenses e LEFT JOIN expense_categories c ON c.id=e.category_id WHERE e.currency=? AND date(e.created_at) BETWEEN ? AND ? AND COALESCE(e.memo,'') NOT LIKE 'MTN • %' AND NOT EXISTS (SELECT 1 FROM expense_inventory_details d WHERE d.expense_id=e.id) GROUP BY c.id,c.name ORDER BY c.name",
+        "SELECT COALESCE(c.name,'مصروفات') label,COUNT(*) n,COALESCE(SUM(e.amount),0) amount FROM expenses e LEFT JOIN expense_categories c ON c.id=e.category_id WHERE e.currency=? AND date(e.created_at) BETWEEN ? AND ? AND NOT EXISTS (SELECT 1 FROM expense_inventory_details d WHERE d.expense_id=e.id) GROUP BY c.id,c.name ORDER BY c.name",
         vars,
       ),
       widget.db.rows(
         "SELECT COUNT(*) n,COALESCE(SUM(e.amount),0) amount FROM expenses e JOIN expense_inventory_details d ON d.expense_id=e.id WHERE e.currency=? AND date(e.created_at) BETWEEN ? AND ?",
-        vars,
-      ),
-      widget.db.rows(
-        "SELECT COALESCE(c.name,'مصروف MTN') label,COUNT(*) n,COALESCE(SUM(e.amount),0) amount FROM mtn_expenses e LEFT JOIN mtn_expense_categories c ON c.id=e.category_id WHERE e.currency=? AND date(e.created_at) BETWEEN ? AND ? GROUP BY c.id,c.name ORDER BY c.name",
-        vars,
-      ),
-      widget.db.rows(
-        "SELECT channel,source_type,movement_type,COUNT(*) n,COALESCE(SUM(amount),0) amount FROM mtn_balance_movements WHERE currency=? AND date(occurred_at) BETWEEN ? AND ? GROUP BY channel,source_type,movement_type",
         vars,
       ),
       widget.db.rows(
@@ -148,6 +136,16 @@ class _ProfitIncomeScreenState extends State<ProfitIncomeScreen> {
         'SELECT w.*,p.name person_name FROM profit_withdrawals w LEFT JOIN persons p ON p.id=w.person_id WHERE w.currency=? AND date(w.created_at) BETWEEN ? AND ? ORDER BY w.created_at DESC,w.id DESC',
         vars,
       ),
+      widget.db.rows(
+        "SELECT channel,source_type,movement_type,migrated,COUNT(*) n,COALESCE(SUM(amount),0) amount FROM ("
+        "SELECT m.*,CASE "
+        "WHEN m.source_type='invoice' AND EXISTS (SELECT 1 FROM sync_approved_movements s WHERE s.server_type='invoice' AND s.local_kind='invoice' AND s.server_id=CAST(m.source_id AS INTEGER)) THEN 1 "
+        "WHEN m.source_type='voucher' AND EXISTS (SELECT 1 FROM sync_approved_movements s WHERE s.server_type='voucher' AND s.local_kind='expense' AND s.server_id=CAST(m.source_id AS INTEGER)) THEN 1 "
+        "ELSE 0 END AS migrated FROM mtn_balance_movements m "
+        "WHERE m.currency=? AND date(m.occurred_at) BETWEEN ? AND ?"
+        ") GROUP BY channel,source_type,movement_type,migrated",
+        vars,
+      ),
     ]);
 
     Map<String, Object?> first(List<Map<String, Object?>> rows) =>
@@ -160,67 +158,58 @@ class _ProfitIncomeScreenState extends State<ProfitIncomeScreen> {
     final revenueLines = <_IncomeLine>[
       line('فواتير البيع والمرتجعات', first(results[0])),
       ...results[1].map((row) => line('${row['label']}', row)),
-      ...results[2].map((row) => line('إيرادات MTN العادي • ${row['label']}', row)),
     ];
     final expenseLines = <_IncomeLine>[
-      line('تكلفة البضاعة المباعة بعد المرتجعات', first(results[3])),
-      ...results[4].map((row) => line('${row['label']}', row)),
-      line('استهلاك المخزون المسجل كمصروف', first(results[5])),
-      ...results[6].map((row) => line('مصروفات MTN العادي • ${row['label']}', row)),
+      line('تكلفة البضاعة المباعة بعد المرتجعات', first(results[2])),
+      ...results[3].map((row) => line('${row['label']}', row)),
+      line('استهلاك المخزون المسجل كمصروف', first(results[4])),
     ];
     final cashInflows = <_IncomeLine>[
-      line('سندات القبض • تحصيلات', first(results[8]),
+      line('سندات القبض • تحصيلات', first(results[5]),
           included: false,
           note: 'تحصيلات ذمم؛ لا تضاف للإيرادات لتجنب عدّ الفواتير مرتين.'),
     ];
     final cashOutflows = <_IncomeLine>[
-      line('سندات الدفع • تسديدات', first(results[9]),
+      line('سندات الدفع • تسديدات', first(results[6]),
           included: false, note: 'تسديدات ذمم؛ لا تضاف للمصروفات مرة ثانية.'),
-      line('فواتير التوريد والمرتجعات', first(results[10]),
+      line('فواتير التوريد والمرتجعات', first(results[7]),
           included: false,
           note: 'حركة مخزون؛ تكلفة البضاعة المباعة فقط تدخل في صافي الدخل.'),
-      line('سلف الموظفين بعد التسديدات', first(results[11]),
+      line('سلف الموظفين بعد التسديدات', first(results[8]),
           included: false, note: 'ذمم موظفين وليست مصروفاً تشغيلياً.'),
     ];
 
-    for (final row in results[7]) {
+    // Legacy MTN balance rows that were approved before native migration are
+    // kept visible once; migrated rows are already in invoices/revenues/expenses.
+    for (final row in results[10]) {
       final source = '${row['source_type']}';
       final type = '${row['movement_type']}';
       final channel = '${row['channel'] ?? 'mtn_invoices'}';
-      final rowLine = line;
-      if (channel == 'mtn_regular' && source == 'voucher') {
-        expenseLines.add(rowLine('مصروف MTN العادي • سند معتمد', row));
-      } else if (channel == 'mtn_regular' && source == 'invoice') {
-        final isReturn = type.contains('إرجاع') || type.toLowerCase().contains('return');
-        revenueLines.add(_IncomeLine(
-          isReturn ? 'مرتجعات MTN العادي' : 'فواتير MTN العادي',
-          _incomeNum(row['amount']) * (isReturn ? -1 : 1),
-          _incomeId(row['n']) ?? 0,
-        ));
-      } else if (channel != 'mtn_invoices') {
+      final migrated = (_incomeId(row['migrated']) ?? 0) == 1;
+      if (migrated) continue;
+      if (channel == 'mtn_regular') {
         continue;
-      } else if (source == 'topup') {
-        cashInflows.add(rowLine('تعبئة رصيد MTN فواتير', row,
-            included: false,
-            note: 'إضافة رصيد للصندوق وصفحة MTN؛ ليست إيراداً تشغيلياً.'));
-      } else if (source == 'invoice') {
+      }
+      if (channel != 'mtn_invoices') continue;
+      if (source == 'topup' || source == 'desktop_invoice_expense') {
+        continue;
+      }
+      if (source == 'invoice') {
         final isReturn =
             type.contains('إرجاع') || type.toLowerCase().contains('return');
         revenueLines.add(_IncomeLine(
-          isReturn ? 'مرتجعات فواتير MTN' : 'فواتير MTN المتزامنة',
+          isReturn ? 'مرتجعات فواتير MTN (سابقة)' : 'فواتير MTN المتزامنة (سابقة)',
           _incomeNum(row['amount']) * (isReturn ? -1 : 1),
           _incomeId(row['n']) ?? 0,
         ));
-      } else if (source == 'desktop_invoice_expense') {
-        expenseLines.add(rowLine('مصروف MTN فواتير', row));
       } else if (source == 'desktop_expense') {
-        expenseLines.add(rowLine('مصروف MTN • حركات سطح المكتب', row));
+        expenseLines.add(line('مصروف MTN • حركات سطح المكتب (سابقة)', row));
       } else if (source == 'voucher') {
-        expenseLines.add(rowLine('مصروف MTN • سندات معتمدة', row));
+        expenseLines.add(line('مصروف MTN • سندات معتمدة (سابقة)', row));
       }
     }
 
-    final withdrawals = results[12];
+    final withdrawals = results[9];
     return _IncomeReport(
       revenues: revenueLines,
       expenses: expenseLines,

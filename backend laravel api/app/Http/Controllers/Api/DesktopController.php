@@ -1131,7 +1131,7 @@ class DesktopController extends Controller
         // التعديلات من الفواتير المعتمدة لكل مستودع (كمية الزيادة/الخفض)
         $invoiceAdj = DB::table('pending_invoice_items as ii')
             ->join('pending_invoices as i', 'i.id', '=', 'ii.pending_invoice_id')
-            ->selectRaw("ii.warehouse_external_id as wh_id, SUM(CASE WHEN i.type IN ('sale','purchase_return') THEN -ii.quantity WHEN i.type IN ('purchase','sale_return') THEN ii.quantity ELSE 0 END) as total_adj")
+            ->selectRaw("ii.warehouse_external_id as wh_id, SUM(CASE WHEN i.type IN ('sale','mtn_sale','purchase_return') THEN -ii.quantity WHEN i.type IN ('purchase','sale_return','mtn_return') THEN ii.quantity ELSE 0 END) as total_adj")
             ->where('i.approval_status', 'approved')
             ->groupBy('ii.warehouse_external_id')
             ->get();

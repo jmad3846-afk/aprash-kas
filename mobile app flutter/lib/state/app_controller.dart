@@ -431,7 +431,14 @@ class AppController extends ChangeNotifier {
       movement = movement.copyWith(shiftUuid: shift.uuid);
     }
     final activeShift = currentShift;
-    if (activeShift != null && movement.shiftUuid == activeShift.uuid) {
+    final keepSelectedMtnVehicle = user?.role == 'worker' &&
+        movement.isInvoice &&
+        movement.type.startsWith('mtn_') &&
+        movement.channelScope == 'mtn_invoices' &&
+        movement.vehicleId != null;
+    if (!keepSelectedMtnVehicle &&
+        activeShift != null &&
+        movement.shiftUuid == activeShift.uuid) {
       movement = movement.copyWith(
         vehicleId: activeShift.vehicleId,
         vehicleName: activeShift.vehicleName,
