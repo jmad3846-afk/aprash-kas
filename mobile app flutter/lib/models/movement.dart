@@ -66,6 +66,10 @@ class Movement {
   final String kind; // invoice | voucher
   final String type; // sale/purchase | expense/income/receipt/payment
   final String? paymentType; // cash | credit (للفاتورة فقط)
+  final String? settlementType;
+  final int? walletId;
+  final int? customerId;
+  final int? supplierId;
   final int? partyId;
   final String? partyName;
   final List<MovementItem> items;
@@ -94,6 +98,10 @@ class Movement {
     required this.kind,
     required this.type,
     this.paymentType,
+    this.settlementType,
+    this.walletId,
+    this.customerId,
+    this.supplierId,
     this.partyId,
     this.partyName,
     this.items = const [],
@@ -164,6 +172,10 @@ class Movement {
       kind: kind,
       type: type,
       paymentType: paymentType,
+      settlementType: settlementType,
+      walletId: walletId,
+      customerId: customerId,
+      supplierId: supplierId,
       partyId: partyId,
       partyName: partyName,
       items: items,
@@ -198,6 +210,10 @@ class Movement {
       kind: json['kind'] as String? ?? kindVoucher,
       type: json['type'] as String? ?? '',
       paymentType: json['payment_type'] as String?,
+      settlementType: json['settlement_type'] as String?,
+      walletId: _movementNum(json['wallet_id'])?.toInt(),
+      customerId: _movementNum(json['customer_id'])?.toInt(),
+      supplierId: _movementNum(json['supplier_id'])?.toInt(),
       partyId: _movementNum(json['party_id'])?.toInt(),
       partyName: json['party_name'] as String?,
       items: rawItems is List
@@ -237,6 +253,10 @@ class Movement {
     'kind': kind,
     'type': type,
     'payment_type': paymentType,
+    'settlement_type': settlementType,
+    'wallet_id': walletId,
+    'customer_id': customerId,
+    'supplier_id': supplierId,
     'party_id': partyId,
     'party_name': partyName,
     'items': items.map((e) => e.toJson()).toList(),
@@ -264,6 +284,10 @@ class Movement {
     'uuid': uuid,
     'type': type,
     'payment_type': paymentType,
+    'settlement_type': settlementType,
+    'wallet_id': walletId,
+    'customer_id': customerId,
+    'supplier_id': supplierId,
     'party_id': partyId,
     'currency': currency,
     'cashbox': cashbox,

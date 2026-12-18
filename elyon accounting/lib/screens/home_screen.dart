@@ -1077,6 +1077,24 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                   OutlinedButton(
                       onPressed: () => _approveBalances(db),
                       child: const Text('اعتماد أرصدة الصناديق')),
+                if (active == Module.cash)
+                  OutlinedButton(
+                    onPressed: () async {
+                      final confirmed = await showDialog<bool>(context: context, builder: (context) => AlertDialog(
+                        title: const Text('نهاية الوردية / تحويل الصندوق'),
+                        content: const Text('تحويل حركات مرتجعات محفظة الديسكتوب إلى الصندوق؟'),
+                        actions: [
+                          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('إلغاء')),
+                          FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('تحويل')),
+                        ],
+                      ));
+                      if (confirmed == true) {
+                        await db.settleDesktopReturnWallet();
+                        if (mounted) setState(() {});
+                      }
+                    },
+                    child: const Text('تحويل محفظة المرتجعات'),
+                  ),
                 if (active == Module.expenses || active == Module.revenues)
                   OutlinedButton.icon(
                       onPressed: () => _addGeneralCategory(db,
@@ -2574,6 +2592,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
       'direction': 'عليه',
       'oldDebtCurrency': 'SYP',
       'returnKind': 'مرتجع مبيعات',
+      'returnSettlement': 'cash',
+      'returnWallet': 'GENERAL_SYP',
       'rate': false,
       'product': products.isNotEmpty ? products.first['id'] : null,
       'cash': true,
@@ -2721,10 +2741,14 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                       active == Module.purchases ||
                       active == Module.returns)
                     _searchSelect(
-                      'الشخص',
+                      active == Module.returns && state['returnSettlement'] == 'account'
+                          ? (state['returnKind'] == 'مرتجع مشتريات' ? 'المورد' : 'الزبون')
+                          : 'الشخص',
                       state,
                       'person',
-                      people.map((p) => [p['id'], p['name']]).toList(),
+                      people.where((p) => active != Module.returns || state['returnSettlement'] != 'account' ||
+                          p['type'] == 'كلاهما' || p['type'] == (state['returnKind'] == 'مرتجع مشتريات' ? 'مورد' : 'عميل'))
+                          .map((p) => [p['id'], p['name']]).toList(),
                       onSelection: () {
                         if (active == Module.vouchers) {
                           receiptSypCtrl.clear();
@@ -2927,6 +2951,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                         'سماح مبيعات',
                         'سماح مشتريات'
                       ], onChanged: (_) {
+                        if (state['returnSettlement'] == 'account') state['person'] = null;
                         final p =
                             products.where((p) => p['id'] == state['product']);
                         if (p.isNotEmpty) {
@@ -2937,8 +2962,18 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                         }
                         refresh(() {});
                       }),
+                    if (active == Module.returns && ['مرتجع مبيعات', 'مرتجع مشتريات'].contains(state['returnKind']))
+                      _choice('تسوية المرتجع', state, 'returnSettlement', ['cash', 'account'],
+                          onChanged: (value) {
+                            if (value == 'account') state['person'] = null;
+                            refresh(() {});
+                          }),
+                    if (active == Module.returns && ['مرتجع مبيعات', 'مرتجع مشتريات'].contains(state['returnKind']) && state['returnSettlement'] == 'cash')
+                      _choice('صندوق المحفظة عند التحويل', state, 'returnWallet',
+                          _walletOptions('${state['currency']}'), onChanged: (_) => refresh(() {})),
                     _choice('عملة الفاتورة', state, 'currency', ['SYP', 'USD'],
                         onChanged: (_) {
+                      state['returnWallet'] = 'GENERAL_${state['currency']}';
                       final p =
                           products.where((p) => p['id'] == state['product']);
                       if (p.isNotEmpty) {
@@ -3111,7 +3146,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                     if (invoiceItems.isNotEmpty)
                       Text(
                           'الإجمالي: ${invoiceItems.fold<double>(0, (a, x) => a + (_homeNum(x['quantity']) ?? 0).toDouble() * (_homeNum(x['price']) ?? 0).toDouble())} • الصافي بعد الخصم: ${invoiceItems.fold<double>(0, (a, x) => a + (_homeNum(x['quantity']) ?? 0).toDouble() * (_homeNum(x['price']) ?? 0).toDouble()) - (double.tryParse(discountCtrl.text) ?? 0)}'),
-                    FilledButton.icon(
+                    if (active != Module.returns || !['مرتجع مبيعات', 'مرتجع مشتريات'].contains(state['returnKind'])) FilledButton.icon(
                       icon: const Icon(Icons.payments_outlined),
                       label: Text(
                           'تسجيل دفعة • ${(state['invoicePayments'] as List<Map<String, Object?>>).length} حركة'),
@@ -3313,7 +3348,12 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                             : active == Module.sales
                                 ? 'بيع'
                                 : 'توريد',
-                        person: state['person'] as int,
+                        person: state['person'] as int? ?? (active == Module.returns && state['returnSettlement'] == 'cash'
+                            ? await db.ensurePerson('مرتجعات نقدية')
+                            : throw Exception('اختر الزبون أو المورد لتسوية الحساب')),
+                        settlementType: active == Module.returns && ['مرتجع مبيعات', 'مرتجع مشتريات'].contains(state['returnKind'])
+                            ? '${state['returnSettlement']}' : null,
+                        walletCode: '${state['returnWallet']}',
                         currency: '${state['currency']}',
                         payments: state['invoicePayments']
                             as List<Map<String, Object?>>,
@@ -3428,6 +3468,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                     'SHAM_CASH' => 'شام كاش',
                     'SYP' => 'ليرة سورية',
                     'USD' => 'دولار أمريكي',
+                    'cash' => 'نقدي / عبر المحفظة',
+                    'account' => 'تسوية حساب',
                     _ => _walletLabel(x)
                   })))
               .toList(),

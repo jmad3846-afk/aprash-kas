@@ -14,7 +14,7 @@ num? _databaseNum(Object? value) {
 class AppDatabase extends _$AppDatabase {
   AppDatabase() : super(driftDatabase(name: 'elyon_accounting'));
   @override
-  int get schemaVersion => 39;
+  int get schemaVersion => 40;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -81,7 +81,7 @@ class AppDatabase extends _$AppDatabase {
           await customStatement(
               'CREATE TABLE IF NOT EXISTS shift_archive_readings(id INTEGER PRIMARY KEY AUTOINCREMENT,shift_archive_id INTEGER NOT NULL REFERENCES shift_archives(id) ON DELETE CASCADE,pump_name TEXT NOT NULL,start_reading REAL NOT NULL DEFAULT 0,end_reading REAL NOT NULL DEFAULT 0,quantity REAL NOT NULL DEFAULT 0,expected_quantity REAL NOT NULL DEFAULT 0,variance REAL NOT NULL DEFAULT 0,notes TEXT)');
           await customStatement(
-              'CREATE TABLE IF NOT EXISTS worker_wallet_ledger(id INTEGER PRIMARY KEY AUTOINCREMENT,uuid TEXT,worker_name TEXT,cashbox_code TEXT NOT NULL,currency TEXT NOT NULL,amount REAL NOT NULL,kind TEXT NOT NULL,memo TEXT,occurred_at TEXT,approval_status TEXT NOT NULL DEFAULT \'pending\',created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)');
+              'CREATE TABLE IF NOT EXISTS worker_wallet_ledger(id INTEGER PRIMARY KEY AUTOINCREMENT,uuid TEXT,worker_name TEXT,cashbox_code TEXT NOT NULL,currency TEXT NOT NULL,amount REAL NOT NULL,kind TEXT NOT NULL,memo TEXT,occurred_at TEXT,approval_status TEXT NOT NULL DEFAULT \'pending\',created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,shift_id INTEGER)');
           for (final code in [
             'GENERAL_SYP',
             'GENERAL_USD',
@@ -544,6 +544,13 @@ class AppDatabase extends _$AppDatabase {
               FROM cash_movements
             ''');
           }
+          if (from < 40) {
+            await addColumnIfMissing('worker_wallet_ledger', 'shift_id', 'ALTER TABLE worker_wallet_ledger ADD COLUMN shift_id INTEGER');
+            await addColumnIfMissing('invoices', 'settlement_type', 'ALTER TABLE invoices ADD COLUMN settlement_type TEXT');
+            await addColumnIfMissing('invoices', 'wallet_id', 'ALTER TABLE invoices ADD COLUMN wallet_id TEXT');
+            await addColumnIfMissing('invoices', 'customer_id', 'ALTER TABLE invoices ADD COLUMN customer_id INTEGER');
+            await addColumnIfMissing('invoices', 'supplier_id', 'ALTER TABLE invoices ADD COLUMN supplier_id INTEGER');
+          }
           if (from < 39) {
             // Backfill native revenues/expenses from MTN ledger rows recorded by
             // older versions so native screens and the income summary stay a
@@ -663,7 +670,7 @@ class AppDatabase extends _$AppDatabase {
     'CREATE TABLE persons(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,phone TEXT,address TEXT,type TEXT NOT NULL DEFAULT \'كلاهما\',notes TEXT,balance_syp REAL NOT NULL DEFAULT 0,balance_usd REAL NOT NULL DEFAULT 0,balance_sham REAL NOT NULL DEFAULT 0,old_debt REAL NOT NULL DEFAULT 0,old_debt_direction TEXT NOT NULL DEFAULT \'عليه\',old_debt_syp REAL NOT NULL DEFAULT 0,old_debt_usd REAL NOT NULL DEFAULT 0,old_debt_sham REAL NOT NULL DEFAULT 0,opening_locked INTEGER NOT NULL DEFAULT 0,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)',
     'CREATE TABLE units(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL UNIQUE)',
     'CREATE TABLE products(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,code TEXT,unit_id INTEGER NOT NULL REFERENCES units(id),currency TEXT NOT NULL,cost_price REAL NOT NULL,sale_price REAL NOT NULL,cost_syp REAL NOT NULL DEFAULT 0,sale_syp REAL NOT NULL DEFAULT 0,cost_usd REAL NOT NULL DEFAULT 0,sale_usd REAL NOT NULL DEFAULT 0,quantity REAL NOT NULL DEFAULT 0,opening_qty REAL NOT NULL DEFAULT 0,opening_locked INTEGER NOT NULL DEFAULT 0)',
-    'CREATE TABLE invoices(id INTEGER PRIMARY KEY AUTOINCREMENT,kind TEXT NOT NULL,person_id INTEGER NOT NULL REFERENCES persons(id),currency TEXT NOT NULL,payment TEXT NOT NULL,total REAL NOT NULL,discount REAL NOT NULL DEFAULT 0,first_payment REAL NOT NULL DEFAULT 0,cashbox TEXT NOT NULL DEFAULT \'MULTI\',created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,vehicle_id INTEGER REFERENCES mtn_vehicles(id) ON DELETE SET NULL,vehicle_name TEXT,channel TEXT)',
+    'CREATE TABLE invoices(id INTEGER PRIMARY KEY AUTOINCREMENT,kind TEXT NOT NULL,person_id INTEGER NOT NULL REFERENCES persons(id),currency TEXT NOT NULL,payment TEXT NOT NULL,total REAL NOT NULL,discount REAL NOT NULL DEFAULT 0,first_payment REAL NOT NULL DEFAULT 0,cashbox TEXT NOT NULL DEFAULT \'MULTI\',created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,vehicle_id INTEGER REFERENCES mtn_vehicles(id) ON DELETE SET NULL,vehicle_name TEXT,channel TEXT,settlement_type TEXT,wallet_id TEXT,customer_id INTEGER,supplier_id INTEGER)',
     'CREATE TABLE invoice_payments(id INTEGER PRIMARY KEY AUTOINCREMENT,invoice_id INTEGER NOT NULL REFERENCES invoices(id) ON DELETE CASCADE,wallet TEXT NOT NULL,amount REAL NOT NULL,invoice_amount REAL NOT NULL,exchange_rate REAL)',
     'CREATE TABLE invoice_items(id INTEGER PRIMARY KEY AUTOINCREMENT,invoice_id INTEGER NOT NULL REFERENCES invoices(id),product_id INTEGER NOT NULL REFERENCES products(id),warehouse_id INTEGER REFERENCES warehouses(id),quantity REAL NOT NULL,unit_price REAL NOT NULL,cost_price REAL NOT NULL,line_total REAL NOT NULL,previous_cost_price REAL,previous_sale_price REAL)',
     'CREATE TABLE vouchers(id INTEGER PRIMARY KEY AUTOINCREMENT,kind TEXT NOT NULL,person_id INTEGER NOT NULL REFERENCES persons(id),amount REAL NOT NULL,currency TEXT NOT NULL,cashbox TEXT NOT NULL DEFAULT \'GENERAL_SYP\',converted_amount REAL,converted_currency TEXT,exchange_rate REAL,memo TEXT,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)',
@@ -1209,6 +1216,10 @@ class AppDatabase extends _$AppDatabase {
     required String currency,
     required List<Map<String, Object?>> payments,
     bool postPaymentsToCashbox = true,
+    String? settlementType,
+    String? walletId,
+    int? walletShiftId,
+    String? walletCode,
     required List<Map<String, Object?>> items,
     double discount = 0,
     String sourceAccount = 'Desktop',
@@ -1282,9 +1293,22 @@ class AppDatabase extends _$AppDatabase {
         if (discount < 0 || discount > gross)
           throw Exception('قيمة الخصم غير صالحة');
         final total = gross - discount;
+        final isReturn = kind == 'مرتجع مبيعات' || kind == 'مرتجع توريد';
+        if (isReturn && settlementType == 'account') {
+          final people = await rows('SELECT type FROM persons WHERE id=?', [Variable(person)]);
+          final allowed = kind == 'مرتجع مبيعات' ? 'عميل' : 'مورد';
+          if (people.isEmpty || ![allowed, 'كلاهما'].contains(people.first['type'])) {
+            throw Exception(kind == 'مرتجع مبيعات' ? 'اختر زبوناً لتسوية المرتجع' : 'اختر مورداً لتسوية المرتجع');
+          }
+        }
         final preparedPayments = <Map<String, Object?>>[];
         var paidTotal = 0.0;
-        for (final p in payments) {
+        final effectivePayments = isReturn && settlementType == 'account'
+            ? <Map<String, Object?>>[]
+            : isReturn && settlementType == 'cash' && payments.isEmpty
+                ? <Map<String, Object?>>[{'wallet': walletCode ?? 'GENERAL_$currency', 'amount': total}]
+                : payments;
+        for (final p in effectivePayments) {
           final amount = _databaseNum(p['amount'])?.toDouble() ?? 0;
           if (amount <= 0) continue;
           final wallet = '${p['wallet'] ?? ''}';
@@ -1310,6 +1334,9 @@ class AppDatabase extends _$AppDatabase {
         }
         if (paidTotal - total > 0.000001)
           throw Exception('إجمالي الدفعة يتجاوز صافي الفاتورة');
+        if (isReturn && settlementType == 'cash' && (paidTotal - total).abs() > 0.000001) {
+          throw Exception('يجب أن تساوي دفعات المرتجع النقدي صافي المرتجع');
+        }
         final outstanding = (total - paidTotal).clamp(0.0, total).toDouble();
         await exec(
           'INSERT INTO invoices(kind,person_id,currency,payment,total,discount,first_payment,cashbox,created_at,vehicle_id,vehicle_name,channel) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
@@ -1332,6 +1359,26 @@ class AppDatabase extends _$AppDatabase {
         );
         final id =
             (await rows('SELECT last_insert_rowid() AS id')).first['id'] as int;
+        if (isReturn && settlementType != null) {
+          await exec('UPDATE invoices SET settlement_type=?,wallet_id=?,customer_id=?,supplier_id=? WHERE id=?', [
+            Variable(settlementType), Variable(settlementType == 'cash' ? walletId ?? 'desktop' : null),
+            Variable(settlementType == 'account' && kind == 'مرتجع مبيعات' ? person : null),
+            Variable(settlementType == 'account' && kind == 'مرتجع توريد' ? person : null), Variable(id),
+          ]);
+          if (settlementType == 'cash') {
+            for (var index = 0; index < preparedPayments.length; index++) {
+              final payment = preparedPayments[index];
+              final wallet = '${payment['wallet']}';
+              await exec('INSERT INTO worker_wallet_ledger(uuid,worker_name,cashbox_code,currency,amount,kind,occurred_at,approval_status,shift_id) VALUES(?,?,?,?,?,?,?,?,?)', [
+                Variable('return-invoice-$id-$index'), Variable(walletId ?? 'desktop'), Variable(wallet),
+                Variable(wallet.endsWith('_USD') ? 'USD' : 'SYP'),
+                Variable((_databaseNum(payment['amount']) ?? 0) * (kind == 'مرتجع مبيعات' ? -1 : 1)),
+                const Variable('return'), Variable(createdAt ?? DateTime.now().toIso8601String()), const Variable('approved'),
+                Variable(walletShiftId),
+              ]);
+            }
+          }
+        }
         for (final i in items) {
           final q = _databaseNum(i['quantity'])?.toDouble() ?? 0;
           final price = _databaseNum(i['price'])?.toDouble() ?? 0;
@@ -1439,7 +1486,7 @@ class AppDatabase extends _$AppDatabase {
                 Variable(p['invoice_amount']),
                 Variable(p['exchange_rate'])
               ]);
-          if (postPaymentsToCashbox)
+          if (postPaymentsToCashbox && !(isReturn && settlementType != null))
             await exec(
               'INSERT INTO cash_movements(kind,amount,currency,cashbox,memo,invoice_id,source_account) VALUES(?,?,?,?,?,?,?)',
               [
@@ -1455,7 +1502,7 @@ class AppDatabase extends _$AppDatabase {
         }
         // Credit invoices with no cash payment still belong in the supervisory
         // activity feed, but must not change any cashbox balance.
-        if (preparedPayments.isEmpty && postPaymentsToCashbox) {
+        if (preparedPayments.isEmpty && postPaymentsToCashbox && !(isReturn && settlementType != null)) {
           final now = DateTime.now().toIso8601String();
           await exec(
             'INSERT OR IGNORE INTO super_manager_outbox(uuid,source_account_name,movement_type,cashbox_code,currency,amount,occurred_at,source_created_at) VALUES(?,?,?,?,?,?,?,?)',
@@ -1474,11 +1521,27 @@ class AppDatabase extends _$AppDatabase {
         return id;
       });
 
+  Future<int> settleDesktopReturnWallet() => transaction(() async {
+    final entries = await rows("SELECT * FROM worker_wallet_ledger WHERE worker_name='desktop' AND kind='return' AND approval_status='approved'");
+    for (final entry in entries) {
+      final amount = _databaseNum(entry['amount']) ?? 0;
+      await exec('INSERT INTO cash_movements(kind,amount,currency,cashbox,memo,source_account) VALUES(?,?,?,?,?,?)', [
+        const Variable('تسوية محفظة وردية'), Variable(amount), Variable(entry['currency']),
+        Variable(entry['cashbox_code']), Variable('تسوية مرتجع ${entry['uuid']}'), const Variable('Desktop'),
+      ]);
+      await exec("UPDATE worker_wallet_ledger SET approval_status='settled' WHERE id=?", [Variable(entry['id'])]);
+    }
+    return entries.length;
+  });
+
   Future<double> _reverseInvoice(
     int id,
     Map<String, Object?> invoice, {
     Map<int, double> warehouseStockAdjustments = const {},
   }) async {
+    if (invoice['settlement_type'] != null) {
+      throw Exception('لا يمكن تعديل أو حذف مرتجع مرتبط بتسوية محفظة أو حساب بعد ترحيله.');
+    }
     final oldCurrency = '${invoice['currency']}';
     final oldCostColumn = oldCurrency == 'USD' ? 'cost_usd' : 'cost_syp';
     final oldSaleColumn = oldCurrency == 'USD' ? 'sale_usd' : 'sale_syp';

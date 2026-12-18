@@ -571,6 +571,8 @@ class AppController extends ChangeNotifier {
             (m.ownerAccountId == null || m.ownerAccountId == user?.id),
       )) {
         if (movement.isInvoice) {
+          if ((movement.type == 'sale_return' || movement.type == 'purchase_return') &&
+              (movement.settlementType == 'account' || movement.paymentType == 'credit')) continue;
           final direction = switch (movement.type) {
             'sale' || 'purchase_return' => 1.0,
             'purchase' || 'sale_return' => -1.0,

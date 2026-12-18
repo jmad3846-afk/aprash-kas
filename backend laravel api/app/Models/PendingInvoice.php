@@ -5,6 +5,8 @@ namespace App\Models;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Validation\ValidationException;
+use Ramsey\Uuid\Uuid;
 
 class PendingInvoice extends Model
 {
@@ -24,6 +26,10 @@ class PendingInvoice extends Model
         'uuid',
         'type',
         'payment_type',
+        'settlement_type',
+        'wallet_id',
+        'customer_id',
+        'supplier_id',
         'party_id',
         'account_id',
         'currency',
@@ -40,6 +46,58 @@ class PendingInvoice extends Model
         'approved_by',
         'approved_at',
     ];
+
+    public static function returnSettlement(array $data, string $type, int $accountId): array
+    {
+        if (! in_array($type, [self::TYPE_SALE_RETURN, self::TYPE_PURCHASE_RETURN], true)) {
+            return $data;
+        }
+        $mode = $data['settlement_type'] ?? (($data['payment_type'] ?? 'cash') === 'credit' ? 'account' : 'cash');
+        $customer = $type === self::TYPE_SALE_RETURN;
+        $partyId = $data[$customer ? 'customer_id' : 'supplier_id'] ?? $data['party_id'] ?? null;
+        if ($mode === 'account') {
+            $party = $partyId ? Party::find($partyId) : null;
+            if (! $party || ! in_array($party->type, [$customer ? 'customer' : 'supplier', 'both'], true)) {
+                throw ValidationException::withMessages(['party_id' => $customer ? 'اختر زبوناً لتسوية مرتجع المبيعات.' : 'اختر مورداً لتسوية مرتجع المشتريات.']);
+            }
+        }
+        return array_merge($data, [
+            'settlement_type' => $mode,
+            'payment_type' => $mode === 'account' ? 'credit' : 'cash',
+            'wallet_id' => $mode === 'cash' ? $accountId : null,
+            'customer_id' => $mode === 'account' && $customer ? $partyId : null,
+            'supplier_id' => $mode === 'account' && ! $customer ? $partyId : null,
+            'party_id' => $mode === 'account' ? $partyId : ($data['party_id'] ?? null),
+        ]);
+    }
+
+    public function postReturnWallet(): void
+    {
+        if (! in_array($this->type, [self::TYPE_SALE_RETURN, self::TYPE_PURCHASE_RETURN], true)
+            || ($this->settlement_type ?? ($this->payment_type === 'credit' ? 'account' : 'cash')) !== 'cash') {
+            return;
+        }
+        if ($this->shift_id && Shift::find($this->shift_id)?->settlement_status === 'settled') {
+            throw ValidationException::withMessages(['shift' => 'تم تحويل محفظة الوردية مسبقاً.']);
+        }
+        $payments = $this->payments;
+        if ($payments->isEmpty()) {
+            $payments = collect([(object) [
+                'cashbox_code' => $this->cashbox ?: 'GENERAL_' . $this->currency,
+                'currency' => $this->currency, 'amount' => $this->total_amount,
+            ]]);
+        }
+        foreach ($payments as $index => $payment) {
+            $uuid = Uuid::uuid5(Uuid::NAMESPACE_URL, $this->uuid . ':pay:' . $index . ':' . $this->account_id . ':' . ($this->shift_id ?? 'none'))->toString();
+            WorkerWalletEntry::firstOrCreate(['uuid' => $uuid], [
+                'account_id' => $this->account_id, 'shift_id' => $this->shift_id,
+                'cashbox_code' => $payment->cashbox_code, 'currency' => $payment->currency,
+                'amount' => (float) $payment->amount * ($this->type === self::TYPE_SALE_RETURN ? -1 : 1),
+                'kind' => 'invoice_' . $this->type, 'reference' => $this->uuid,
+                'memo' => 'تسوية مرتجع', 'occurred_at' => $this->invoice_date ?? now(),
+            ]);
+        }
+    }
 
     protected function casts(): array
     {

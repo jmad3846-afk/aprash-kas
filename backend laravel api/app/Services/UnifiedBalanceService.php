@@ -63,6 +63,7 @@ class UnifiedBalanceService
             : $invoiceQuery->where('i.approval_status', 'approved');
         $invoices = $invoiceQuery->select('i.*', 'u.role as account_role')->get();
         foreach ($invoices as $invoice) {
+            if (in_array($invoice->type, ['sale_return', 'purchase_return', 'mtn_sale', 'mtn_return'], true)) continue;
             // Mobile worker/station receipts stay in their account wallet until the shift settles.
             if (in_array($invoice->account_role, ['worker', 'distribution_driver', 'station'], true)) continue;
             if ($applied->has('invoice:' . $invoice->id)) continue;
@@ -106,27 +107,16 @@ class UnifiedBalanceService
 
         // Account wallet balances remain separate from Desktop cashboxes until final shift settlement.
         $walletQuery = DB::table('worker_wallet_entries as e')
-            ->leftJoin('shifts as s', 's.id', '=', 'e.shift_id')
-            ->where('e.kind', '!=', 'shift_settlement');
-        if ($includeUnapproved) {
-            $walletQuery->where(function ($query) {
-                $query->whereNull('e.shift_id')->orWhere(function ($shiftQuery) {
-                    $shiftQuery->where('s.approval_status', '!=', 'rejected')
-                        ->where('s.start_approval_status', '!=', 'rejected');
-                });
-            });
-        } else {
-            $walletQuery->where(function ($query) {
-                $query->whereNull('e.shift_id')->orWhere('s.approval_status', '!=', 'approved');
-            });
-        }
+            ->join('shifts as s', 's.id', '=', 'e.shift_id')
+            ->where('e.kind', 'shift_settlement')
+            ->where('s.approval_status', 'approved');
         $walletEntries = $walletQuery
             ->select('e.cashbox_code', 'e.currency', 'e.amount', 'e.shift_id', 's.approval_status as shift_approval_status')
             ->get();
         foreach ($walletEntries as $entry) {
             if ($entry->shift_approval_status === 'approved' &&
                 $applied->has('shift:' . $entry->shift_id)) continue;
-            $addCash($entry->cashbox_code, $entry->currency, (float) $entry->amount);
+            $addCash($entry->cashbox_code, $entry->currency, -(float) $entry->amount);
         }
 
         $warehouses = [];

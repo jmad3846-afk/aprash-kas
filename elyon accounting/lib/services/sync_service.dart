@@ -463,10 +463,14 @@ class SyncService {
           : 'تم اعتماد فاتورة إرجاع MTN وتهجيرها إلى المرتجعات.';
     }
     final kind = _mapInvoiceKind('${invoice['type']}');
+    final isReturn = invoice['type'] == 'sale_return' || invoice['type'] == 'purchase_return';
+    final settlement = isReturn
+        ? '${invoice['settlement_type'] ?? (invoice['payment_type'] == 'credit' ? 'account' : 'cash')}'
+        : null;
     final currencyCode = '${invoice['currency'] ?? await currency()}';
     final wallet =
         _walletFor(currencyCode, '${invoice['cashbox'] ?? await cashbox()}');
-    final personId = await _resolvePerson(invoice);
+    final personId = await _resolvePerson(settlement == 'cash' ? {} : invoice);
     final items = await _resolveInvoiceItems(invoice);
     final total = _number(invoice['total_amount']) ??
         items.fold<double>(
@@ -537,6 +541,9 @@ class SyncService {
         currency: currencyCode,
         payments: payments,
         postPaymentsToCashbox: !deferWalletCash,
+        settlementType: settlement,
+        walletId: settlement == 'cash' ? 'mobile:${invoice['wallet_id'] ?? invoice['account_id'] ?? (invoice['account'] is Map ? (invoice['account'] as Map)['id'] : '')}' : null,
+        walletShiftId: _integer(invoice['shift_id']),
         items: items,
         discount: 0,
         sourceAccount: sourceAccount,
@@ -946,6 +953,10 @@ class SyncService {
           ],
         );
       }
+      await db.exec(
+        "UPDATE worker_wallet_ledger SET approval_status='settled' WHERE shift_id=? AND kind='return'",
+        [Variable(serverId)],
+      );
       for (final transfer in warehouseTransfers) {
         final transferId = _number(transfer['id'])?.toInt();
         final quantity = _number(transfer['quantity']);
@@ -1771,22 +1782,6 @@ class SyncService {
                 'balance_usd': 0.0,
               });
       final key = currencyCode == 'USD' ? 'balance_usd' : 'balance_syp';
-      entry[key] = _number(entry[key])! + (_number(row['balance']) ?? 0);
-    }
-    final walletRows = await db.rows(
-      "SELECT cashbox_code,currency,SUM(amount) balance FROM worker_wallet_ledger WHERE approval_status!='rejected' GROUP BY cashbox_code,currency",
-    );
-    for (final row in walletRows) {
-      final code = '${row['cashbox_code']}';
-      final entry = cashTotals.putIfAbsent(
-          code,
-          () => {
-                'code': code,
-                'name': code,
-                'balance_syp': 0.0,
-                'balance_usd': 0.0,
-              });
-      final key = '${row['currency']}' == 'USD' ? 'balance_usd' : 'balance_syp';
       entry[key] = _number(entry[key])! + (_number(row['balance']) ?? 0);
     }
 

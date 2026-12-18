@@ -181,6 +181,10 @@ class DesktopController extends Controller
     {
         $data = $request->validate([
             'payment_type' => ['required', Rule::in(['cash', 'credit'])],
+            'settlement_type' => ['nullable', Rule::in(['cash', 'account'])],
+            'wallet_id' => ['nullable', 'integer'],
+            'customer_id' => ['nullable', 'integer', 'exists:parties,id'],
+            'supplier_id' => ['nullable', 'integer', 'exists:parties,id'],
             'party_id' => ['nullable', 'integer', 'exists:parties,id'],
             'currency' => ['required', Rule::in(['SYP', 'USD'])],
             'cashbox' => ['nullable', 'string', Rule::in(['GENERAL_SYP','GENERAL_USD','SHAM_SYP','SHAM_USD'])],
@@ -200,6 +204,7 @@ class DesktopController extends Controller
         }
         return DB::transaction(function () use ($data, $invoice) {
             $model = PendingInvoice::whereKey($invoice)->lockForUpdate()->firstOrFail();
+            $data = PendingInvoice::returnSettlement($data, $model->type, $model->account_id);
             if ($model->approval_status !== PendingInvoice::STATUS_PENDING) abort(422, 'لا يمكن تعديل فاتورة تمت معالجتها.');
             $isMtnInvoice = in_array($model->type, ['mtn_sale', 'mtn_return'], true);
             $oldPaymentCount = $model->payments()->count();
@@ -219,6 +224,10 @@ class DesktopController extends Controller
                 $model->items()->create(array_merge($line, ['total' => $lineTotal, 'unit' => 'لتر']));
             }
             $model->update([
+                'settlement_type' => $data['settlement_type'] ?? null,
+                'wallet_id' => $data['wallet_id'] ?? null,
+                'customer_id' => $data['customer_id'] ?? null,
+                'supplier_id' => $data['supplier_id'] ?? null,
                 'payment_type' => $isMtnInvoice ? PendingInvoice::PAYMENT_CASH : $data['payment_type'],
                 'party_id' => $isMtnInvoice ? null : ($data['party_id'] ?? null),
                 'currency' => $data['currency'], 'cashbox' => $isMtnInvoice ? null : ($data['cashbox'] ?? null),
@@ -249,7 +258,7 @@ class DesktopController extends Controller
                     (float) $payment->amount * $cashboxSign,
                     $model->invoice_date ?? now(), $model->created_at,
                 );
-                if ($account?->isWorker()) {
+                if ($account?->isWorker() && ! in_array($model->type, ['sale_return', 'purchase_return'], true)) {
                     $walletDirection = $cashboxSign;
                     $ledgerUuid = Uuid::uuid5(Uuid::NAMESPACE_URL, $model->uuid . ':pay:' . $index . ':' . $model->account_id . ':' . ($model->shift_id ?? 'none'))->toString();
                     WorkerWalletEntry::firstOrCreate(['uuid' => $ledgerUuid], [
@@ -662,6 +671,10 @@ class DesktopController extends Controller
                     abort(422, 'تمت معالجة الفاتورة بحالة مختلفة. حدّث القائمة قبل المحاولة.');
                 }
                 if ($invoice->approval_status === PendingInvoice::STATUS_PENDING) {
+                    if ($data['status'] === 'approved') {
+                        PendingInvoice::returnSettlement($invoice->toArray(), $invoice->type, $invoice->account_id);
+                        $invoice->postReturnWallet();
+                    }
                     $invoice->update([
                         'approval_status' => $data['status'],
                         'approved_by' => $approverId,
@@ -714,6 +727,9 @@ class DesktopController extends Controller
                 }
                 if ($shift->approval_status === Shift::APPROVAL_PENDING) {
                     if ($data['status'] === 'approved') {
+                        if ($shift->invoices()->whereIn('type', ['sale_return', 'purchase_return'])->where('approval_status', 'pending')->exists()) {
+                            abort(422, 'اعتمد المرتجعات المعلقة قبل تحويل محفظة الوردية.');
+                        }
                         $codes = ['GENERAL_SYP' => 'SYP', 'GENERAL_USD' => 'USD', 'SHAM_SYP' => 'SYP', 'SHAM_USD' => 'USD'];
                         foreach ($codes as $code => $currency) {
                             $settlementUuid = Uuid::uuid5(Uuid::NAMESPACE_URL, $shift->uuid . ':settle:' . $code . ':' . $shift->account_id)->toString();
@@ -848,6 +864,10 @@ class DesktopController extends Controller
                         abort(422, 'تغيّرت حالة إحدى الفواتير أو السندات. لم تُعتمد أي حركة من هذه الدفعة.');
                     }
                     if ($row->approval_status === 'pending') {
+                        if ($type === 'invoice' && $status === 'approved') {
+                            PendingInvoice::returnSettlement($row->toArray(), $row->type, $row->account_id);
+                            $row->postReturnWallet();
+                        }
                         $row->update(['approval_status' => $status, 'approved_by' => $approverId, 'approved_at' => now()]);
                     }
                     continue;
@@ -873,6 +893,9 @@ class DesktopController extends Controller
                     }
                     if ($row->approval_status === Shift::APPROVAL_PENDING) {
                         if ($status === 'approved') {
+                            if ($row->invoices()->whereIn('type', ['sale_return', 'purchase_return'])->where('approval_status', 'pending')->exists()) {
+                                abort(422, 'اعتمد المرتجعات المعلقة قبل تحويل محفظة الوردية.');
+                            }
                             foreach (['GENERAL_SYP' => 'SYP', 'GENERAL_USD' => 'USD', 'SHAM_SYP' => 'SYP', 'SHAM_USD' => 'USD'] as $code => $currency) {
                                 $uuid = Uuid::uuid5(Uuid::NAMESPACE_URL, $row->uuid . ':settle:' . $code . ':' . $row->account_id)->toString();
                                 $balance = (float) WorkerWalletEntry::where('account_id', $row->account_id)

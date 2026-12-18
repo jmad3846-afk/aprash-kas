@@ -340,9 +340,13 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
 
   Future<void> _pickParty() async {
     final controller = context.read<AppController>();
+    final isReturn = widget.type == 'sale_return' || widget.type == 'purchase_return';
     final picked = await PartyPickerDialog.show(
       context,
-      parties: controller.parties,
+      parties: isReturn
+          ? controller.parties.where((party) => party.type == 'both' ||
+              party.type == (_isPurchase ? 'supplier' : 'customer')).toList()
+          : controller.parties,
       title: 'اختر ${_isPurchase ? 'المورد' : 'العميل / المعتمد'}',
     );
     if (picked != null) {
@@ -434,10 +438,13 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
       return;
     }
     if (!_formKey.currentState!.validate()) return;
-    if (_paymentType == 'credit' && _party == null) {
+    final isReturn = widget.type == 'sale_return' || widget.type == 'purchase_return';
+    if ((_paymentType == 'credit' && _party == null) ||
+        (isReturn && _paymentType == 'credit' &&
+            _party!.type != 'both' && _party!.type != (_isPurchase ? 'supplier' : 'customer'))) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('فاتورة آجل تتطلب اختيار عميل/مورد'),
+          content: Text('تسوية الحساب تتطلب اختيار الزبون أو المورد المناسب'),
           backgroundColor: Colors.red,
         ),
       );
@@ -486,6 +493,10 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
       kind: Movement.kindInvoice,
       type: widget.type,
       paymentType: _paymentType,
+      settlementType: isReturn ? (_paymentType == 'cash' ? 'cash' : 'account') : null,
+      walletId: isReturn && _paymentType == 'cash' ? controller.user?.id : null,
+      customerId: widget.type == 'sale_return' && _paymentType == 'credit' ? _party?.id : null,
+      supplierId: widget.type == 'purchase_return' && _paymentType == 'credit' ? _party?.id : null,
       partyId: _party?.id,
       partyName: _party?.name,
       items: validLines
@@ -714,15 +725,15 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
                   child: _SectionCard(
                     title: 'نوع الدفع',
                     child: SegmentedButton<String>(
-                      segments: const [
+                      segments: [
                         ButtonSegment(
                           value: 'cash',
-                          label: Text('نقدي'),
+                          label: Text(widget.type.endsWith('_return') ? 'نقدي / عبر المحفظة' : 'نقدي'),
                           icon: Icon(Icons.payments_outlined),
                         ),
                         ButtonSegment(
                           value: 'credit',
-                          label: Text('آجل'),
+                          label: Text(widget.type.endsWith('_return') ? 'تسوية حساب' : 'آجل'),
                           icon: Icon(Icons.schedule),
                         ),
                       ],
@@ -754,7 +765,7 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
             ),
             const SizedBox(height: 12),
 
-            if (!_isPurchase)
+            if (!_isPurchase && !(widget.type == 'sale_return' && _paymentType == 'credit'))
               _SectionCard(
                 title: 'الدفعات',
                 child: Column(

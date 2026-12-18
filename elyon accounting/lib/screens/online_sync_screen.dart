@@ -2175,6 +2175,10 @@ class _EditPendingInvoiceDialogState extends State<_EditPendingInvoiceDialog> {
     }
     Navigator.pop(context, {
       'payment_type': isMtn ? 'cash' : _payment,
+      'settlement_type': !isMtn && ['sale_return', 'purchase_return'].contains(widget.invoice['type'])
+          ? (_payment == 'credit' ? 'account' : 'cash') : null,
+      'customer_id': widget.invoice['type'] == 'sale_return' && _payment == 'credit' ? _partyId : null,
+      'supplier_id': widget.invoice['type'] == 'purchase_return' && _payment == 'credit' ? _partyId : null,
       'party_id': isMtn ? null : _partyId,
       'currency': widget.invoice['currency'] ?? 'SYP',
       'cashbox': isMtn || _cashboxCode.isEmpty ? null : _cashboxCode,
@@ -2235,12 +2239,12 @@ class _EditPendingInvoiceDialogState extends State<_EditPendingInvoiceDialog> {
                         child: DropdownButtonFormField<String>(
                           initialValue: _payment,
                           decoration:
-                              const InputDecoration(labelText: 'نوع الدفع'),
-                          items: const [
+                              InputDecoration(labelText: ['sale_return', 'purchase_return'].contains(widget.invoice['type']) ? 'تسوية المرتجع' : 'نوع الدفع'),
+                          items: [
                             DropdownMenuItem(
-                                value: 'cash', child: Text('نقدي')),
+                                value: 'cash', child: Text(['sale_return', 'purchase_return'].contains(widget.invoice['type']) ? 'نقدي / عبر المحفظة' : 'نقدي')),
                             DropdownMenuItem(
-                                value: 'credit', child: Text('آجل')),
+                                value: 'credit', child: Text(['sale_return', 'purchase_return'].contains(widget.invoice['type']) ? 'تسوية حساب' : 'آجل')),
                           ],
                           onChanged: (v) =>
                               setState(() => _payment = v ?? 'cash'),

@@ -320,6 +320,10 @@ class SyncController extends Controller
             'invoices.*.uuid' => ['required', 'string', 'max:64'],
             'invoices.*.type' => ['required', Rule::in(['sale', 'purchase', 'sale_return', 'purchase_return', 'mtn_sale', 'mtn_return'])],
             'invoices.*.payment_type' => ['nullable', Rule::in(['cash', 'credit'])],
+            'invoices.*.settlement_type' => ['nullable', Rule::in(['cash', 'account'])],
+            'invoices.*.wallet_id' => ['nullable', 'integer'],
+            'invoices.*.customer_id' => ['nullable', 'integer', 'exists:parties,id'],
+            'invoices.*.supplier_id' => ['nullable', 'integer', 'exists:parties,id'],
             'invoices.*.party_id' => ['nullable', 'integer', 'exists:parties,id'],
             'invoices.*.currency' => ['nullable', Rule::in(['SYP', 'USD'])],
             'invoices.*.cashbox' => ['nullable', 'string', 'max:50'],
@@ -439,7 +443,9 @@ class SyncController extends Controller
         ]);
 
         // الآجل يتطلب طرفاً؛ النقدي لا يتطلب طرفاً.
-        foreach ($data['invoices'] ?? [] as $invoice) {
+        $data['invoices'] ??= [];
+        foreach ($data['invoices'] as &$invoice) {
+            $invoice = PendingInvoice::returnSettlement($invoice, $invoice['type'], $request->user()->id);
             $isMtn = in_array($invoice['type'], ['mtn_sale', 'mtn_return'], true);
             if ($isMtn && ! in_array($request->user()->role, [User::ROLE_WORKER, User::ROLE_MTN_DRIVER], true)) {
                 throw ValidationException::withMessages(['invoices' => 'فواتير MTN متاحة للعامل وسائق MTN فقط.']);
@@ -454,6 +460,7 @@ class SyncController extends Controller
                 ]);
             }
         }
+        unset($invoice);
 
         if ($request->user()->isWorker()) {
             if ($request->user()->isMtnDriver()) {
@@ -619,6 +626,10 @@ class SyncController extends Controller
 
                     $items = $invoiceData['items'] ?? [];
                     $payments = $invoiceData['payments'] ?? [];
+                    if (in_array($invoiceData['type'], ['sale_return', 'purchase_return'], true)
+                        && ($invoiceData['settlement_type'] ?? null) === 'account') {
+                        $payments = [];
+                    }
 
                     // Resolve mobile/server warehouse references to the warehouse
                     // primary key. The column is an unsignedBigInteger.
@@ -696,6 +707,11 @@ class SyncController extends Controller
                     unset($payment);
 
                     $paid = collect($payments)->sum(fn ($p) => (float) ($p['invoice_amount'] ?? 0));
+                    if (in_array($invoiceData['type'], ['sale_return', 'purchase_return'], true)
+                        && ($invoiceData['settlement_type'] ?? null) === 'cash'
+                        && abs($paid - (float) $invoiceData['total_amount']) > 0.000001) {
+                        throw ValidationException::withMessages(['payments' => 'يجب أن تساوي دفعات المرتجع النقدي صافي المرتجع.']);
+                    }
                     if ($paid > (float) $invoiceData['total_amount'] + 0.000001) {
                         throw ValidationException::withMessages(['invoices' => 'مجموع دفعات الفاتورة يتجاوز إجماليها.']);
                     }
@@ -746,7 +762,8 @@ class SyncController extends Controller
                             $payment['cashbox_code'], $payment['currency'], (float) $payment['amount'] * $cashboxSign,
                             $invoice->invoice_date ?? now(), $sourceCreatedAt,
                         );
-                        if ($user->isWorker() || $user->isStation()) {
+                        if (($user->isWorker() || $user->isStation()) &&
+                            ! in_array($invoice->type, ['sale_return', 'purchase_return'], true)) {
                             $walletDirection = match ($invoice->type) {
                                 PendingInvoice::TYPE_SALE, PendingInvoice::TYPE_PURCHASE_RETURN => 1.0,
                                 PendingInvoice::TYPE_PURCHASE, PendingInvoice::TYPE_SALE_RETURN => -1.0,

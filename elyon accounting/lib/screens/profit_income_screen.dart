@@ -97,7 +97,7 @@ class _ProfitIncomeScreenState extends State<ProfitIncomeScreen> {
     final vars = [Variable(currencyCode), Variable(from), Variable(to)];
     final results = await Future.wait([
       widget.db.rows(
-        "SELECT COUNT(*) n,COALESCE(SUM(CASE WHEN kind='بيع' THEN total ELSE -total END),0) amount FROM invoices WHERE currency=? AND date(created_at) BETWEEN ? AND ? AND kind IN ('بيع','مرتجع مبيعات','سماح مبيعات')",
+        "SELECT COUNT(*) n,COALESCE(SUM(CASE WHEN kind='بيع' THEN total ELSE -total END),0) amount FROM invoices WHERE currency=? AND date(created_at) BETWEEN ? AND ? AND kind IN ('بيع','مرتجع مبيعات','سماح مبيعات') AND NOT (kind='مرتجع مبيعات' AND COALESCE(channel,'')='mtn_invoices')",
         vars,
       ),
       widget.db.rows(
@@ -105,7 +105,7 @@ class _ProfitIncomeScreenState extends State<ProfitIncomeScreen> {
         vars,
       ),
       widget.db.rows(
-        "SELECT COUNT(*) n,COALESCE(SUM(CASE WHEN i.kind='بيع' THEN ii.quantity*ii.cost_price ELSE -ii.quantity*ii.cost_price END),0) amount FROM invoices i JOIN invoice_items ii ON ii.invoice_id=i.id WHERE i.currency=? AND date(i.created_at) BETWEEN ? AND ? AND i.kind IN ('بيع','مرتجع مبيعات')",
+        "SELECT COUNT(*) n,COALESCE(SUM(CASE WHEN i.kind='بيع' THEN ii.quantity*ii.cost_price ELSE -ii.quantity*ii.cost_price END),0) amount FROM invoices i JOIN invoice_items ii ON ii.invoice_id=i.id WHERE i.currency=? AND date(i.created_at) BETWEEN ? AND ? AND i.kind IN ('بيع','مرتجع مبيعات') AND NOT (i.kind='مرتجع مبيعات' AND COALESCE(i.channel,'')='mtn_invoices')",
         vars,
       ),
       widget.db.rows(
