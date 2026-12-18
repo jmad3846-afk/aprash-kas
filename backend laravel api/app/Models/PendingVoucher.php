@@ -31,6 +31,7 @@ class PendingVoucher extends Model
         'channel',
         'amount',
         'quantity',
+        'settlement_mode',
         'unit_cost',
         'warehouse_id',
         'notes',

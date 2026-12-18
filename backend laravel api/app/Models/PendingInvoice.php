@@ -41,6 +41,7 @@ class PendingInvoice extends Model
         'channel',
         'invoice_date',
         'total_amount',
+        'allowance_amount',
         'notes',
         'approval_status',
         'approved_by',

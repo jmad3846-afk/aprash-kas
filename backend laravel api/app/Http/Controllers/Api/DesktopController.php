@@ -12,6 +12,7 @@ use App\Models\Warehouse;
 use App\Models\WarehouseTransfer;
 use App\Models\WorkerWalletEntry;
 use App\Services\SuperManagerActivityService;
+use App\Services\AllowanceValues;
 use App\Services\UnifiedBalanceService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -227,6 +228,10 @@ class DesktopController extends Controller
                 $total += $lineTotal;
                 $model->items()->create(array_merge($line, ['total' => $lineTotal, 'unit' => 'لتر']));
             }
+            $allowance = in_array($model->type, ['sale', 'purchase'], true)
+                ? (float) $model->allowance_amount : 0.0;
+            if ($allowance > $total) abort(422, 'قيمة السمح تتجاوز إجمالي الفاتورة.');
+            $total = round($total - $allowance, 2);
             $model->update([
                 'settlement_type' => $data['settlement_type'] ?? null,
                 'wallet_id' => $data['wallet_id'] ?? null,
@@ -299,6 +304,7 @@ class DesktopController extends Controller
             'notes' => ['nullable', 'string', 'max:2000'],
             'voucher_date' => ['nullable', 'date'],
             'expense_mode' => ['nullable', Rule::in(['money', 'inventory', 'mtn_balance'])],
+            'settlement_mode' => ['nullable', Rule::in(['account', 'cash'])],
             'quantity' => ['nullable', 'numeric', 'gt:0'],
             'warehouse_id' => ['nullable', 'integer', 'exists:warehouses,id'],
         ]);
@@ -312,6 +318,16 @@ class DesktopController extends Controller
                 ? ($data['type'] ?? $model->type)
                 : $model->type;
             $partyId = $data['party_id'] ?? null;
+            $allowance = in_array($type, ['allowance_granted', 'allowance_received'], true);
+            $settlement = $allowance ? ($data['settlement_mode'] ?? $model->settlement_mode) : null;
+            if ($allowance) {
+                $party = \App\Models\Party::find($partyId);
+                $role = $type === 'allowance_granted' ? 'customer' : 'supplier';
+                if (! $party || ! in_array($party->type, [$role, 'both'], true) ||
+                    ! in_array($settlement, ['account', 'cash'], true) || (float) $data['amount'] <= 0) {
+                    abort(422, 'بيانات السمح غير صحيحة.');
+                }
+            }
             if (in_array($type, ['receipt', 'payment'], true) && ! $partyId) {
                 abort(422, 'سند القبض أو الدفع يتطلب اختيار العميل أو المورد.');
             }
@@ -346,7 +362,7 @@ class DesktopController extends Controller
                 }
             }
             $cashbox = null;
-            if ($mode === 'money') {
+            if ($mode === 'money' && (! $allowance || $settlement === 'cash')) {
                 $cashbox = $data['cashbox'] ?? ('GENERAL_' . $data['currency']);
                 $family = str_starts_with($cashbox, 'SHAM_') ? 'SHAM' : 'GENERAL';
                 $expectedCode = $family . '_' . $data['currency'];
@@ -366,12 +382,13 @@ class DesktopController extends Controller
                 'expense_mode' => $mode,
                 'quantity' => $quantity,
                 'warehouse_id' => $warehouseId,
+                'settlement_mode' => $settlement,
             ]);
 
             WorkerWalletEntry::where('account_id', $model->account_id)
                 ->where('reference', $model->uuid)->delete();
             if ($mode === 'money' && $model->account?->isWorker() && $model->cashbox) {
-                $direction = in_array($model->type, ['income', 'receipt'], true) ? 1.0 : -1.0;
+                $direction = in_array($model->type, ['income', 'receipt', 'allowance_received'], true) ? 1.0 : -1.0;
                 $ledgerUuid = Uuid::uuid5(Uuid::NAMESPACE_URL, $model->uuid . ':wallet:' . $model->account_id . ':' . ($model->shift_id ?? 'none'))->toString();
                 WorkerWalletEntry::create([
                     'uuid' => $ledgerUuid,
@@ -684,6 +701,7 @@ class DesktopController extends Controller
                         'approved_by' => $approverId,
                         'approved_at' => now(),
                     ]);
+                    AllowanceValues::record($invoice);
                 }
                 return $invoice->fresh(['items', 'party', 'account', 'approver']);
             });
@@ -825,6 +843,7 @@ class DesktopController extends Controller
                     'approved_by' => $approverId,
                     'approved_at' => now(),
                 ]));
+                AllowanceValues::record($voucher);
             }
             return $voucher->fresh(['party', 'account', 'approver']);
         });
@@ -877,6 +896,7 @@ class DesktopController extends Controller
                         $values = $type === 'voucher' && $status === 'approved'
                             ? $row->inventoryApprovalValues() : [];
                         $row->update(array_merge($values, ['approval_status' => $status, 'approved_by' => $approverId, 'approved_at' => now()]));
+                        AllowanceValues::record($row);
                     }
                     continue;
                 }

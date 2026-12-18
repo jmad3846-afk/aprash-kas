@@ -51,6 +51,12 @@ class _InvoiceLine {
 class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
   final _formKey = GlobalKey<FormState>();
   final _notesController = TextEditingController();
+  final _allowanceController = TextEditingController();
+  bool get _hasAllowance => widget.type == 'sale' || widget.type == 'purchase';
+  double get _allowance {
+    final value = num.tryParse(_allowanceController.text.trim().replaceAll(',', ''));
+    return value != null && value.isFinite ? value.toDouble() : 0;
+  }
   final List<_InvoiceLine> _lines = [];
   final Map<String, TextEditingController> _paymentAmounts = {
     'GENERAL_SYP': TextEditingController(),
@@ -113,6 +119,7 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
   void initState() {
     super.initState();
     final existing = widget.existingMovement;
+    if (existing != null) _allowanceController.text = '${existing.allowanceAmount}';
     if (existing == null) {
       _lines.add(_InvoiceLine());
     } else {
@@ -171,6 +178,7 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
   @override
   void dispose() {
     _notesController.dispose();
+    _allowanceController.dispose();
     for (final c in _paymentAmounts.values) {
       c.dispose();
     }
@@ -207,7 +215,7 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
   }
 
   double get _grandTotal =>
-      _lines.fold(0.0, (sum, l) => sum + l.quantity * l.unitPrice);
+      _lines.fold(0.0, (sum, l) => sum + l.quantity * l.unitPrice) - (_hasAllowance ? _allowance : 0);
   double get _paidAmount =>
       !_isPurchase && _payments.isEmpty && _paymentType == 'cash'
       ? _grandTotal
@@ -439,7 +447,10 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
     }
     if (!_formKey.currentState!.validate()) return;
     final isReturn = widget.type == 'sale_return' || widget.type == 'purchase_return';
-    if ((_paymentType == 'credit' && _party == null) ||
+    if ((_hasAllowance && _allowance > 0 &&
+            (_party == null || (_party!.type != 'both' &&
+              _party!.type != (_isPurchase ? 'supplier' : 'customer')))) ||
+        (_paymentType == 'credit' && _party == null) ||
         (isReturn && _paymentType == 'credit' &&
             _party!.type != 'both' && _party!.type != (_isPurchase ? 'supplier' : 'customer'))) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -530,6 +541,7 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
           )
           .toList(),
       totalAmount: _grandTotal,
+      allowanceAmount: _hasAllowance ? _allowance : 0,
       currency: _currency,
       cashbox: cashbox,
       payments: !_isPurchase ? invoicePayments : const [],
@@ -864,6 +876,14 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
             ),
             const SizedBox(height: 12),
 
+            if (_hasAllowance)
+              TextFormField(
+                controller: _allowanceController,
+                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                decoration: InputDecoration(labelText: _isPurchase ? 'سمح مكتسب' : 'سمح ممنوح'),
+                onChanged: (_) => setState(() => _payments = []),
+                validator: (_) => _allowance < 0 || _grandTotal < 0 ? 'قيمة السمح غير صحيحة' : null,
+              ),
             // الإجمالي
             Container(
               padding: const EdgeInsets.all(16),

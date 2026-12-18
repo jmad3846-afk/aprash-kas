@@ -1763,6 +1763,10 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
 
   Future<void> _editInvoice(
       AppDatabase db, Map<String, Object?> invoice) async {
+    if (['سماح مبيعات', 'سماح مشتريات'].contains(invoice['kind'])) {
+      await _editAllowance(db, invoice);
+      return;
+    }
     final people = await db.rows('SELECT id,name FROM persons ORDER BY name');
     final items = await db.rows(
         'SELECT ii.*,p.name FROM invoice_items ii JOIN products p ON p.id=ii.product_id WHERE ii.invoice_id=?',
@@ -1936,6 +1940,50 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
       (x['quantity'] as TextEditingController).dispose();
       (x['price'] as TextEditingController).dispose();
     }
+  }
+
+  Future<void> _editAllowance(AppDatabase db, Map<String, Object?> invoice) async {
+    final people = await db.rows('SELECT id,name,type FROM persons ORDER BY name');
+    if (!mounted) return;
+    final amount = TextEditingController(text: '${invoice['total']}');
+    final state = <String, Object?>{
+      'person': invoice['person_id'], 'currency': invoice['currency'],
+      'mode': invoice['settlement_type'] ?? 'account',
+      'wallet': 'GENERAL_${invoice['currency']}',
+    };
+    final saved = await showDialog<bool>(context: context, builder: (context) =>
+      StatefulBuilder(builder: (context, refresh) => AlertDialog(
+        title: Text('تعديل ${invoice['kind']}'),
+        content: SizedBox(width: 400, child: Column(mainAxisSize: MainAxisSize.min, children: [
+          _searchSelect('الطرف', state, 'person', people.where((p) =>
+            p['type'] == 'كلاهما' || p['type'] == (invoice['kind'] == 'سماح مبيعات' ? 'عميل' : 'مورد'))
+            .map((p) => [p['id'], p['name']]).toList(), onSelection: () => refresh(() {})),
+          _input(amount, 'قيمة السمح', numeric: true),
+          _choice('العملة', state, 'currency', ['SYP','USD'], onChanged: (v) =>
+            refresh(() => state['wallet'] = 'GENERAL_$v')),
+          _choice('التسوية', state, 'mode', ['account','cash'], onChanged: (_) => refresh(() {})),
+          if (state['mode'] == 'cash') _choice('الصندوق', state, 'wallet',
+            _walletOptions('${state['currency']}')),
+        ])),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('إلغاء')),
+          FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('حفظ')),
+        ],
+      )));
+    if (saved == true) {
+      try {
+        final value = num.tryParse(amount.text.trim().replaceAll(',', ''));
+        await db.saveStandaloneAllowance(id: invoice['id'] as int,
+          kind: '${invoice['kind']}', person: _homeNum(state['person'])?.toInt() ?? 0,
+          currency: '${state['currency']}', amount: value?.toDouble() ?? 0,
+          settlement: '${state['mode']}', wallet: '${state['wallet']}');
+        await _publishPeopleStatement(db);
+        if (mounted) setState(() {});
+      } catch (e) {
+        if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
+      }
+    }
+    amount.dispose();
   }
 
   Future<void> _deleteInvoice(
@@ -2616,6 +2664,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
         state['accountCurrency'] = 'USD';
     }
     final invoiceItems = <Map<String, Object?>>[];
+    bool standaloneAllowance() => active == Module.returns &&
+        ['سماح مبيعات','سماح مشتريات'].contains(state['returnKind']);
     bool invoiceUsesSalePrice() =>
         active == Module.sales ||
         (active == Module.returns &&
@@ -2757,8 +2807,10 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                           : 'الشخص',
                       state,
                       'person',
-                      people.where((p) => active != Module.returns || state['returnSettlement'] != 'account' ||
-                          p['type'] == 'كلاهما' || p['type'] == (state['returnKind'] == 'مرتجع مشتريات' ? 'مورد' : 'عميل'))
+                      people.where((p) => active != Module.returns ||
+                          (!standaloneAllowance() && state['returnSettlement'] != 'account') ||
+                          p['type'] == 'كلاهما' || p['type'] ==
+                            (['مرتجع مشتريات','سماح مشتريات'].contains(state['returnKind']) ? 'مورد' : 'عميل'))
                           .map((p) => [p['id'], p['name']]).toList(),
                       onSelection: () {
                         if (active == Module.vouchers) {
@@ -2962,7 +3014,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                         'سماح مبيعات',
                         'سماح مشتريات'
                       ], onChanged: (_) {
-                        if (state['returnSettlement'] == 'account') state['person'] = null;
+                        state['person'] = null;
                         final p =
                             products.where((p) => p['id'] == state['product']);
                         if (p.isNotEmpty) {
@@ -2973,13 +3025,13 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                         }
                         refresh(() {});
                       }),
-                    if (active == Module.returns && ['مرتجع مبيعات', 'مرتجع مشتريات'].contains(state['returnKind']))
+                    if (active == Module.returns)
                       _choice('تسوية المرتجع', state, 'returnSettlement', ['cash', 'account'],
                           onChanged: (value) {
                             if (value == 'account') state['person'] = null;
                             refresh(() {});
                           }),
-                    if (active == Module.returns && ['مرتجع مبيعات', 'مرتجع مشتريات'].contains(state['returnKind']) && state['returnSettlement'] == 'cash')
+                    if (active == Module.returns && state['returnSettlement'] == 'cash')
                       _choice('صندوق المحفظة عند التحويل', state, 'returnWallet',
                           _walletOptions('${state['currency']}'), onChanged: (_) => refresh(() {})),
                     _choice('عملة الفاتورة', state, 'currency', ['SYP', 'USD'],
@@ -2995,6 +3047,9 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                       }
                       refresh(() {});
                     }),
+                    if (standaloneAllowance())
+                      _input(amountCtrl, 'قيمة السمح', numeric: true),
+                    if (!standaloneAllowance()) ...[
                     _input(discountCtrl,
                         active == Module.sales ? 'خصم ممنوح' : 'خصم مكتسب',
                         numeric: true, onChanged: (_) => refresh(() {})),
@@ -3180,6 +3235,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                           refresh(() => state['invoicePayments'] = entered);
                       },
                     ),
+                    ],
                   ],
                   if (active == Module.reports) const Text(''),
                 ],
@@ -3349,6 +3405,18 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                     case Module.sales:
                     case Module.purchases:
                     case Module.returns:
+                      if (standaloneAllowance()) {
+                        await db.saveStandaloneAllowance(
+                          kind: '${state['returnKind']}',
+                          person: _homeNum(state['person'])?.toInt() ?? 0,
+                          currency: '${state['currency']}',
+                          amount: num.tryParse(amountCtrl.text.trim().replaceAll(',', ''))?.toDouble() ?? 0,
+                          settlement: '${state['returnSettlement']}',
+                          wallet: '${state['returnWallet']}',
+                        );
+                        await _publishPeopleStatement(db);
+                        break;
+                      }
                       if (invoiceItems.isEmpty)
                         throw Exception('أضف صنفاً واحداً على الأقل');
                       await db.saveInvoice(

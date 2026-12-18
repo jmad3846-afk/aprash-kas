@@ -233,6 +233,20 @@ class _HomeScreenState extends State<HomeScreen> {
                     ),
                   if (full)
                     _ActionButton(
+                      label: 'سمح ممنوح',
+                      icon: Icons.discount_outlined,
+                      color: AppColors.expense,
+                      onTap: () => _onButtonTap(() => _openVoucher('allowance_granted')),
+                    ),
+                  if (full)
+                    _ActionButton(
+                      label: 'سمح مكتسب',
+                      icon: Icons.discount_outlined,
+                      color: AppColors.income,
+                      onTap: () => _onButtonTap(() => _openVoucher('allowance_received')),
+                    ),
+                  if (full)
+                    _ActionButton(
                       label: 'إيراد',
                       icon: Icons.attach_money,
                       color: AppColors.income,

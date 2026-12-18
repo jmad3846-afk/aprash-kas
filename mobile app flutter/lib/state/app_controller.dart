@@ -602,8 +602,8 @@ class AppController extends ChangeNotifier {
         } else {
           final code = movement.cashbox ?? '';
           final direction = switch (movement.type) {
-            'expense' || 'payment' => -1.0,
-            'income' || 'receipt' => 1.0,
+            'expense' || 'payment' || 'allowance_granted' => -1.0,
+            'income' || 'receipt' || 'allowance_received' => 1.0,
             _ => 0.0,
           };
           if (totals.containsKey(code) &&

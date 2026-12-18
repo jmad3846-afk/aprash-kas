@@ -77,6 +77,7 @@ class Movement {
   final String? expenseMode; // money | inventory
   final double quantity; // liters for inventory expenses
   final double totalAmount; // للفواتير
+  final double allowanceAmount;
   final String currency; // SYP | USD
   final String? cashbox;
   final List<Map<String, dynamic>> payments;
@@ -109,6 +110,7 @@ class Movement {
     this.expenseMode,
     this.quantity = 0,
     this.totalAmount = 0,
+    this.allowanceAmount = 0,
     this.currency = 'SYP',
     this.cashbox,
     this.payments = const [],
@@ -141,6 +143,8 @@ class Movement {
           'income' => 'إيراد',
           'receipt' => 'سند قبض',
           'payment' => 'سند دفع',
+          'allowance_granted' => 'سمح ممنوح',
+          'allowance_received' => 'سمح مكتسب',
           _ => type,
         };
 
@@ -183,6 +187,7 @@ class Movement {
       expenseMode: expenseMode ?? this.expenseMode,
       quantity: quantity ?? this.quantity,
       totalAmount: totalAmount,
+      allowanceAmount: allowanceAmount,
       currency: currency ?? this.currency,
       cashbox: cashbox ?? this.cashbox,
       payments: payments ?? this.payments,
@@ -229,6 +234,8 @@ class Movement {
       expenseMode: json['expense_mode'] as String?,
       quantity: quantity.isFinite ? quantity : 0,
       totalAmount: totalAmount.isFinite ? totalAmount : 0,
+      allowanceAmount: (_movementNum(json['allowance_amount'])?.toDouble() ?? 0).isFinite
+          ? (_movementNum(json['allowance_amount'])?.toDouble() ?? 0) : 0,
       currency: json['currency'] as String? ?? 'SYP',
       cashbox: json['cashbox'] as String?,
       payments: (json['payments'] as List? ?? [])
@@ -264,6 +271,7 @@ class Movement {
     'expense_mode': expenseMode,
     'quantity': quantity,
     'total_amount': totalAmount,
+    'allowance_amount': allowanceAmount,
     'currency': currency,
     'cashbox': cashbox,
     'payments': payments,
@@ -301,6 +309,7 @@ class Movement {
     'invoice_date': date,
     'source_created_at': createdAt,
     'total_amount': totalAmount,
+    'allowance_amount': allowanceAmount,
     'notes': notes,
     'items': items.map((e) => e.toJson()).toList(),
   };
@@ -314,6 +323,8 @@ class Movement {
     'cashbox': cashbox,
     'amount': amount,
     'expense_mode': expenseMode,
+    if (type == 'allowance_granted' || type == 'allowance_received')
+      'settlement_mode': settlementType,
     // The API accepts a positive quantity for every voucher payload. Ordinary
     // expenses do not have a quantity field in the UI, so send a safe unit
     // quantity; inventory expenses retain their explicitly entered litres.

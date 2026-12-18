@@ -14,7 +14,7 @@ num? _databaseNum(Object? value) {
 class AppDatabase extends _$AppDatabase {
   AppDatabase() : super(driftDatabase(name: 'elyon_accounting'));
   @override
-  int get schemaVersion => 41;
+  int get schemaVersion => 42;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -101,6 +101,7 @@ class AppDatabase extends _$AppDatabase {
                 [code, name, currency, 'system']);
           }
           await _createIncomeValueStorage();
+          await _createAllowanceStorage();
         },
         onUpgrade: (m, from, to) async {
           Future<void> addColumnIfMissing(
@@ -620,8 +621,37 @@ class AppDatabase extends _$AppDatabase {
           if (from < 41) {
             await _createIncomeValueStorage();
           }
+          if (from < 42) await _createAllowanceStorage();
         },
       );
+
+  Future<void> _createAllowanceStorage() async {
+    await customStatement('''CREATE TABLE IF NOT EXISTS allowances(
+      source_type TEXT NOT NULL,source_id INTEGER NOT NULL,
+      approval_state TEXT NOT NULL,invoice_id INTEGER NOT NULL REFERENCES invoices(id) ON DELETE CASCADE,
+      person_id INTEGER NOT NULL REFERENCES persons(id),currency TEXT NOT NULL,
+      kind TEXT NOT NULL,amount REAL NOT NULL,settlement_mode TEXT NOT NULL,
+      PRIMARY KEY(source_type,source_id,approval_state))''');
+    await customStatement('''INSERT OR IGNORE INTO allowances
+      SELECT 'invoice',id,'approved',id,person_id,currency,
+        CASE WHEN kind IN ('بيع','سماح مبيعات') THEN 'granted' ELSE 'received' END,
+        CASE WHEN kind IN ('سماح مبيعات','سماح مشتريات') THEN total ELSE discount END,
+        COALESCE(settlement_type,'account')
+      FROM invoices WHERE (kind IN ('بيع','توريد') AND discount>0)
+        OR (kind IN ('سماح مبيعات','سماح مشتريات') AND total>0)''');
+  }
+
+  Future<void> _saveAllowance(int id, String kind, int person, String currency,
+      double amount, String mode) async {
+    await exec("DELETE FROM allowances WHERE source_type='invoice' AND source_id=? AND approval_state='approved'", [Variable(id)]);
+    if (amount <= 0 || !['بيع','توريد','سماح مبيعات','سماح مشتريات'].contains(kind)) return;
+    await exec('''INSERT INTO allowances(source_type,source_id,approval_state,invoice_id,person_id,currency,kind,amount,settlement_mode)
+      VALUES('invoice',?,'approved',?,?,?,?,?,?)''', [
+      Variable(id), Variable(id), Variable(person), Variable(currency),
+      Variable(kind == 'بيع' || kind == 'سماح مبيعات' ? 'granted' : 'received'),
+      Variable(amount), Variable(mode),
+    ]);
+  }
 
   Future<void> _createIncomeValueStorage() async {
     Future<void> column(String table, String name, String definition) async {
@@ -1327,13 +1357,18 @@ class AppDatabase extends _$AppDatabase {
           }
           gross += q * p;
         }
-        if (discount < 0 || discount > gross)
+        if (!discount.isFinite || discount < 0 || discount > gross)
           throw Exception('قيمة الخصم غير صالحة');
         if (approvedTotal != null && (!approvedTotal.isFinite || approvedTotal < 0)) {
           throw ArgumentError('قيمة الفاتورة المعتمدة غير صحيحة');
         }
         final total = approvedTotal ?? gross - discount;
         final isReturn = kind == 'مرتجع مبيعات' || kind == 'مرتجع توريد';
+        final isAllowance = kind == 'سماح مبيعات' || kind == 'سماح مشتريات';
+        if (isAllowance && (items.isNotEmpty || total <= 0 ||
+            !['account', 'cash'].contains(settlementType))) {
+          throw Exception('أدخل قيمة السمح وطريقة التسوية دون أصناف');
+        }
         if (isReturn && settlementType == 'account') {
           final people = await rows('SELECT type FROM persons WHERE id=?', [Variable(person)]);
           final allowed = kind == 'مرتجع مبيعات' ? 'عميل' : 'مورد';
@@ -1345,7 +1380,7 @@ class AppDatabase extends _$AppDatabase {
         var paidTotal = 0.0;
         final effectivePayments = isReturn && settlementType == 'account'
             ? <Map<String, Object?>>[]
-            : isReturn && settlementType == 'cash' && payments.isEmpty
+            : (isReturn || isAllowance) && settlementType == 'cash' && payments.isEmpty
                 ? <Map<String, Object?>>[{'wallet': walletCode ?? 'GENERAL_$currency', 'amount': total}]
                 : payments;
         for (final p in effectivePayments) {
@@ -1399,6 +1434,15 @@ class AppDatabase extends _$AppDatabase {
         );
         final id =
             (await rows('SELECT last_insert_rowid() AS id')).first['id'] as int;
+        await _saveAllowance(id, kind, person, currency,
+            isAllowance ? total : discount, isAllowance ? settlementType! : 'account');
+        if (isAllowance) {
+          await exec('UPDATE invoices SET settlement_type=?,customer_id=?,supplier_id=? WHERE id=?', [
+            Variable(settlementType),
+            Variable(kind == 'سماح مبيعات' ? person : null),
+            Variable(kind == 'سماح مشتريات' ? person : null), Variable(id),
+          ]);
+        }
         if (isReturn && settlementType != null) {
           await exec('UPDATE invoices SET settlement_type=?,wallet_id=?,customer_id=?,supplier_id=? WHERE id=?', [
             Variable(settlementType), Variable(settlementType == 'cash' ? walletId ?? 'desktop' : null),
@@ -1427,9 +1471,7 @@ class AppDatabase extends _$AppDatabase {
           if (productId == null || q <= 0 || !q.isFinite) {
             throw Exception('بيانات صنف المرتجع غير صالحة');
           }
-          final cost = kind == 'توريد' && gross > 0
-              ? rawCost * (gross - discount) / gross
-              : rawCost;
+          final cost = rawCost;
           final costColumn = currency == 'USD' ? 'cost_usd' : 'cost_syp';
           final saleColumn = currency == 'USD' ? 'sale_usd' : 'sale_syp';
           final before = kind == 'توريد'
@@ -1579,7 +1621,8 @@ class AppDatabase extends _$AppDatabase {
     Map<String, Object?> invoice, {
     Map<int, double> warehouseStockAdjustments = const {},
   }) async {
-    if (invoice['settlement_type'] != null) {
+    if (invoice['settlement_type'] != null &&
+        !['سماح مبيعات','سماح مشتريات'].contains(invoice['kind'])) {
       throw Exception('لا يمكن تعديل أو حذف مرتجع مرتبط بتسوية محفظة أو حساب بعد ترحيله.');
     }
     final oldCurrency = '${invoice['currency']}';
@@ -1761,6 +1804,51 @@ class AppDatabase extends _$AppDatabase {
     }
   }
 
+  Future<int> saveStandaloneAllowance({
+    required String kind, required int person, required String currency,
+    required double amount, required String settlement, required String wallet,
+    int? id, String? createdAt,
+  }) => transaction(() async {
+    if (!['سماح مبيعات','سماح مشتريات'].contains(kind) ||
+        !['SYP','USD'].contains(currency) || !amount.isFinite || amount <= 0 ||
+        !['account','cash'].contains(settlement)) {
+      throw Exception('بيانات السمح غير صحيحة');
+    }
+    final people = await rows('SELECT type FROM persons WHERE id=?', [Variable(person)]);
+    final role = kind == 'سماح مبيعات' ? 'عميل' : 'مورد';
+    if (people.isEmpty || ![role,'كلاهما'].contains(people.first['type'])) {
+      throw Exception('اختر الطرف المناسب للسمح');
+    }
+    if (settlement == 'cash') _validateWallet(wallet, currency);
+    if (id == null) {
+      return saveInvoice(kind: kind, person: person, currency: currency,
+        items: const [], payments: settlement == 'cash'
+          ? [{'wallet': wallet, 'amount': amount}] : const [],
+        settlementType: settlement, approvedTotal: amount, createdAt: createdAt);
+    }
+    final old = await rows('SELECT * FROM invoices WHERE id=?', [Variable(id)]);
+    if (old.isEmpty || !['سماح مبيعات','سماح مشتريات'].contains(old.first['kind'])) {
+      throw Exception('السمح غير موجود');
+    }
+    await _reverseInvoice(id, old.first);
+    await exec('UPDATE invoices SET kind=?,person_id=?,currency=?,total=?,discount=0,first_payment=?,payment=?,settlement_type=?,customer_id=?,supplier_id=? WHERE id=?', [
+      Variable(kind), Variable(person), Variable(currency), Variable(amount),
+      Variable(settlement == 'cash' ? amount : 0.0),
+      Variable(settlement == 'cash' ? 'نقدي' : 'آجل'), Variable(settlement),
+      Variable(kind == 'سماح مبيعات' ? person : null),
+      Variable(kind == 'سماح مشتريات' ? person : null), Variable(id),
+    ]);
+    if (settlement == 'account') {
+      final col = currency == 'USD' ? 'balance_usd' : 'balance_syp';
+      await exec('UPDATE persons SET $col=$col+? WHERE id=?',
+        [Variable(amount * (kind == 'سماح مبيعات' ? -1 : 1)), Variable(person)]);
+    } else {
+      await _postInvoicePayments(id, kind, currency, amount, [{'wallet': wallet, 'amount': amount}]);
+    }
+    await _saveAllowance(id, kind, person, currency, amount, settlement);
+    return id;
+  });
+
   Future<void> updateInvoice(
           {required int id,
           required String kind,
@@ -1813,7 +1901,7 @@ class AppDatabase extends _$AppDatabase {
           }
           gross += qty * _databaseNum(item['price'])!.toDouble();
         }
-        if (discount < 0 || discount > gross)
+        if (!discount.isFinite || discount < 0 || discount > gross)
           throw Exception('قيمة الخصم غير صالحة');
         final total = gross - discount;
         final idCol = currency == 'USD' ? 'balance_usd' : 'balance_syp';
@@ -1829,15 +1917,15 @@ class AppDatabase extends _$AppDatabase {
               const Variable('MULTI'),
               Variable(id)
             ]);
+
+        await _saveAllowance(id, kind, person, currency, discount, 'account');
         await exec(
             'DELETE FROM invoice_items WHERE invoice_id=?', [Variable(id)]);
         for (final item in items) {
           final qty = _databaseNum(item['quantity'])!.toDouble();
           final price = _databaseNum(item['price'])!.toDouble();
           final rawCost = _databaseNum(item['cost'])!.toDouble();
-          final effectiveCost = kind == 'توريد' && gross > 0
-              ? rawCost * (gross - discount) / gross
-              : rawCost;
+          final effectiveCost = rawCost;
           final costColumn = currency == 'USD' ? 'cost_usd' : 'cost_syp';
           final saleColumn = currency == 'USD' ? 'sale_usd' : 'sale_syp';
           final before = kind == 'توريد'
@@ -1967,6 +2055,7 @@ class AppDatabase extends _$AppDatabase {
         );
         await exec(
             'DELETE FROM invoice_items WHERE invoice_id=?', [Variable(id)]);
+        await exec('DELETE FROM allowances WHERE invoice_id=?', [Variable(id)]);
         await exec('DELETE FROM invoices WHERE id=?', [Variable(id)]);
       });
 

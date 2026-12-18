@@ -39,6 +39,8 @@ class _VoucherFormScreenState extends State<VoucherFormScreen> {
   DateTime _date = DateTime.now();
   bool _saving = false;
   bool get _isMtnExpense => widget.type == 'mtn_expense';
+  bool get _allowance => widget.type == 'allowance_granted' || widget.type == 'allowance_received';
+  String _settlement = 'account';
 
   @override
   void initState() {
@@ -50,6 +52,7 @@ class _VoucherFormScreenState extends State<VoucherFormScreen> {
           ? existing.quantity.toString()
           : '';
       _expenseMode = existing.expenseMode ?? 'money';
+      _settlement = existing.settlementType ?? 'account';
       _inventoryWarehouseId = existing.warehouseId;
       _notesController.text = existing.notes ?? '';
       _currency = existing.currency == 'USD' ? 'USD' : 'SYP';
@@ -77,6 +80,8 @@ class _VoucherFormScreenState extends State<VoucherFormScreen> {
     'income' => 'إضافة إيراد',
     'receipt' => 'إضافة سند قبض',
     'payment' => 'إضافة سند دفع',
+    'allowance_granted' => 'إضافة سمح ممنوح',
+    'allowance_received' => 'إضافة سمح مكتسب',
     _ => 'إضافة سند',
   };
 
@@ -113,7 +118,7 @@ class _VoucherFormScreenState extends State<VoucherFormScreen> {
     }
   }
 
-  bool get _requiresParty => widget.type == 'receipt' || widget.type == 'payment';
+  bool get _requiresParty => widget.type == 'receipt' || widget.type == 'payment' || _allowance;
 
   Future<void> _pickDate() async {
     final picked = await showDatePicker(
@@ -140,6 +145,15 @@ class _VoucherFormScreenState extends State<VoucherFormScreen> {
   }
 
   Future<void> _save() async {
+    if (_allowance && _party != null) {
+      final role = widget.type == 'allowance_granted' ? 'customer' : 'supplier';
+      if (_party!.type != role && _party!.type != 'both') {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('اختر الطرف المناسب للسمح')),
+        );
+        return;
+      }
+    }
     if (_requiresParty && (_party?.id == null || _party!.name.trim().isEmpty)) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('يرجى اختيار الشخص / الطرف أولاً')),
@@ -168,11 +182,12 @@ class _VoucherFormScreenState extends State<VoucherFormScreen> {
       uuid: widget.existingMovement?.uuid ?? const Uuid().v4(),
       kind: Movement.kindVoucher,
       type: widget.type,
+      settlementType: _allowance ? _settlement : null,
       partyId: widget.type == 'expense' || _isMtnExpense ? null : _party?.id,
       partyName: widget.type == 'expense' || _isMtnExpense
           ? null
           : _party?.name,
-      cashbox: inventoryExpense || _isMtnExpense ? null : _cashbox,
+      cashbox: inventoryExpense || _isMtnExpense || (_allowance && _settlement == 'account') ? null : _cashbox,
       currency: _isMtnExpense ? 'SYP' : _currency,
       amount: amount,
       expenseMode: _isMtnExpense
@@ -350,7 +365,17 @@ class _VoucherFormScreenState extends State<VoucherFormScreen> {
               ),
             if (inventoryExpense) const SizedBox(height: 12),
 
-            if (!_isMtnExpense && !inventoryExpense)
+            if (_allowance)
+              DropdownButtonFormField<String>(
+                initialValue: _settlement,
+                decoration: const InputDecoration(labelText: 'التسوية'),
+                items: const [
+                  DropdownMenuItem(value: 'account', child: Text('تسوية حساب')),
+                  DropdownMenuItem(value: 'cash', child: Text('صرف / قبض من الصندوق')),
+                ],
+                onChanged: (v) => setState(() => _settlement = v ?? 'account'),
+              ),
+            if (!_isMtnExpense && !inventoryExpense && (!_allowance || _settlement == 'cash'))
               Card(
                 child: Padding(
                   padding: const EdgeInsets.all(14),

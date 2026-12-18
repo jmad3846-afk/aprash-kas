@@ -577,7 +577,7 @@ class SyncService {
         walletId: settlement == 'cash' ? 'mobile:${invoice['wallet_id'] ?? invoice['account_id'] ?? (invoice['account'] is Map ? (invoice['account'] as Map)['id'] : '')}' : null,
         walletShiftId: _integer(invoice['shift_id']),
         items: items,
-        discount: 0,
+        discount: _number(invoice['allowance_amount']) ?? 0,
         sourceAccount: sourceAccount,
         createdAt:
             '${invoice['invoice_date'] ?? invoice['created_at'] ?? DateTime.now().toIso8601String()}',
@@ -657,6 +657,25 @@ class SyncService {
     final wallet =
         _walletFor(currencyCode, '${voucher['cashbox'] ?? await cashbox()}');
     final notes = _movementNotes(voucher);
+    if (type == 'allowance_granted' || type == 'allowance_received') {
+      final person = await _resolvePerson(voucher);
+      int? id;
+      await db.transaction(() async {
+        if (await db.syncRecordExists(serverType, serverId)) return;
+        id = await db.saveStandaloneAllowance(
+          kind: type == 'allowance_granted' ? 'سماح مبيعات' : 'سماح مشتريات',
+          person: person, currency: currencyCode, amount: amount,
+          settlement: '${voucher['settlement_mode'] ?? 'account'}',
+          wallet: wallet, createdAt: '${voucher['voucher_date'] ?? voucher['created_at']}',
+        );
+        await db.recordSyncApproval(serverType: serverType, serverId: serverId,
+          localKind: 'invoice', localId: id, notes: notes);
+      });
+      await _storeApprovedValue(serverType, serverId, amount, currencyCode);
+      await db.clearPendingServerEdit(serverType, serverId);
+      await _publishPartyBalances();
+      return 'تم اعتماد السمح وتسجيله.';
+    }
     final inventoryExpense =
         type == 'expense' && voucher['expense_mode'] == 'inventory';
     final mtnExpense = type == 'mtn_expense' ||

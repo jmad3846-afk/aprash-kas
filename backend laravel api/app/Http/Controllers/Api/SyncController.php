@@ -338,6 +338,7 @@ class SyncController extends Controller
             'invoices.*.source_created_at' => ['nullable', 'date'],
             'invoices.*.created_at' => ['nullable', 'date'],
             'invoices.*.total_amount' => ['nullable', 'numeric', 'min:0'],
+            'invoices.*.allowance_amount' => ['nullable', 'numeric', 'min:0'],
             'invoices.*.payments' => ['nullable', 'array'],
             'invoices.*.payments.*.cashbox_code' => ['required', 'string', Rule::in(['GENERAL_SYP','GENERAL_USD','SHAM_SYP','SHAM_USD'])],
             'invoices.*.payments.*.currency' => ['required', Rule::in(['SYP','USD'])],
@@ -358,7 +359,8 @@ class SyncController extends Controller
 
             'vouchers' => ['nullable', 'array'],
             'vouchers.*.uuid' => ['required', 'string', 'max:64'],
-            'vouchers.*.type' => ['required', Rule::in(['expense', 'income', 'receipt', 'payment', 'mtn_expense'])],
+            'vouchers.*.type' => ['required', Rule::in(['expense', 'income', 'receipt', 'payment', 'mtn_expense', 'allowance_granted', 'allowance_received'])],
+            'vouchers.*.settlement_mode' => ['nullable', Rule::in(['account', 'cash'])],
             'vouchers.*.expense_mode' => ['nullable', Rule::in(['money', 'inventory', 'mtn_balance'])],
             // Money vouchers have no user-entered quantity; enforce a positive
             // value below only when expense_mode is inventory.
@@ -673,8 +675,14 @@ class SyncController extends Controller
                     $invoiceData['currency'] = $invoiceData['currency'] ?? 'SYP';
                     $invoiceData['approval_status'] = PendingInvoice::STATUS_PENDING;
                     $isMtnInvoice = in_array($invoiceData['type'], ['mtn_sale', 'mtn_return'], true);
-                    $invoiceData['total_amount'] = $invoiceData['total_amount']
-                        ?? collect($items)->sum(fn ($i) => (float) ($i['total'] ?? 0));
+                    $allowance = (float) ($invoiceData['allowance_amount'] ?? 0);
+                    $gross = collect($items)->sum(fn ($i) => (float) ($i['total'] ?? 0));
+                    if ($allowance > 0 && (! in_array($invoiceData['type'], ['sale', 'purchase'], true) || $allowance > $gross)) {
+                        throw ValidationException::withMessages(['invoices' => 'قيمة السمح غير صحيحة.']);
+                    }
+                    $invoiceData['allowance_amount'] = $allowance;
+                    $invoiceData['total_amount'] = $allowance > 0 ? round($gross - $allowance, 2)
+                        : ($invoiceData['total_amount'] ?? $gross);
 
                     // Older Mobile versions sent a cash type and one cashbox without a split list.
                     if ($isMtnInvoice) {
@@ -852,10 +860,21 @@ class SyncController extends Controller
                     unset($voucherData['source_created_at']);
                     $activeShiftId($voucherData);
                     $voucherData['currency'] = $voucherData['currency'] ?? 'SYP';
+                    $allowance = in_array($voucherData['type'], ['allowance_granted', 'allowance_received'], true);
+                    if ($allowance) {
+                        $party = \App\Models\Party::find($voucherData['party_id'] ?? null);
+                        $role = $voucherData['type'] === 'allowance_granted' ? 'customer' : 'supplier';
+                        if (! $party || ! in_array($party->type, [$role, 'both'], true) ||
+                            ! in_array($voucherData['settlement_mode'] ?? null, ['account', 'cash'], true) ||
+                            (float) $voucherData['amount'] <= 0) {
+                            throw ValidationException::withMessages(['vouchers' => 'بيانات السمح غير صحيحة.']);
+                        }
+                    }
                     if ($voucherData['type'] === 'mtn_expense') {
                         $voucherData['expense_mode'] = 'mtn_balance';
                         $voucherData['cashbox'] = null;
-                    } elseif ($voucherData['expense_mode'] === 'inventory') {
+                    } elseif ($voucherData['expense_mode'] === 'inventory' ||
+                        ($allowance && $voucherData['settlement_mode'] === 'account')) {
                         $voucherData['cashbox'] = null;
                     } else {
                         $walletCode = $voucherData['cashbox'] ?? 'GENERAL_' . $voucherData['currency'];
@@ -878,8 +897,8 @@ class SyncController extends Controller
                         $voucher = PendingVoucher::create($voucherData);
                     }
                     $voucherCashbox = $voucher->cashbox ?: 'GENERAL_' . $voucher->currency;
-                    $voucherSign = in_array($voucher->type, ['income', 'receipt'], true) ? 1.0 : -1.0;
-                    if ($voucher->type !== 'mtn_expense') {
+                    $voucherSign = in_array($voucher->type, ['income', 'receipt', 'allowance_received'], true) ? 1.0 : -1.0;
+                    if ($voucher->type !== 'mtn_expense' && (! $allowance || $voucher->settlement_mode === 'cash')) {
                         $activityService->record(
                             Uuid::uuid5(Uuid::NAMESPACE_URL, $voucher->uuid . ':super-manager-voucher')->toString(),
                             $sourceAccountName, $accountId, 'mobile', $voucher->type, $voucherCashbox, $voucher->currency,
@@ -888,7 +907,7 @@ class SyncController extends Controller
                     }
                     if (($user->isWorker() || $user->isStation()) && $voucher->cashbox &&
                         ! in_array($voucher->expense_mode, ['inventory', 'mtn_balance'], true)) {
-                        $walletDirection = in_array($voucher->type, ['income', 'receipt'], true) ? 1.0 : -1.0;
+                        $walletDirection = in_array($voucher->type, ['income', 'receipt', 'allowance_received'], true) ? 1.0 : -1.0;
                         $ledgerUuid = Uuid::uuid5(Uuid::NAMESPACE_URL, $voucher->uuid . ':wallet:' . $accountId . ':' . ($voucher->shift_id ?? 'none'))->toString();
                         WorkerWalletEntry::firstOrCreate(['uuid' => $ledgerUuid], [
                             'account_id' => $accountId, 'shift_id' => $voucher->shift_id,

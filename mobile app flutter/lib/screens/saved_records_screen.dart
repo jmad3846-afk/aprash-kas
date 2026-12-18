@@ -34,7 +34,7 @@ class SavedRecordsScreen extends StatelessWidget {
             movement.type == 'purchase' ||
             movement.type == 'sale_return' ||
             movement.type == 'purchase_return')
-        : const {'expense', 'income', 'receipt', 'payment'}
+        : const {'expense', 'income', 'receipt', 'payment', 'allowance_granted', 'allowance_received'}
             .contains(movement.type);
     if (!(workerCanEdit || managerCanEdit) || !supported) {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
@@ -93,7 +93,8 @@ class SavedRecordsScreen extends StatelessWidget {
         (movement.type == 'sale' || movement.type == 'purchase' ||
             movement.type == 'sale_return' || movement.type == 'purchase_return' ||
             movement.type == 'expense' || movement.type == 'income' ||
-            movement.type == 'receipt' || movement.type == 'payment') &&
+            movement.type == 'receipt' || movement.type == 'payment' ||
+            movement.type == 'allowance_granted' || movement.type == 'allowance_received') &&
         (!isWorker || movement.type == 'sale' || movement.type == 'expense' ||
             movement.type == 'receipt' || movement.type == 'payment');
     final canDeleteInvoice = movement.isInvoice &&
