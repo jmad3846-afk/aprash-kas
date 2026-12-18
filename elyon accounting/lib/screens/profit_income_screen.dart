@@ -2,15 +2,17 @@ import 'package:drift/drift.dart' show Variable;
 import 'package:flutter/material.dart';
 
 import '../data/database/app_database.dart';
+import '../services/income_values.dart';
 
-double _incomeNum(Object? value) => value is num
-    ? value.toDouble()
-    : (value == null
-        ? 0
-        : double.tryParse(value.toString().trim().replaceAll(',', '')) ?? 0);
+double _incomeNum(Object? value) {
+  final parsed = value is num
+      ? value
+      : num.tryParse('${value ?? ''}'.trim().replaceAll(',', ''));
+  return parsed != null && parsed.isFinite ? parsed.toDouble() : 0;
+}
 
 int? _incomeId(Object? value) {
-  if (value is num) return value.toInt();
+  if (value is num) return value.isFinite ? value.toInt() : null;
   return value == null ? null : int.tryParse(value.toString().trim());
 }
 
@@ -61,6 +63,7 @@ class ProfitIncomeScreen extends StatefulWidget {
 
 class _ProfitIncomeScreenState extends State<ProfitIncomeScreen> {
   String _currency = 'SYP';
+  String get _currencyLabel => _currency == 'USD' ? r'$' : 'ل.س';
   String _range = 'الكل';
   DateTimeRange? _customRange;
   late Future<_IncomeReport> _reportFuture;
@@ -95,126 +98,57 @@ class _ProfitIncomeScreenState extends State<ProfitIncomeScreen> {
     final from = range.start.toIso8601String().substring(0, 10);
     final to = range.end.toIso8601String().substring(0, 10);
     final vars = [Variable(currencyCode), Variable(from), Variable(to)];
-    final results = await Future.wait([
-      widget.db.rows(
-        "SELECT COUNT(*) n,COALESCE(SUM(CASE WHEN kind='بيع' THEN total ELSE -total END),0) amount FROM invoices WHERE currency=? AND date(created_at) BETWEEN ? AND ? AND kind IN ('بيع','مرتجع مبيعات','سماح مبيعات') AND NOT (kind='مرتجع مبيعات' AND COALESCE(channel,'')='mtn_invoices')",
-        vars,
-      ),
-      widget.db.rows(
-        "SELECT COALESCE(rc.name,'إيرادات متنوعة') label,COUNT(*) n,COALESCE(SUM(r.amount),0) amount FROM revenues r LEFT JOIN revenue_categories rc ON rc.id=r.category_id WHERE r.currency=? AND date(r.created_at) BETWEEN ? AND ? GROUP BY rc.id,rc.name ORDER BY rc.name",
-        vars,
-      ),
-      widget.db.rows(
-        "SELECT COUNT(*) n,COALESCE(SUM(CASE WHEN i.kind='بيع' THEN ii.quantity*ii.cost_price ELSE -ii.quantity*ii.cost_price END),0) amount FROM invoices i JOIN invoice_items ii ON ii.invoice_id=i.id WHERE i.currency=? AND date(i.created_at) BETWEEN ? AND ? AND i.kind IN ('بيع','مرتجع مبيعات') AND NOT (i.kind='مرتجع مبيعات' AND COALESCE(i.channel,'')='mtn_invoices')",
-        vars,
-      ),
-      widget.db.rows(
-        "SELECT COALESCE(c.name,'مصروفات') label,COUNT(*) n,COALESCE(SUM(e.amount),0) amount FROM expenses e LEFT JOIN expense_categories c ON c.id=e.category_id WHERE e.currency=? AND date(e.created_at) BETWEEN ? AND ? AND NOT EXISTS (SELECT 1 FROM expense_inventory_details d WHERE d.expense_id=e.id) GROUP BY c.id,c.name ORDER BY c.name",
-        vars,
-      ),
-      widget.db.rows(
-        "SELECT COUNT(*) n,COALESCE(SUM(e.amount),0) amount FROM expenses e JOIN expense_inventory_details d ON d.expense_id=e.id WHERE e.currency=? AND date(e.created_at) BETWEEN ? AND ?",
-        vars,
-      ),
-      widget.db.rows(
-        "SELECT COUNT(*) n,COALESCE(SUM(amount),0) amount FROM vouchers WHERE currency=? AND date(created_at) BETWEEN ? AND ? AND kind='قبض'",
-        vars,
-      ),
-      widget.db.rows(
-        "SELECT COUNT(*) n,COALESCE(SUM(amount),0) amount FROM vouchers WHERE currency=? AND date(created_at) BETWEEN ? AND ? AND kind='دفع'",
-        vars,
-      ),
-      widget.db.rows(
-        "SELECT COUNT(*) n,COALESCE(SUM(CASE WHEN kind='توريد' THEN total ELSE -total END),0) amount FROM invoices WHERE currency=? AND date(created_at) BETWEEN ? AND ? AND kind IN ('توريد','مرتجع توريد','سماح مشتريات')",
-        vars,
-      ),
-      widget.db.rows(
-        "SELECT COUNT(*) n,COALESCE(SUM(CASE WHEN kind='سلفة' THEN amount WHEN kind='تسديد سلفة' THEN -amount ELSE 0 END),0) amount FROM employee_transactions WHERE currency=? AND date(created_at) BETWEEN ? AND ? AND kind IN ('سلفة','تسديد سلفة')",
-        vars,
-      ),
-      widget.db.rows(
-        'SELECT w.*,p.name person_name FROM profit_withdrawals w LEFT JOIN persons p ON p.id=w.person_id WHERE w.currency=? AND date(w.created_at) BETWEEN ? AND ? ORDER BY w.created_at DESC,w.id DESC',
-        vars,
-      ),
-      widget.db.rows(
-        "SELECT channel,source_type,movement_type,migrated,COUNT(*) n,COALESCE(SUM(amount),0) amount FROM ("
-        "SELECT m.*,CASE "
-        "WHEN m.source_type='invoice' AND EXISTS (SELECT 1 FROM sync_approved_movements s WHERE s.server_type='invoice' AND s.local_kind='invoice' AND s.server_id=CAST(m.source_id AS INTEGER)) THEN 1 "
-        "WHEN m.source_type='voucher' AND EXISTS (SELECT 1 FROM sync_approved_movements s WHERE s.server_type='voucher' AND s.local_kind='expense' AND s.server_id=CAST(m.source_id AS INTEGER)) THEN 1 "
-        "ELSE 0 END AS migrated FROM mtn_balance_movements m "
-        "WHERE m.currency=? AND date(m.occurred_at) BETWEEN ? AND ?"
-        ") GROUP BY channel,source_type,movement_type,migrated",
-        vars,
-      ),
-    ]);
-
-    Map<String, Object?> first(List<Map<String, Object?>> rows) =>
-        rows.isEmpty ? const {} : rows.first;
-    _IncomeLine line(String label, Map<String, Object?> row,
-            {bool included = true, String? note}) =>
-        _IncomeLine(label, _incomeNum(row['amount']), _incomeId(row['n']) ?? 0,
-            included: included, note: note);
-
-    final revenueLines = <_IncomeLine>[
-      line('فواتير البيع والمرتجعات', first(results[0])),
-      ...results[1].map((row) => line('${row['label']}', row)),
-    ];
-    final expenseLines = <_IncomeLine>[
-      line('تكلفة البضاعة المباعة بعد المرتجعات', first(results[2])),
-      ...results[3].map((row) => line('${row['label']}', row)),
-      line('استهلاك المخزون المسجل كمصروف', first(results[4])),
-    ];
-    final cashInflows = <_IncomeLine>[
-      line('سندات القبض • تحصيلات', first(results[5]),
-          included: false,
-          note: 'تحصيلات ذمم؛ لا تضاف للإيرادات لتجنب عدّ الفواتير مرتين.'),
-    ];
-    final cashOutflows = <_IncomeLine>[
-      line('سندات الدفع • تسديدات', first(results[6]),
-          included: false, note: 'تسديدات ذمم؛ لا تضاف للمصروفات مرة ثانية.'),
-      line('فواتير التوريد والمرتجعات', first(results[7]),
-          included: false,
-          note: 'حركة مخزون؛ تكلفة البضاعة المباعة فقط تدخل في صافي الدخل.'),
-      line('سلف الموظفين بعد التسديدات', first(results[8]),
-          included: false, note: 'ذمم موظفين وليست مصروفاً تشغيلياً.'),
-    ];
-
-    // Legacy MTN balance rows that were approved before native migration are
-    // kept visible once; migrated rows are already in invoices/revenues/expenses.
-    for (final row in results[10]) {
-      final source = '${row['source_type']}';
-      final type = '${row['movement_type']}';
-      final channel = '${row['channel'] ?? 'mtn_invoices'}';
-      final migrated = (_incomeId(row['migrated']) ?? 0) == 1;
-      if (migrated) continue;
-      if (channel == 'mtn_regular') {
-        continue;
-      }
-      if (channel != 'mtn_invoices') continue;
-      if (source == 'topup' || source == 'desktop_invoice_expense') {
-        continue;
-      }
-      if (source == 'invoice') {
-        final isReturn =
-            type.contains('إرجاع') || type.toLowerCase().contains('return');
-        revenueLines.add(_IncomeLine(
-          isReturn ? 'مرتجعات فواتير MTN (سابقة)' : 'فواتير MTN المتزامنة (سابقة)',
-          _incomeNum(row['amount']) * (isReturn ? -1 : 1),
-          _incomeId(row['n']) ?? 0,
-        ));
-      } else if (source == 'desktop_expense') {
-        expenseLines.add(line('مصروف MTN • حركات سطح المكتب (سابقة)', row));
-      } else if (source == 'voucher') {
-        expenseLines.add(line('مصروف MTN • سندات معتمدة (سابقة)', row));
-      }
+    await widget.db.refreshIncomeValues();
+    final values = await widget.db.rows(
+      "SELECT category,COUNT(*) n,COALESCE(SUM(amount),0) amount FROM income_values "
+      "WHERE approval_state='approved' AND currency=? AND date(occurred_at) BETWEEN ? AND ? GROUP BY category",
+      vars,
+    );
+    final byCategory = {for (final row in values) row['category']: row};
+    _IncomeLine line(String key, String label, {bool subtract = false}) {
+      final row = byCategory[key] ?? const <String, Object?>{};
+      return _IncomeLine(label, _incomeNum(row['amount']) * (subtract ? -1 : 1),
+          _incomeId(row['n']) ?? 0);
     }
-
-    final withdrawals = results[9];
+    final mtnSales = line('mtn_sales', 'فواتير / تعبئة رصيد MTN فواتير');
+    final mtnReturns = line('mtn_returns', 'مرتجعات فواتير MTN', subtract: true);
+    final purchaseReturns = await widget.db.rows(
+      "SELECT COUNT(*) n,COALESCE(SUM(i.total),0) amount FROM invoices i "
+      "WHERE i.currency=? AND date(i.created_at) BETWEEN ? AND ? AND i.kind='مرتجع توريد' "
+      "AND NOT EXISTS (SELECT 1 FROM sync_approved_movements s WHERE s.local_kind='invoice' AND s.local_id=i.id AND s.confirmed=0)",
+      vars,
+    );
+    final withdrawals = await widget.db.rows(
+      'SELECT w.*,p.name person_name FROM profit_withdrawals w LEFT JOIN persons p ON p.id=w.person_id WHERE w.currency=? AND date(w.created_at) BETWEEN ? AND ? ORDER BY w.created_at DESC,w.id DESC',
+      vars,
+    );
+    final pr = purchaseReturns.first;
     return _IncomeReport(
-      revenues: revenueLines,
-      expenses: expenseLines,
-      cashInflows: cashInflows,
-      cashOutflows: cashOutflows,
+      revenues: [
+        line('sales', 'فواتير البيع'),
+        line('sales_returns', 'مرتجعات المبيعات', subtract: true),
+        line('mtn_revenue', 'إيراد MTN العادي'),
+        _IncomeLine(mtnSales.label, mtnSales.amount + mtnReturns.amount,
+            mtnSales.count + mtnReturns.count, note: 'بعد طرح مرتجعات فواتير MTN'),
+        line('receipts', 'سندات القبض'),
+        line('purchase_allowance', 'إيراد سمح المشتريات'),
+        line('other_revenue', 'إيرادات أخرى'),
+      ],
+      expenses: [
+        line('cogs', 'تكلفة البضاعة المباعة بعد المرتجعات'),
+        line('inventory', 'مصروف المخزون'),
+        line('expenses', 'المصاريف'),
+        line('mtn_expense', 'مصاريف MTN العادي'),
+        line('mtn_billing_expense', 'مصاريف MTN فواتير'),
+        line('payments', 'سندات الدفع'),
+        line('sales_allowance', 'مصروف سمح المبيعات'),
+      ],
+      cashInflows: const [],
+      cashOutflows: [
+        _IncomeLine('مرتجعات المشتريات • حركة مخزون', _incomeNum(pr['amount']),
+            _incomeId(pr['n']) ?? 0, included: false,
+            note: 'حركة مخزون لا تدخل في صافي الدخل.'),
+      ],
       withdrawals: withdrawals,
     );
   }
@@ -451,7 +385,7 @@ class _ProfitIncomeScreenState extends State<ProfitIncomeScreen> {
             children: [
               for (final currency in ['SYP', 'USD'])
                 ChoiceChip(
-                  label: Text(currency),
+                  label: Text(currency == 'USD' ? r'$' : 'ل.س'),
                   selected: _currency == currency,
                   onSelected: (_) => setState(() {
                     _currency = currency;
@@ -554,7 +488,7 @@ class _ProfitIncomeScreenState extends State<ProfitIncomeScreen> {
     ]
         .map((entry) => (
               entry.$1,
-              '${entry.$2.toStringAsFixed(2)} $_currency',
+              '${entry.$2.toStringAsFixed(2)} $_currencyLabel',
               entry.$1 == 'صافي الدخل' || entry.$1 == 'المتاح بعد السحب'
                   ? const Color(0xff0f766e)
                   : const Color(0xff344054)
@@ -568,7 +502,7 @@ class _ProfitIncomeScreenState extends State<ProfitIncomeScreen> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.end,
           children: [
-            Text('ملخص الدخل • $_currency',
+            Text('ملخص الدخل • $_currencyLabel',
                 style: Theme.of(context)
                     .textTheme
                     .titleLarge
@@ -650,7 +584,7 @@ class _ProfitIncomeScreenState extends State<ProfitIncomeScreen> {
             child: Row(
               children: [
                 if (total != null) ...[
-                  Text('$totalLabel: ${total.toStringAsFixed(2)} $_currency',
+                  Text('$totalLabel: ${total.toStringAsFixed(2)} $_currencyLabel',
                       style:
                           TextStyle(color: color, fontWeight: FontWeight.w800)),
                   const Spacer(),
@@ -686,7 +620,7 @@ class _ProfitIncomeScreenState extends State<ProfitIncomeScreen> {
                             crossAxisAlignment: CrossAxisAlignment.end,
                             children: [
                               Text(
-                                  '${line.amount.toStringAsFixed(2)} $_currency',
+                                  '${line.amount.toStringAsFixed(2)} $_currencyLabel',
                                   textAlign: TextAlign.end,
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
@@ -751,7 +685,7 @@ class _ProfitIncomeScreenState extends State<ProfitIncomeScreen> {
                             .titleMedium
                             ?.copyWith(fontWeight: FontWeight.w800)),
                     Text(
-                        'الإجمالي: ${report.withdrawn.toStringAsFixed(2)} $_currency • ${report.withdrawals.length} عملية'),
+                        'الإجمالي: ${report.withdrawn.toStringAsFixed(2)} $_currencyLabel • ${report.withdrawals.length} عملية'),
                   ],
                 ),
                 const SizedBox(width: 8),

@@ -179,9 +179,11 @@ class LocalDb {
     final stored = _movements.get(movement.uuid);
     if (stored is Map) {
       final previous = Movement.fromJson(Map<String, dynamic>.from(stored));
-      if (previous.syncStatus == Movement.statusApproved &&
-          movement.syncStatus != Movement.statusApproved) {
-        movement = movement.copyWith(syncStatus: Movement.statusApproved);
+      if (previous.syncStatus == Movement.statusApproved) {
+        // Keep the approved amounts and items even if an old draft is saved.
+        movement = previous.ownerAccountId == null
+            ? previous.copyWith(ownerAccountId: movement.ownerAccountId)
+            : previous;
       }
     }
     await _movements.put(movement.uuid, movement.toJson());

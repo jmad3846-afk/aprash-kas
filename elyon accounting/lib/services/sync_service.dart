@@ -195,6 +195,25 @@ class SyncService {
     if (accounts is! List) return [];
     final normalized = accounts.cast<Map<String, dynamic>>();
     await _importAutoApprovedWarehouseTransfers(normalized);
+    // Recover approvals made before a desktop crash or on another desktop.
+    for (final account in normalized) {
+      for (final invoice in (account['invoices'] as List? ?? const []).whereType<Map>()) {
+        if (invoice['approval_status'] != 'approved') continue;
+        try {
+          await approveInvoice(Map<String, dynamic>.from(invoice));
+        } catch (error) {
+          print('Approved invoice import failed: $error');
+        }
+      }
+      for (final voucher in (account['vouchers'] as List? ?? const []).whereType<Map>()) {
+        if (voucher['approval_status'] != 'approved') continue;
+        try {
+          await approveVoucher(Map<String, dynamic>.from(voucher));
+        } catch (error) {
+          print('Approved voucher import failed: $error');
+        }
+      }
+    }
     return normalized;
   }
 
@@ -348,8 +367,17 @@ class SyncService {
     // Idempotency: إن كانت مُدخلة محلياً سابقاً، نؤكد السيرفر فقط
     if (await db.syncRecordExists(serverType, serverId)) {
       await _confirmWithServer(serverType, serverId);
+      if (invoice['approval_status'] == 'approved') {
+        await _storeApprovedValue(serverType, serverId, invoice['total_amount'], invoice['currency']);
+      }
       await db.clearPendingServerEdit(serverType, serverId);
       return 'الفاتورة مُدخلة مسبقاً — تم تأكيد السيرفر.';
+    }
+    final approved = await _ensureRemoteApproved(serverType, serverId, invoice['approval_status']);
+    invoice = {...invoice, ...approved};
+    final approvedTotal = _number(invoice['total_amount']);
+    if (approvedTotal == null || approvedTotal < 0) {
+      throw SyncApiException('قيمة الفاتورة غير صالحة.');
     }
     final invoiceType = '${invoice['type']}';
     if (invoiceType == 'mtn_sale' || invoiceType == 'mtn_return') {
@@ -363,12 +391,7 @@ class SyncService {
           await _resolveMtnInvoiceItems(invoice, rawItems, currencyCode);
       final quantity = items.fold<double>(
           0, (sum, item) => sum + (_number(item['quantity']) ?? 0));
-      final itemsTotal = items.fold<double>(
-          0,
-          (sum, item) =>
-              sum +
-              (_number(item['quantity']) ?? 0) * (_number(item['price']) ?? 0));
-      final total = _number(invoice['total_amount']) ?? itemsTotal;
+      final total = approvedTotal;
       if (quantity <= 0 ||
           total <= 0 ||
           !quantity.isFinite ||
@@ -421,6 +444,7 @@ class SyncService {
           vehicleId: localVehicleId,
           vehicleName: vehicleName,
           channelScope: movementChannel,
+          approvedTotal: approvedTotal,
         );
         await db.recordSyncApproval(
           serverType: serverType,
@@ -463,7 +487,7 @@ class SyncService {
           );
         }
       });
-      await _confirmWithServer(serverType, serverId);
+      await _storeApprovedValue(serverType, serverId, approvedTotal, currencyCode);
       await db.clearPendingServerEdit(serverType, serverId);
       await _publishPartyBalances();
       return invoiceType == 'mtn_sale'
@@ -560,6 +584,7 @@ class SyncService {
         vehicleId: localVehicleId,
         vehicleName: vehicleName,
         channelScope: invoice['channel']?.toString(),
+        approvedTotal: approvedTotal,
       );
       await db.recordSyncApproval(
         serverType: serverType,
@@ -596,7 +621,7 @@ class SyncService {
       }
     });
 
-    await _confirmWithServer(serverType, serverId);
+    await _storeApprovedValue(serverType, serverId, approvedTotal, currencyCode);
     await db.clearPendingServerEdit(serverType, serverId);
     await _publishPartyBalances();
     return 'تم اعتماد الفاتورة وإدخالها محلياً ($kind).';
@@ -610,10 +635,14 @@ class SyncService {
 
     if (await db.syncRecordExists(serverType, serverId)) {
       await _confirmWithServer(serverType, serverId);
+      if (voucher['approval_status'] == 'approved') {
+        await _storeApprovedValue(serverType, serverId, voucher['amount'], voucher['currency']);
+      }
       await db.clearPendingServerEdit(serverType, serverId);
       return 'السند مُدخل مسبقاً — تم تأكيد السيرفر.';
     }
-
+    final approved = await _ensureRemoteApproved(serverType, serverId, voucher['approval_status']);
+    voucher = {...voucher, ...approved};
     final type = '${voucher['type']}';
     final accountInfo = voucher['account'] is Map
         ? Map<String, dynamic>.from(voucher['account'] as Map)
@@ -632,6 +661,14 @@ class SyncService {
         type == 'expense' && voucher['expense_mode'] == 'inventory';
     final mtnExpense = type == 'mtn_expense' ||
         (type == 'expense' && voucher['expense_mode'] == 'mtn_balance');
+    final mtnChannel = voucher['channel'] == 'mtn_regular'
+        ? 'mtn_regular' : 'mtn_invoices';
+    if (!['expense', 'income', 'receipt', 'payment', 'mtn_expense'].contains(type) ||
+        !['SYP', 'USD'].contains(currencyCode) ||
+        (!inventoryExpense && amount <= 0) ||
+        (inventoryExpense && (_number(voucher['quantity']) ?? 0) <= 0)) {
+      throw SyncApiException('قيمة السند أو العملة غير صحيحة.');
+    }
 
     int? localId;
     String localKind;
@@ -655,8 +692,13 @@ class SyncService {
           cashbox: wallet,
           sourceAccount: sourceAccount,
           postCashMovement: false,
+          incomeChannel: mtnChannel == 'mtn_regular' ? 'mtn_regular' : 'mtn_billing',
         );
         localId = await _latestId('expenses');
+        await db.exec('UPDATE expenses SET created_at=? WHERE id=?', [
+          Variable('${voucher['voucher_date'] ?? voucher['created_at'] ?? DateTime.now().toIso8601String()}'),
+          Variable(localId),
+        ]);
         await db.recordMtnBalanceMovement(
           sourceType: 'voucher',
           sourceId: '$serverId',
@@ -669,7 +711,7 @@ class SyncService {
           driverName: '${accountInfo['name'] ?? 'سائق ام تي ان'}',
           vehicleName: mtnVehicleName,
           vehicleId: mtnVehicleId,
-          channel: 'mtn_invoices',
+          channel: mtnChannel,
           notes: notes,
         );
         localKind = 'expense';
@@ -695,12 +737,17 @@ class SyncService {
                 throw SyncApiException(
                     'تعذر مطابقة مستودع أو كمية مصروف المخزون.');
               }
+              final unitCost = _number(voucher['unit_cost']);
+              if (unitCost == null || unitCost <= 0) {
+                throw SyncApiException('تكلفة مصروف المخزون المعتمد غير متاحة.');
+              }
               await db.saveInventoryExpense(
                 category: category,
                 warehouseId: localWarehouseId,
                 quantity: quantity,
                 currency: currencyCode,
                 memo: notes.isEmpty ? 'مصروف مخزون' : notes,
+                lockedUnitCost: unitCost,
               );
             } else {
               await db.saveExpense(
@@ -750,6 +797,14 @@ class SyncService {
           default:
             throw SyncApiException('نوع سند غير معروف: $type');
         }
+        final stamp = '${voucher['voucher_date'] ?? voucher['created_at'] ?? DateTime.now().toIso8601String()}';
+        final table = switch (localKind) {
+          'expense' => 'expenses',
+          'revenue' => 'revenues',
+          'voucher' => 'vouchers',
+          _ => throw StateError('Unknown local voucher kind'),
+        };
+        await db.exec('UPDATE $table SET created_at=? WHERE id=?', [Variable(stamp), Variable(localId)]);
         await db.recordSyncApproval(
           serverType: serverType,
           serverId: serverId,
@@ -804,7 +859,7 @@ class SyncService {
       }
     });
 
-    await _confirmWithServer(serverType, serverId);
+    await _storeApprovedValue(serverType, serverId, voucher['amount'], currencyCode);
     await db.clearPendingServerEdit(serverType, serverId);
     if (inventoryExpense) {
       try {
@@ -1240,8 +1295,36 @@ class SyncService {
     await api.approve(type: type, id: id, status: 'rejected');
   }
 
+  /// Return the server's approved snapshot before importing local values.
+  Future<Map<String, dynamic>> _ensureRemoteApproved(String type, int id, Object? status) async {
+    if (status == 'approved') return {};
+    if (status != 'pending') {
+      throw SyncApiException('لا يمكن تهجير حركة غير معتمدة.');
+    }
+    final response = await api.approve(type: type, id: id, status: 'approved');
+    final row = response[type];
+    if (row is! Map) throw SyncApiException('تعذر قراءة الحركة المعتمدة.');
+    return Map<String, dynamic>.from(row);
+  }
+
+  Future<void> _storeApprovedValue(String type, int id, Object? value, Object? currency) async {
+    final amount = _number(value);
+    if (amount == null || amount < 0 || !['SYP', 'USD'].contains(currency)) {
+      throw SyncApiException('القيمة المعتمدة أو العملة غير صحيحة.');
+    }
+    await db.exec(
+      'UPDATE sync_approved_movements SET confirmed=1,approved_value=?,approved_currency=? WHERE server_type=? AND server_id=?',
+      [Variable(amount), Variable(currency as String), Variable(type), Variable(id)],
+    );
+  }
+
   /// يؤكد السيرفر بحالة approved، وعند الفشل يبقي السجل غير مؤكد لإعادة المحاولة.
   Future<void> _confirmWithServer(String type, int id) async {
+    final links = await db.rows(
+      'SELECT confirmed FROM sync_approved_movements WHERE server_type=? AND server_id=?',
+      [Variable(type), Variable(id)],
+    );
+    if (links.isNotEmpty && links.first['confirmed'] == 1) return;
     try {
       await api.approve(type: type, id: id, status: 'approved');
       await db.markSyncConfirmed(type, id);

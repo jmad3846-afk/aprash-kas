@@ -21,6 +21,7 @@ import 'unified_balances_screen.dart';
 import 'super_manager_activity_screen.dart';
 import 'distribution_vehicles_screen.dart';
 import 'profit_income_screen.dart';
+import 'expense_entry_dialog.dart';
 import '../services/backup_service.dart';
 import 'daily_report_screen.dart';
 
@@ -1101,6 +1102,16 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                           revenue: active == Module.revenues),
                       icon: const Icon(Icons.category_outlined),
                       label: const Text('إضافة نوع')),
+                if (active == Module.expenses) ...[
+                  const SizedBox(width: 8),
+                  OutlinedButton.icon(
+                    onPressed: () async {
+                      if (await showExpenseEntry(context, db, inventory: true) && mounted) setState(() {});
+                    },
+                    icon: const Icon(Icons.inventory_2_outlined),
+                    label: const Text('مصروف مخزون'),
+                  ),
+                ],
                 const SizedBox(width: 8),
                 if (active != Module.cash &&
                     active != Module.reports &&

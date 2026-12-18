@@ -8,6 +8,7 @@ import '../providers/database_provider.dart';
 import '../services/pdf_service.dart';
 import '../services/sync_api_service.dart';
 import '../services/sync_service.dart';
+import 'expense_entry_dialog.dart';
 
 double _distributionNumber(Object? value) {
   final parsed = value is num ? value.toDouble() : double.tryParse('${value ?? ''}'.trim());
@@ -75,6 +76,25 @@ class _DistributionVehiclesScreenState
     extends ConsumerState<DistributionVehiclesScreen> {
   DateTime _from = DateTime(DateTime.now().year, 1, 1);
   DateTime _to = DateTime.now();
+
+  Future<void> _vehicleExpenses(int vehicleId) async {
+    final db = ref.read(databaseProvider);
+    final rows = await db.rows('''SELECT e.*,c.name category FROM vehicle_expense_movements v
+      JOIN expenses e ON e.id=v.expense_id JOIN expense_categories c ON c.id=e.category_id
+      WHERE v.vehicle_id=? ORDER BY v.occurred_at DESC''', [Variable(vehicleId)]);
+    if (!mounted) return;
+    await showDialog<void>(context: context, builder: (context) => AlertDialog(
+      title: const Text('مصاريف السيارة'),
+      content: SizedBox(width: 420, child: ListView(shrinkWrap: true, children: [
+        if (rows.isEmpty) const Text('لا توجد مصاريف مسجلة'),
+        for (final row in rows) ListTile(
+          title: Text('${row['category']} • ${row['amount']} ${row['currency']}'),
+          subtitle: Text('${row['created_at']} • ${row['memo'] ?? ''}'),
+        ),
+      ])),
+      actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('إغلاق'))],
+    ));
+  }
 
   Future<void> _pickDate({required bool from}) async {
     final selected = await showDatePicker(
@@ -286,6 +306,24 @@ class _DistributionVehiclesScreenState
                           title: Text('${vehicle['name']}'),
                           subtitle: Text('${vehicle['plate'] ?? ''}'),
                           trailing: Wrap(children: [
+                            IconButton(
+                              tooltip: 'إضافة مصروف للسيارة',
+                              icon: const Icon(Icons.add_card_outlined),
+                              onPressed: () async {
+                                final id = _distributionInt(vehicle['id']);
+                                if (id != null && await showExpenseEntry(context, db, vehicleId: id) && mounted) {
+                                  setState(() {});
+                                }
+                              },
+                            ),
+                            IconButton(
+                              tooltip: 'سجل مصاريف السيارة',
+                              icon: const Icon(Icons.receipt_long_outlined),
+                              onPressed: () {
+                                final id = _distributionInt(vehicle['id']);
+                                if (id != null) _vehicleExpenses(id);
+                              },
+                            ),
                             IconButton(
                                 tooltip: 'تقرير PDF للمركبة',
                                 onPressed: () =>

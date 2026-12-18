@@ -62,7 +62,11 @@ class DesktopController extends Controller
                 'occurred_at' => $voucher->voucher_date,
             ];
         }
-        foreach (DB::table('mtn_balance_movements')->where('channel', 'mtn_invoices')->orderBy('occurred_at')->get() as $row) {
+        // Mobile invoices and vouchers are exported above from their approved
+        // records. Never export a second copy from the balance mirror.
+        foreach (DB::table('mtn_balance_movements')->where('channel', 'mtn_invoices')
+            ->whereIn('source_type', ['desktop_expense', 'desktop_invoice_expense'])
+            ->orderBy('occurred_at')->get() as $row) {
             $entries[] = [
                 'source_type' => $row->source_type, 'source_id' => (string) $row->source_id,
                 'account_id' => null, 'driver_name' => $row->driver_name,
@@ -686,7 +690,7 @@ class DesktopController extends Controller
 
             return response()->json([
                 'message' => 'تم تحديث حالة الفاتورة بنجاح.',
-                'invoice' => $invoice->fresh(['items', 'party', 'account', 'approver']),
+                'invoice' => $invoice->fresh(['items.item', 'items.warehouse', 'payments', 'party', 'account', 'approver']),
             ]);
         }
 
@@ -814,18 +818,20 @@ class DesktopController extends Controller
                 abort(422, 'تمت معالجة السند بحالة مختلفة. حدّث القائمة قبل المحاولة.');
             }
             if ($voucher->approval_status === PendingVoucher::STATUS_PENDING) {
-                $voucher->update([
+                $values = $data['status'] === PendingVoucher::STATUS_APPROVED
+                    ? $voucher->inventoryApprovalValues() : [];
+                $voucher->update(array_merge($values, [
                     'approval_status' => $data['status'],
                     'approved_by' => $approverId,
                     'approved_at' => now(),
-                ]);
+                ]));
             }
             return $voucher->fresh(['party', 'account', 'approver']);
         });
 
         return response()->json([
             'message' => 'تم تحديث حالة السند بنجاح.',
-            'voucher' => $voucher->fresh(['party', 'account', 'approver']),
+            'voucher' => $voucher->fresh(['party', 'account', 'warehouse', 'approver']),
         ]);
     }
 
@@ -868,7 +874,9 @@ class DesktopController extends Controller
                             PendingInvoice::returnSettlement($row->toArray(), $row->type, $row->account_id);
                             $row->postReturnWallet();
                         }
-                        $row->update(['approval_status' => $status, 'approved_by' => $approverId, 'approved_at' => now()]);
+                        $values = $type === 'voucher' && $status === 'approved'
+                            ? $row->inventoryApprovalValues() : [];
+                        $row->update(array_merge($values, ['approval_status' => $status, 'approved_by' => $approverId, 'approved_at' => now()]));
                     }
                     continue;
                 }

@@ -4,6 +4,7 @@ namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Validation\ValidationException;
 
 class PendingVoucher extends Model
 {
@@ -30,6 +31,7 @@ class PendingVoucher extends Model
         'channel',
         'amount',
         'quantity',
+        'unit_cost',
         'warehouse_id',
         'notes',
         'voucher_date',
@@ -43,9 +45,27 @@ class PendingVoucher extends Model
         return [
             'amount' => 'decimal:2',
             'quantity' => 'decimal:3',
+            'unit_cost' => 'decimal:6',
             'voucher_date' => 'date',
             'approved_at' => 'datetime',
         ];
+    }
+
+    /** Called inside the approval transaction; freeze the warehouse cost once. */
+    public function inventoryApprovalValues(): array
+    {
+        if ($this->type !== 'expense' || $this->expense_mode !== 'inventory') {
+            return [];
+        }
+        $warehouse = Warehouse::whereKey($this->warehouse_id)->lockForUpdate()->first();
+        $cost = $warehouse ? (float) ($this->currency === 'USD'
+            ? $warehouse->purchase_price_usd : $warehouse->purchase_price_syp) : 0.0;
+        $quantity = (float) $this->quantity;
+        if (! in_array($this->currency, ['SYP', 'USD'], true) ||
+            ! is_finite($cost) || ! is_finite($quantity) || $cost <= 0 || $quantity <= 0) {
+            throw ValidationException::withMessages(['voucher' => 'تكلفة المخزون أو الكمية غير صحيحة.']);
+        }
+        return ['unit_cost' => $cost, 'amount' => round($quantity * $cost, 2)];
     }
 
     public function account(): BelongsTo

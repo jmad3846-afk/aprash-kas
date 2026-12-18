@@ -14,7 +14,7 @@ num? _databaseNum(Object? value) {
 class AppDatabase extends _$AppDatabase {
   AppDatabase() : super(driftDatabase(name: 'elyon_accounting'));
   @override
-  int get schemaVersion => 40;
+  int get schemaVersion => 41;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -100,6 +100,7 @@ class AppDatabase extends _$AppDatabase {
                 "INSERT OR IGNORE INTO cashboxes(code,name,currency,owner_type,is_system) VALUES(?,?,?,?,1)",
                 [code, name, currency, 'system']);
           }
+          await _createIncomeValueStorage();
         },
         onUpgrade: (m, from, to) async {
           Future<void> addColumnIfMissing(
@@ -616,8 +617,43 @@ class AppDatabase extends _$AppDatabase {
                 )
             ''');
           }
+          if (from < 41) {
+            await _createIncomeValueStorage();
+          }
         },
       );
+
+  Future<void> _createIncomeValueStorage() async {
+    Future<void> column(String table, String name, String definition) async {
+      final info = await customSelect('PRAGMA table_info($table)').get();
+      if (!info.any((row) => row.data['name'] == name)) {
+        await customStatement('ALTER TABLE $table ADD COLUMN $name $definition');
+      }
+    }
+    await column('expense_inventory_details', 'unit_cost', 'REAL');
+    await column('expenses', 'income_channel', "TEXT NOT NULL DEFAULT 'general'");
+    await column('revenues', 'income_channel', "TEXT NOT NULL DEFAULT 'general'");
+    await column('sync_approved_movements', 'approved_value', 'REAL');
+    await column('sync_approved_movements', 'approved_currency', 'TEXT');
+    await customStatement('''UPDATE expense_inventory_details
+      SET unit_cost=(SELECT amount FROM expenses WHERE id=expense_id)/quantity
+      WHERE unit_cost IS NULL AND quantity>0''');
+    await customStatement('''UPDATE expenses SET income_channel='mtn_billing'
+      WHERE category_id IN (SELECT id FROM expense_categories WHERE name IN ('مصروف MTN فواتير','مصاريف MTN فواتير'))''');
+    await customStatement('''UPDATE expenses SET income_channel='mtn_regular'
+      WHERE income_channel='general' AND COALESCE(memo,'') LIKE 'MTN • %' ''');
+    await customStatement('''UPDATE revenues SET income_channel='mtn_billing'
+      WHERE COALESCE(memo,'') LIKE 'MTN • تعبئة رصيد%' ''');
+    await customStatement('''UPDATE revenues SET income_channel='mtn_regular'
+      WHERE income_channel='general' AND COALESCE(memo,'') LIKE 'MTN • %' ''');
+    await customStatement('''CREATE TABLE IF NOT EXISTS vehicle_expense_movements(
+      expense_id INTEGER PRIMARY KEY REFERENCES expenses(id) ON DELETE CASCADE,
+      vehicle_id INTEGER NOT NULL REFERENCES mtn_vehicles(id), occurred_at TEXT NOT NULL)''');
+    await customStatement('''CREATE TABLE IF NOT EXISTS income_values(
+      source_type TEXT NOT NULL,source_id TEXT NOT NULL,approval_state TEXT NOT NULL,
+      category TEXT NOT NULL,amount REAL NOT NULL,currency TEXT NOT NULL,
+      occurred_at TEXT NOT NULL,PRIMARY KEY(source_type,source_id,approval_state))''');
+  }
 
   Future<void> _createSuperManagerOutbox() async {
     await customStatement('''
@@ -1227,6 +1263,7 @@ class AppDatabase extends _$AppDatabase {
     int? vehicleId,
     String? vehicleName,
     String? channelScope,
+    double? approvedTotal,
     Map<int, double> warehouseStockAdjustments = const {},
   }) async =>
       transaction(() async {
@@ -1292,7 +1329,10 @@ class AppDatabase extends _$AppDatabase {
         }
         if (discount < 0 || discount > gross)
           throw Exception('قيمة الخصم غير صالحة');
-        final total = gross - discount;
+        if (approvedTotal != null && (!approvedTotal.isFinite || approvedTotal < 0)) {
+          throw ArgumentError('قيمة الفاتورة المعتمدة غير صحيحة');
+        }
+        final total = approvedTotal ?? gross - discount;
         final isReturn = kind == 'مرتجع مبيعات' || kind == 'مرتجع توريد';
         if (isReturn && settlementType == 'account') {
           final people = await rows('SELECT type FROM persons WHERE id=?', [Variable(person)]);
@@ -2055,18 +2095,26 @@ class AppDatabase extends _$AppDatabase {
     String cashbox = 'GENERAL_SYP',
     String sourceAccount = 'Desktop',
     bool postCashMovement = true,
+    String incomeChannel = 'general',
+    int? vehicleId,
   }) async =>
       transaction(() async {
         _validateWallet(cashbox, currency);
+        if (!amount.isFinite || amount <= 0 || !['SYP','USD'].contains(currency)) {
+          throw ArgumentError('قيمة المصروف أو العملة غير صحيحة');
+        }
         await exec(
-          'INSERT INTO expenses(category_id,amount,currency,memo) VALUES(?,?,?,?)',
+          'INSERT INTO expenses(category_id,amount,currency,memo,income_channel) VALUES(?,?,?,?,?)',
           [
             Variable(category),
             Variable(amount),
             Variable(currency),
             Variable(memo),
+            Variable(incomeChannel),
           ],
         );
+        final expenseId = _databaseNum((await rows('SELECT last_insert_rowid() id')).first['id'])!.toInt();
+        if (vehicleId != null) await _linkVehicleExpense(expenseId, vehicleId);
         if (postCashMovement) {
           await exec(
             'INSERT INTO cash_movements(kind,amount,currency,cashbox,memo,source_account) VALUES(?,?,?,?,?,?)',
@@ -2082,6 +2130,13 @@ class AppDatabase extends _$AppDatabase {
         }
       });
 
+  Future<void> _linkVehicleExpense(int expenseId, int vehicleId) async {
+    final vehicle = await rows("SELECT id FROM mtn_vehicles WHERE id=? AND channel='distribution'", [Variable(vehicleId)]);
+    if (vehicle.isEmpty) throw ArgumentError('سيارة التوزيع غير موجودة');
+    await exec('INSERT INTO vehicle_expense_movements(expense_id,vehicle_id,occurred_at) SELECT id,?,created_at FROM expenses WHERE id=?',
+      [Variable(vehicleId), Variable(expenseId)]);
+  }
+
   /// Records a vehicle's inventory consumption in the main expense ledger
   /// and applies the stock deduction once. It deliberately creates no cash
   /// movement because no money leaves a wallet for this expense type.
@@ -2091,6 +2146,8 @@ class AppDatabase extends _$AppDatabase {
     required double quantity,
     required String currency,
     required String memo,
+    int? vehicleId,
+    double? lockedUnitCost,
   }) async =>
       transaction(() async {
         if (!quantity.isFinite || quantity <= 0) {
@@ -2111,9 +2168,13 @@ class AppDatabase extends _$AppDatabase {
         if (productId == null)
           throw Exception('المستودع غير مرتبط بمادة مخزنية');
         final currencyCode = currency == 'USD' ? 'USD' : 'SYP';
-        final unitCost = currencyCode == 'USD'
+        final currentCost = currencyCode == 'USD'
             ? _databaseNum(warehouse['cost_usd'])?.toDouble() ?? 0
             : _databaseNum(warehouse['cost_syp'])?.toDouble() ?? 0;
+        final unitCost = lockedUnitCost ?? currentCost;
+        if (!unitCost.isFinite || unitCost <= 0) {
+          throw ArgumentError('تكلفة المخزون غير صحيحة');
+        }
         final amount = double.parse((quantity * unitCost).toStringAsFixed(2));
         await exec(
           'INSERT INTO expenses(category_id,amount,currency,memo) VALUES(?,?,?,?)',
@@ -2127,9 +2188,10 @@ class AppDatabase extends _$AppDatabase {
         final expenseId = (await this.rows('SELECT last_insert_rowid() id'))
             .first['id'] as int;
         await exec(
-          'INSERT INTO expense_inventory_details(expense_id,warehouse_id,quantity) VALUES(?,?,?)',
-          [Variable(expenseId), Variable(warehouseId), Variable(quantity)],
+          'INSERT INTO expense_inventory_details(expense_id,warehouse_id,quantity,unit_cost) VALUES(?,?,?,?)',
+          [Variable(expenseId), Variable(warehouseId), Variable(quantity), Variable(unitCost)],
         );
+        if (vehicleId != null) await _linkVehicleExpense(expenseId, vehicleId);
         await exec(
           'INSERT INTO warehouse_product_stock(warehouse_id,product_id,quantity) VALUES(?,?,?) ON CONFLICT(warehouse_id,product_id) DO UPDATE SET quantity=quantity+excluded.quantity',
           [Variable(warehouseId), Variable(productId), Variable(-quantity)],
@@ -2486,7 +2548,7 @@ class AppDatabase extends _$AppDatabase {
         final revenueCategory =
             await ensureRevenueCategory('إيراد تعبئة رصيد MTN');
         await exec(
-          'INSERT INTO revenues(amount,currency,memo,created_at,category_id) VALUES(?,?,?,?,?)',
+          'INSERT INTO revenues(amount,currency,memo,created_at,category_id,income_channel) VALUES(?,?,?,?,?,\'mtn_billing\')',
           [
             Variable(amount),
             Variable(currency),
@@ -2551,7 +2613,7 @@ class AppDatabase extends _$AppDatabase {
         );
         final expenseCategory = await ensureExpenseCategory('مصروف MTN فواتير');
         await exec(
-          'INSERT INTO expenses(category_id,amount,currency,memo,created_at) VALUES(?,?,?,?,?)',
+          'INSERT INTO expenses(category_id,amount,currency,memo,created_at,income_channel) VALUES(?,?,?,?,?,\'mtn_billing\')',
           [
             Variable(expenseCategory),
             Variable(amount),
@@ -2602,7 +2664,7 @@ class AppDatabase extends _$AppDatabase {
                 Variable(stamp)
               ]);
           await exec(
-              'INSERT INTO revenues(amount,currency,memo,created_at,category_id) VALUES(?,?,?,?,?)',
+              'INSERT INTO revenues(amount,currency,memo,created_at,category_id,income_channel) VALUES(?,?,?,?,?,\'mtn_regular\')',
               [
                 Variable(amount),
                 Variable(currency),
@@ -2628,7 +2690,7 @@ class AppDatabase extends _$AppDatabase {
                 Variable(cashbox)
               ]);
           await exec(
-              'INSERT INTO expenses(category_id,amount,currency,memo,created_at) VALUES(?,?,?,?,?)',
+              'INSERT INTO expenses(category_id,amount,currency,memo,created_at,income_channel) VALUES(?,?,?,?,?,\'mtn_regular\')',
               [
                 Variable(expenseCategory),
                 Variable(amount),
@@ -2742,7 +2804,7 @@ class AppDatabase extends _$AppDatabase {
               Variable(jobId),
             ]);
         await exec(
-            'INSERT INTO revenues(amount,currency,memo,created_at,category_id) VALUES(?,?,?,?,?)',
+            'INSERT INTO revenues(amount,currency,memo,created_at,category_id,income_channel) VALUES(?,?,?,?,?,\'mtn_regular\')',
             [
               const Variable(0),
               const Variable('SYP'),
@@ -2794,7 +2856,7 @@ class AppDatabase extends _$AppDatabase {
               Variable(memo)
             ]);
         await exec(
-            'INSERT INTO revenues(amount,currency,memo,created_at,category_id) VALUES(?,?,?,?,?)',
+            'INSERT INTO revenues(amount,currency,memo,created_at,category_id,income_channel) VALUES(?,?,?,?,?,\'mtn_regular\')',
             [
               Variable(amount),
               Variable(currency),
