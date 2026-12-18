@@ -71,7 +71,7 @@ class UnifiedBalanceService
                 'purchase', 'sale_return' => -1.0,
                 default => 0.0,
             };
-            $payments = DB::table('pending_invoice_payments')->where('pending_invoice_id', $invoice->id)->get();
+            $payments = DB::table('pending_invoice_payment_splits')->where('pending_invoice_id', $invoice->id)->get();
             if ($payments->isNotEmpty()) {
                 foreach ($payments as $payment) $addCash($payment->cashbox_code, $payment->currency, $sign * (float) $payment->amount);
             } elseif (($invoice->payment_type ?? 'cash') === 'cash') {
@@ -183,8 +183,8 @@ class UnifiedBalanceService
         $mobileItems = DB::table('pending_invoice_items as ii')
             ->join('pending_invoices as pi', 'pi.id', '=', 'ii.pending_invoice_id')
             ->leftJoin('warehouses as w', function ($join) {
-                $join->on('w.id', '=', 'ii.warehouse_external_id')
-                    ->orOn('w.external_id', '=', 'ii.warehouse_external_id');
+                $join->on('w.id', '=', DB::raw('COALESCE(ii.warehouse_external_id, pi.warehouse_external_id)'))
+                    ->orOn('w.external_id', '=', DB::raw('COALESCE(ii.warehouse_external_id, pi.warehouse_external_id)'));
             })
             ->leftJoin('items as it', 'it.id', '=', 'ii.item_id')
             ->where('pi.approval_status', '!=', 'rejected')

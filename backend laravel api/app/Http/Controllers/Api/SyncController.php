@@ -74,7 +74,7 @@ class SyncController extends Controller
                         ->orWhere('ii.warehouse_external_id', (string) $warehouse->id)
                         ->orWhere('ii.warehouse_external_id', $warehouse->id);
                 })
-                ->selectRaw("COALESCE(SUM(CASE WHEN pi.type IN ('sale','purchase_return') THEN -ii.quantity WHEN pi.type IN ('purchase','sale_return') THEN ii.quantity ELSE 0 END),0) AS delta")
+                ->selectRaw("COALESCE(SUM(CASE WHEN pi.type IN ('sale','mtn_sale','purchase_return') THEN -ii.quantity WHEN pi.type IN ('purchase','sale_return','mtn_return') THEN ii.quantity ELSE 0 END),0) AS delta")
                 ->value('delta');
             $warehouse->quantity = ($warehouse->approved ? (float) $warehouse->quantity : 0.0) + (float) $delta;
         }
@@ -288,8 +288,10 @@ class SyncController extends Controller
 
             foreach ($data['vehicles'] ?? [] as $row) {
                 Vehicle::updateOrCreate(['external_id' => $row['external_id']], [
-                    'name' => $row['name'], 'plate' => $row['plate'] ?? null,
-                    'channel' => $row['channel'], 'is_active' => true,
+                    'name' => $row['name'],
+                    'plate' => $row['plate'] ?? null,
+                    'channel' => $row['channel'],
+                    'is_active' => true,
                 ]);
                 $counts['vehicles']++;
             }
@@ -321,7 +323,7 @@ class SyncController extends Controller
             'invoices.*.party_id' => ['nullable', 'integer', 'exists:parties,id'],
             'invoices.*.currency' => ['nullable', Rule::in(['SYP', 'USD'])],
             'invoices.*.cashbox' => ['nullable', 'string', 'max:50'],
-            'invoices.*.warehouse_external_id' => ['nullable', 'integer'],
+            'invoices.*.warehouse_external_id' => ['nullable', 'max:64'],
             'invoices.*.shift_id' => ['nullable', 'integer'],
             'invoices.*.shift_uuid' => ['nullable', 'string', 'max:64'],
             'invoices.*.vehicle_id' => ['nullable', 'integer', 'exists:vehicles,id'],
@@ -346,7 +348,7 @@ class SyncController extends Controller
             'invoices.*.items.*.unit' => ['nullable', 'string', 'max:50'],
             'invoices.*.items.*.unit_price' => ['nullable', 'numeric', 'min:0'],
             'invoices.*.items.*.total' => ['nullable', 'numeric', 'min:0'],
-            'invoices.*.items.*.warehouse_external_id' => ['nullable', 'integer'],
+            'invoices.*.items.*.warehouse_external_id' => ['nullable', 'max:64'],
             'invoices.*.items.*.unit_price_usd' => ['nullable', 'numeric', 'min:0'],
             'invoices.*.items.*.total_usd' => ['nullable', 'numeric', 'min:0'],
 
@@ -486,24 +488,6 @@ class SyncController extends Controller
                 }
             }
         }
-        foreach ($data['vouchers'] ?? [] as $voucher) {
-            $quantity = isset($voucher['quantity']) && is_numeric($voucher['quantity'])
-                ? (float) $voucher['quantity'] : 0.0;
-            if ($voucher['type'] === 'mtn_expense' &&
-                (! $request->user()->isMtnDriver() || (float) $voucher['amount'] <= 0 ||
-                    ($voucher['expense_mode'] ?? null) !== 'mtn_balance')) {
-                throw ValidationException::withMessages(['vouchers' => 'مصاريف MTN متاحة لسائق MTN فقط وتتطلب مبلغاً صحيحاً.']);
-            }
-            if (($voucher['expense_mode'] ?? 'money') === 'inventory' &&
-                (! $request->user()->isDistributionDriver() ||
-                    $voucher['type'] !== 'expense' ||
-                    empty($voucher['warehouse_id']) ||
-                    ! is_finite($quantity) || $quantity <= 0)) {
-                throw ValidationException::withMessages([
-                    'vouchers' => 'مصروف المخزون متاح لسائق التوزيع ويتطلب مستودعاً وكمية صحيحة.',
-                ]);
-            }
-        }
 
         $accountId = $request->user()->id;
         $user = $request->user();
@@ -570,564 +554,600 @@ class SyncController extends Controller
         $user = $request->user();
         DB::transaction(function () use ($data, $accountId, $user, &$counts, $activityService, $sourceAccountName) {
                 if ($user->isWorker() || $user->isStation()) {
-                // Serialize shift lifecycle updates per account, including first-start races.
-                User::whereKey($accountId)->lockForUpdate()->first();
-            }
-            $activeShiftId = function (array &$entry) use ($accountId, $user) {
-                if (! $user->isWorker() && ! $user->isStation()) {
-                    unset($entry['shift_uuid']);
-                    return;
+                    // Serialize shift lifecycle updates per account, including first-start races.
+                    User::whereKey($accountId)->lockForUpdate()->first();
                 }
-                $uuid = $entry['shift_uuid'] ?? null;
-                $shift = $uuid
-                    ? Shift::where('uuid', $uuid)->where('account_id', $accountId)->first()
-                    : null;
-                if (! $shift || $shift->status !== Shift::STATUS_OPEN || $shift->start_approval_status !== Shift::APPROVAL_APPROVED) {
-                    throw ValidationException::withMessages([
-                        'shift' => 'يجب انتظار موافقة المحاسب على بدء الوردية قبل تسجيل أي حركة تشغيلية.',
-                    ]);
-                }
-                $entry['shift_id'] = $shift->id;
-                $type = $entry['type'] ?? '';
-                $workerMtnInvoice = $user->role === User::ROLE_WORKER
-                    && in_array($type, ['mtn_sale', 'mtn_return'], true);
-                if ($workerMtnInvoice) {
-                    $vehicle = Vehicle::whereKey($entry['vehicle_id'] ?? 0)
-                        ->where('channel', 'mtn_invoices')->where('is_active', true)->first();
-                    if (! $vehicle) {
-                        throw ValidationException::withMessages(['vehicle_id' => 'يرجى اختيار سيارة MTN فواتير فعالة.']);
+                $activeShiftId = function (array &$entry) use ($accountId, $user) {
+                    if (! $user->isWorker() && ! $user->isStation()) {
+                        unset($entry['shift_uuid']);
+                        return;
                     }
-                    $entry['vehicle_id'] = $vehicle->id;
-                    $entry['vehicle_name'] = $vehicle->name;
-                    $entry['vehicle_channel'] = $vehicle->channel;
-                    $entry['channel'] = 'mtn_invoices';
-                } else {
-                    $entry['vehicle_id'] = $shift->vehicle_id;
-                    $entry['vehicle_name'] = $shift->vehicle_name;
-                    $entry['vehicle_channel'] = $shift->vehicle_channel;
-                    $entry['channel'] = $shift->vehicle_channel;
-                }
-                unset($entry['shift_uuid']);
-            };
-            foreach ($data['invoices'] ?? [] as $invoiceData) {
-                $existingInvoice = PendingInvoice::where('uuid', $invoiceData['uuid'])->lockForUpdate()->first();
-                if ($existingInvoice) {
-                    if ((int) $existingInvoice->account_id !== (int) $accountId) {
-                        throw ValidationException::withMessages(['invoices' => 'معرّف الفاتورة مستخدم في حساب آخر.']);
+                    $uuid = $entry['shift_uuid'] ?? null;
+                    $shift = $uuid
+                        ? Shift::where('uuid', $uuid)->where('account_id', $accountId)->first()
+                        : null;
+                    if (! $shift || $shift->status !== Shift::STATUS_OPEN || $shift->start_approval_status !== Shift::APPROVAL_APPROVED) {
+                        throw ValidationException::withMessages([
+                            'shift' => 'يجب انتظار موافقة المحاسب على بدء الوردية قبل تسجيل أي حركة تشغيلية.',
+                        ]);
                     }
-                    if ($existingInvoice->approval_status !== PendingInvoice::STATUS_PENDING) {
-                        $counts['invoices_skipped_duplicates']++;
-                        continue;
-                    }
-                    $oldPaymentCount = $existingInvoice->payments()->count();
-                    $existingInvoice->items()->delete();
-                    $existingInvoice->payments()->delete();
-                    WorkerWalletEntry::where('account_id', $accountId)
-                        ->where('reference', $existingInvoice->uuid)
-                        ->delete();
-                    $oldActivityUuids = [];
-                    for ($index = 0; $index < $oldPaymentCount; $index++) {
-                        $oldActivityUuids[] = Uuid::uuid5(Uuid::NAMESPACE_URL, $existingInvoice->uuid . ':super-manager-payment:' . $index)->toString();
-                    }
-                    $oldActivityUuids[] = Uuid::uuid5(Uuid::NAMESPACE_URL, $existingInvoice->uuid . ':super-manager-unpaid')->toString();
-                    DB::table('super_manager_activities')->whereIn('uuid', $oldActivityUuids)->delete();
-                }
-
-                $items = $invoiceData['items'] ?? [];
-                $payments = $invoiceData['payments'] ?? [];
-                $sourceCreatedAt = $invoiceData['source_created_at'] ?? $invoiceData['created_at'] ?? $invoiceData['invoice_date'] ?? now();
-                unset($invoiceData['source_created_at']);
-                unset($invoiceData['items'], $invoiceData['payments']);
-                $activeShiftId($invoiceData);
-
-                $invoiceData['account_id'] = $accountId;
-                $invoiceData['payment_type'] = $invoiceData['payment_type'] ?? PendingInvoice::PAYMENT_CASH;
-                $invoiceData['currency'] = $invoiceData['currency'] ?? 'SYP';
-                $invoiceData['approval_status'] = PendingInvoice::STATUS_PENDING;
-                $isMtnInvoice = in_array($invoiceData['type'], ['mtn_sale', 'mtn_return'], true);
-                $invoiceData['total_amount'] = $invoiceData['total_amount']
-                    ?? collect($items)->sum(fn ($i) => (float) ($i['total'] ?? 0));
-
-                // Older Mobile versions sent a cash type and one cashbox without a split list.
-                if ($isMtnInvoice) {
-                    $payments = [];
-                    $invoiceData['payment_type'] = PendingInvoice::PAYMENT_CASH;
-                    $invoiceData['cashbox'] = null;
-                } elseif (empty($payments) && ($invoiceData['payment_type'] ?? 'cash') === 'cash') {
-                    $legacyCode = $invoiceData['cashbox'] ?? 'GENERAL_' . $invoiceData['currency'];
-                    if (! in_array($legacyCode, ['GENERAL_SYP','GENERAL_USD','SHAM_SYP','SHAM_USD'], true)) {
-                        $legacyCode = 'GENERAL_' . $invoiceData['currency'];
-                    }
-                    $payments[] = ['cashbox_code' => $legacyCode, 'currency' => str_ends_with($legacyCode, '_USD') ? 'USD' : 'SYP', 'amount' => (float) $invoiceData['total_amount'], 'invoice_amount' => (float) $invoiceData['total_amount']];
-                }
-
-                foreach ($payments as &$payment) {
-                    $walletCurrency = str_ends_with($payment['cashbox_code'], '_USD') ? 'USD' : 'SYP';
-                    if ($walletCurrency !== $payment['currency']) {
-                        throw ValidationException::withMessages(['invoices' => 'عملة الصندوق لا تطابق عملته المحددة.']);
-                    }
-                    if ($walletCurrency === $invoiceData['currency']) {
-                        $payment['invoice_amount'] = (float) $payment['amount'];
+                    $entry['shift_id'] = $shift->id;
+                    $type = $entry['type'] ?? '';
+                    $workerMtnInvoice = $user->role === User::ROLE_WORKER
+                        && in_array($type, ['mtn_sale', 'mtn_return'], true);
+                    if ($workerMtnInvoice) {
+                        $vehicle = Vehicle::whereKey($entry['vehicle_id'] ?? 0)
+                            ->where('channel', 'mtn_invoices')->where('is_active', true)->first();
+                        if (! $vehicle) {
+                            throw ValidationException::withMessages(['vehicle_id' => 'يرجى اختيار سيارة MTN فواتير فعالة.']);
+                        }
+                        $entry['vehicle_id'] = $vehicle->id;
+                        $entry['vehicle_name'] = $vehicle->name;
+                        $entry['vehicle_channel'] = $vehicle->channel;
+                        $entry['channel'] = 'mtn_invoices';
                     } else {
-                        $rate = (float) ($payment['exchange_rate'] ?? 0);
-                        if ($rate <= 0) throw ValidationException::withMessages(['invoices' => 'سعر الصرف مطلوب عند الدفع بعملة مختلفة.']);
-                        $payment['invoice_amount'] = $invoiceData['currency'] === 'USD'
-                            ? (float) $payment['amount'] / $rate
-                            : (float) $payment['amount'] * $rate;
+                        $entry['vehicle_id'] = $shift->vehicle_id;
+                        $entry['vehicle_name'] = $shift->vehicle_name;
+                        $entry['vehicle_channel'] = $shift->vehicle_channel;
+                        $entry['channel'] = $shift->vehicle_channel;
                     }
-                }
-                unset($payment);
-
-                $paid = collect($payments)->sum(fn ($p) => (float) ($p['invoice_amount'] ?? 0));
-                if ($paid > (float) $invoiceData['total_amount'] + 0.000001) {
-                    throw ValidationException::withMessages(['invoices' => 'مجموع دفعات الفاتورة يتجاوز إجماليها.']);
-                }
-                $invoiceData['payment_type'] = $isMtnInvoice
-                    ? PendingInvoice::PAYMENT_CASH
-                    : ($paid + 0.000001 >= (float) $invoiceData['total_amount']
-                        ? PendingInvoice::PAYMENT_CASH : PendingInvoice::PAYMENT_CREDIT);
-
-                if ($existingInvoice) {
-                    $existingInvoice->update($invoiceData);
-                    $invoice = $existingInvoice->fresh();
-                } else {
-                    $invoice = PendingInvoice::create($invoiceData);
-                }
-
-                foreach ($items as $item) {
-                    $invoice->items()->create([
-                        'item_id' => $item['item_id'] ?? null,
-                        'item_name' => $item['item_name'] ?? null,
-                        'quantity' => $item['quantity'] ?? 1,
-                        'unit' => 'لتر',
-                        'unit_price' => $item['unit_price'] ?? 0,
-                        'total' => $item['total'] ?? 0,
-                        'warehouse_external_id' => $item['warehouse_external_id'] ?? ($invoiceData['warehouse_external_id'] ?? null),
-                        'unit_price_usd' => $item['unit_price_usd'] ?? 0,
-                        'total_usd' => $item['total_usd'] ?? 0,
-                    ]);
-                }
-
-                $cashboxSign = match ($invoice->type) {
-                    PendingInvoice::TYPE_SALE, PendingInvoice::TYPE_PURCHASE_RETURN => 1.0,
-                    PendingInvoice::TYPE_PURCHASE, PendingInvoice::TYPE_SALE_RETURN => -1.0,
-                    default => 0.0,
+                    unset($entry['shift_uuid']);
                 };
-                foreach ($payments as $index => $payment) {
-                    $invoice->payments()->create($payment);
-                    $mirrorUuid = Uuid::uuid5(Uuid::NAMESPACE_URL, $invoice->uuid . ':super-manager-payment:' . $index)->toString();
-                    $activityService->record(
-                        $mirrorUuid, $sourceAccountName, $accountId, 'mobile', $invoice->type,
-                        $payment['cashbox_code'], $payment['currency'], (float) $payment['amount'] * $cashboxSign,
-                        $invoice->invoice_date ?? now(), $sourceCreatedAt,
-                    );
-                    if ($user->isWorker() || $user->isStation()) {
-                        $walletDirection = match ($invoice->type) {
-                            PendingInvoice::TYPE_SALE, PendingInvoice::TYPE_PURCHASE_RETURN => 1.0,
-                            PendingInvoice::TYPE_PURCHASE, PendingInvoice::TYPE_SALE_RETURN => -1.0,
-                            default => 0.0,
-                        };
-                        $ledgerUuid = Uuid::uuid5(Uuid::NAMESPACE_URL, $invoice->uuid . ':pay:' . $index . ':' . $accountId . ':' . ($invoice->shift_id ?? 'none'))->toString();
-                        WorkerWalletEntry::firstOrCreate(['uuid' => $ledgerUuid], [
-                            'account_id' => $accountId, 'shift_id' => $invoice->shift_id,
-                            'cashbox_code' => $payment['cashbox_code'], 'currency' => $payment['currency'],
-                            'amount' => (float) $payment['amount'] * $walletDirection,
-                            'kind' => 'invoice_' . $invoice->type, 'reference' => $invoice->uuid,
-                            'memo' => 'حركة محفظة مرتبطة بفاتورة ' . $invoice->type, 'occurred_at' => $invoice->invoice_date ?? now(),
-                        ]);
-                    }
-                }
-                if ($payments === [] && ! $isMtnInvoice) {
-                    $cashbox = $invoice->cashbox ?: 'GENERAL_' . $invoice->currency;
-                    if (! in_array($cashbox, ['GENERAL_SYP','GENERAL_USD','SHAM_SYP','SHAM_USD'], true)) $cashbox = 'GENERAL_' . $invoice->currency;
-                    $mirrorUuid = Uuid::uuid5(Uuid::NAMESPACE_URL, $invoice->uuid . ':super-manager-unpaid')->toString();
-                    $activityService->record($mirrorUuid, $sourceAccountName, $accountId, 'mobile', $invoice->type, $cashbox,
-                        str_ends_with($cashbox, '_USD') ? 'USD' : 'SYP', 0.0, $invoice->invoice_date ?? now(), $sourceCreatedAt);
-                }
-
-                if ($existingInvoice) $counts['invoices_updated'] = ($counts['invoices_updated'] ?? 0) + 1;
-                else $counts['invoices_created']++;
-            }
-
-            foreach ($data['vouchers'] ?? [] as $voucherData) {
-                $existingVoucher = PendingVoucher::where('uuid', $voucherData['uuid'])->lockForUpdate()->first();
-                if ($existingVoucher) {
-                    if ((int) $existingVoucher->account_id !== (int) $accountId) {
-                        throw ValidationException::withMessages(['vouchers' => 'معرّف السند مستخدم في حساب آخر.']);
-                    }
-                    if ($existingVoucher->approval_status !== PendingVoucher::STATUS_PENDING) {
-                        $counts['vouchers_skipped_duplicates']++;
-                        continue;
-                    }
-                    WorkerWalletEntry::where('account_id', $accountId)
-                        ->where('reference', $existingVoucher->uuid)
-                        ->delete();
-                    DB::table('super_manager_activities')->where(
-                        'uuid', Uuid::uuid5(Uuid::NAMESPACE_URL, $existingVoucher->uuid . ':super-manager-voucher')->toString()
-                    )->delete();
-                }
-
-                $voucherData['account_id'] = $accountId;
-                $voucherData['expense_mode'] = $voucherData['expense_mode'] ?? 'money';
-                if ($voucherData['expense_mode'] === 'inventory') {
-                    $warehouse = Warehouse::whereKey($voucherData['warehouse_id'] ?? null)
-                        ->where('is_active', true)->first();
-                    $quantity = isset($voucherData['quantity']) && is_numeric($voucherData['quantity'])
-                        ? (float) $voucherData['quantity'] : 0.0;
-                    $assigned = array_map('strval', $user->assigned_warehouse_ids ?? []);
-                    $warehouseKey = $warehouse ? (string) ($warehouse->external_id ?: $warehouse->id) : '';
-                    if (! $user->isDistributionDriver() || $voucherData['type'] !== 'expense' ||
-                        ! $warehouse || $quantity <= 0 || ! is_finite($quantity) ||
-                        ! in_array($warehouseKey, $assigned, true)) {
-                        throw ValidationException::withMessages([
-                            'vouchers' => 'مصروف المخزون يتطلب مستودعاً مسنداً وكمية صحيحة لسائق التوزيع.',
-                        ]);
-                    }
-                    $stock = collect(app(\App\Services\UnifiedBalanceService::class)
-                        ->calculate(includeUnapproved: true)['warehouses'] ?? [])
-                        ->first(static fn ($row) => (string) ($row['external_id'] ?? '') === $warehouseKey);
-                    // calculate(includeUnapproved: true) already deducts pending
-                    // inventory expenses, so add back this UUID's prior quantity.
-                    $currentQuantity = $existingVoucher && $existingVoucher->expense_mode === 'inventory' &&
-                        (int) $existingVoucher->warehouse_id === (int) $warehouse->id
-                        ? (float) $existingVoucher->quantity : 0.0;
-                    if ((float) ($stock['quantity'] ?? 0) + $currentQuantity + 0.000001 < $quantity) {
-                        throw ValidationException::withMessages(['vouchers' => 'الكمية المتاحة في المستودع لا تكفي.']);
-                    }
-                } else {
-                    // Quantity is only meaningful for inventory expenses.
-                    $voucherData['quantity'] = null;
-                }
-                if ($voucherData['type'] === 'expense') {
-                    // Expenses are account-level cash movements, not party
-                    // ledger entries; ignore party references from old queues.
-                    $voucherData['party_id'] = null;
-                }
-                if (in_array($voucherData['type'], ['receipt', 'payment'], true) && empty($voucherData['party_id'])) {
-                    throw ValidationException::withMessages([
-                        'vouchers' => 'سند القبض أو الدفع يتطلب اختيار العميل أو المورد.',
-                    ]);
-                }
-                // The readable label is useful in the sync payload; the relation
-                // is persisted by its ID and resolved to the canonical party name.
-                unset($voucherData['party_name']);
-                $sourceCreatedAt = $voucherData['source_created_at'] ?? $voucherData['created_at'] ?? $voucherData['voucher_date'] ?? now();
-                unset($voucherData['source_created_at']);
-                $activeShiftId($voucherData);
-                $voucherData['currency'] = $voucherData['currency'] ?? 'SYP';
-                if ($voucherData['type'] === 'mtn_expense') {
-                    $voucherData['expense_mode'] = 'mtn_balance';
-                    $voucherData['cashbox'] = null;
-                } elseif ($voucherData['expense_mode'] === 'inventory') {
-                    $voucherData['cashbox'] = null;
-                } else {
-                    $walletCode = $voucherData['cashbox'] ?? 'GENERAL_' . $voucherData['currency'];
-                    if (! in_array($walletCode, ['GENERAL_SYP', 'GENERAL_USD', 'SHAM_SYP', 'SHAM_USD'], true)) {
-                        throw ValidationException::withMessages(['vouchers' => 'اختر صندوقاً صحيحاً من صناديق المحفظة الأربعة.']);
-                    }
-                    $family = str_starts_with($walletCode, 'SHAM_') ? 'SHAM' : 'GENERAL';
-                    $expectedCode = $family . '_' . $voucherData['currency'];
-                    if ($walletCode !== $expectedCode) {
-                        throw ValidationException::withMessages(['vouchers' => 'عملة الصندوق لا تطابق عملة الحركة.']);
-                    }
-                    $voucherData['cashbox'] = $expectedCode;
-                }
-                $voucherData['approval_status'] = PendingVoucher::STATUS_PENDING;
-
-                if ($existingVoucher) {
-                    $existingVoucher->update($voucherData);
-                    $voucher = $existingVoucher->fresh();
-                } else {
-                    $voucher = PendingVoucher::create($voucherData);
-                }
-                $voucherCashbox = $voucher->cashbox ?: 'GENERAL_' . $voucher->currency;
-                $voucherSign = in_array($voucher->type, ['income', 'receipt'], true) ? 1.0 : -1.0;
-                if ($voucher->type !== 'mtn_expense') {
-                    $activityService->record(
-                        Uuid::uuid5(Uuid::NAMESPACE_URL, $voucher->uuid . ':super-manager-voucher')->toString(),
-                        $sourceAccountName, $accountId, 'mobile', $voucher->type, $voucherCashbox, $voucher->currency,
-                        abs((float) $voucher->amount) * $voucherSign, $voucher->voucher_date ?? now(), $sourceCreatedAt,
-                    );
-                }
-                if (($user->isWorker() || $user->isStation()) && $voucher->cashbox &&
-                    ! in_array($voucher->expense_mode, ['inventory', 'mtn_balance'], true)) {
-                    $walletDirection = in_array($voucher->type, ['income', 'receipt'], true) ? 1.0 : -1.0;
-                    $ledgerUuid = Uuid::uuid5(Uuid::NAMESPACE_URL, $voucher->uuid . ':wallet:' . $accountId . ':' . ($voucher->shift_id ?? 'none'))->toString();
-                    WorkerWalletEntry::firstOrCreate(['uuid' => $ledgerUuid], [
-                        'account_id' => $accountId, 'shift_id' => $voucher->shift_id,
-                        'cashbox_code' => $voucher->cashbox, 'currency' => $voucher->currency,
-                        'amount' => abs((float) $voucher->amount) * $walletDirection, 'kind' => 'voucher_' . $voucher->type,
-                        'reference' => $voucher->uuid, 'memo' => $voucher->notes,
-                        'occurred_at' => $voucher->voucher_date ?? now(),
-                    ]);
-                }
-                if ($existingVoucher) $counts['vouchers_updated'] = ($counts['vouchers_updated'] ?? 0) + 1;
-                else $counts['vouchers_created']++;
-            }
-
-            foreach ($data['shifts'] ?? [] as $shiftData) {
-
-                $readings = $shiftData['readings'] ?? [];
-                unset($shiftData['readings']);
-                $incomingStatus = $shiftData['status'] ?? (! empty($shiftData['closed_at']) ? Shift::STATUS_CLOSED : Shift::STATUS_OPEN);
-
-                // الحساب مرجعي على السيرفر؛ الفرق تحذير فقط ولا يمنع الحفظ.
-                $meterQuantity = 0.0;
-                $variance = 0.0;
-                $prepared = [];
-                foreach ($readings as $reading) {
-                    $start = (float) ($reading['start_reading'] ?? 0);
-                    $end = (float) ($reading['end_reading'] ?? 0);
-                    // A start request records only the starting meter; it has no end/delta yet.
-                    $quantity = $incomingStatus === Shift::STATUS_OPEN ? 0.0 : $end - $start;
-                    $expected = $incomingStatus === Shift::STATUS_OPEN ? 0.0 : (float) ($reading['expected_quantity'] ?? 0);
-                    $diff = $incomingStatus === Shift::STATUS_OPEN ? 0.0 : $quantity - $expected;
-                    $meterQuantity += $quantity;
-                    $variance += $diff;
-                    $prepared[] = [
-                        'pump_name' => $reading['pump_name'],
-                        'start_reading' => $start,
-                        'end_reading' => $end,
-                        'quantity' => $quantity,
-                        'expected_quantity' => $expected,
-                        'variance' => $diff,
-                        'notes' => $reading['notes'] ?? null,
-                    ];
-                }
-
-                $shiftData['account_id'] = $accountId;
-                if ($user->isMtnDriver() || $user->isDistributionDriver()) {
-                    $requiredChannel = $user->isDistributionDriver() ? 'distribution' : 'mtn_invoices';
-                    $vehicle = Vehicle::whereKey($shiftData['vehicle_id'] ?? 0)
-                        ->where('is_active', true)->first();
-                    if (! $vehicle || $vehicle->channel !== $requiredChannel) {
-                        throw ValidationException::withMessages([
-                            'shifts' => 'يجب اختيار سيارة فعالة تابعة لقناة هذا السائق قبل بدء الوردية.',
-                        ]);
-                    }
-                    $shiftData['vehicle_name'] = $vehicle->name;
-                    $shiftData['vehicle_channel'] = $vehicle->channel;
-                } else {
-                    $shiftData['vehicle_id'] = null;
-                    $shiftData['vehicle_name'] = null;
-                    $shiftData['vehicle_channel'] = null;
-                }
-                $shiftData['status'] = $incomingStatus;
-                $shiftData['start_meter'] = $shiftData['start_meter'] ?? 0;
-                $shiftData['end_meter'] = $shiftData['end_meter'] ?? 0;
-                $shiftData['meter_quantity'] = $meterQuantity;
-                $shiftData['variance'] = $variance;
-                $shiftData['variance_percent'] = $meterQuantity != 0.0
-                    ? round($variance / $meterQuantity * 100, 3)
-                    : 0;
-                $shiftData['sales_syp'] = $shiftData['sales_syp'] ?? 0;
-                $shiftData['sales_usd'] = $shiftData['sales_usd'] ?? 0;
-                $shiftData['settlement_status'] = $incomingStatus === Shift::STATUS_CLOSED ? 'pending' : 'open';
-                $shiftData['approval_status'] = Shift::APPROVAL_PENDING;
-                $shiftData['start_approval_status'] = $user->isWorker()
-                    ? Shift::APPROVAL_PENDING
-                    : Shift::APPROVAL_APPROVED;
-
-                // Lock by globally unique UUID so simultaneous Mobile sync requests share one lifecycle.
-                $shift = Shift::where('uuid', $shiftData['uuid'])->lockForUpdate()->first();
-                if ($shift && (int) $shift->account_id !== (int) $accountId) {
-                    throw ValidationException::withMessages([
-                        'shifts' => 'معرّف الوردية مسجل مسبقاً لحساب آخر. سجّل الخروج من الحساب السابق أو أعد إنشاء طلب الوردية لهذا الحساب.',
-                    ]);
-                }
-                if ($shift) {
-                    // Same UUID is the same lifecycle: start request then close submission.
-                    if ($shift->status === Shift::STATUS_CLOSED || $incomingStatus === Shift::STATUS_OPEN) {
-                        $counts['shifts_skipped_duplicates']++;
-                        continue;
-                    }
-                    if (($user->isWorker() && $shift->start_approval_status !== Shift::APPROVAL_APPROVED)
-                        || $shift->status !== Shift::STATUS_OPEN) {
-                        throw ValidationException::withMessages(['shifts' => 'لا يمكن إغلاق الوردية قبل اعتماد بدء العمل.']);
-                    }
-                    unset($shiftData['account_id'], $shiftData['uuid'], $shiftData['start_approval_status']);
-                    $shift->update($shiftData);
-                    $shift->readings()->delete();
-                } else {
-                    if (($user->isWorker() || $user->isStation()) && $incomingStatus === Shift::STATUS_OPEN) {
-                        $otherOpen = Shift::where('account_id', $accountId)
-                            ->where('status', Shift::STATUS_OPEN)
-                            ->where('start_approval_status', '!=', Shift::APPROVAL_REJECTED)
-                            ->first();
-                        if ($otherOpen) {
-                            throw ValidationException::withMessages(['shifts' => 'لديك وردية مفتوحة أو بانتظار الموافقة. أغلقها قبل بدء وردية جديدة.']);
+                foreach ($data['invoices'] ?? [] as $invoiceData) {
+                    $existingInvoice = PendingInvoice::where('uuid', $invoiceData['uuid'])->lockForUpdate()->first();
+                    if ($existingInvoice) {
+                        if ((int) $existingInvoice->account_id !== (int) $accountId) {
+                            throw ValidationException::withMessages(['invoices' => 'معرّف الفاتورة مستخدم في حساب آخر.']);
                         }
+                        if ($existingInvoice->approval_status !== PendingInvoice::STATUS_PENDING) {
+                            $counts['invoices_skipped_duplicates']++;
+                            continue;
+                        }
+                        $oldPaymentCount = $existingInvoice->payments()->count();
+                        $existingInvoice->items()->delete();
+                        $existingInvoice->payments()->delete();
+                        WorkerWalletEntry::where('account_id', $accountId)
+                            ->where('reference', $existingInvoice->uuid)
+                            ->delete();
+                        $oldActivityUuids = [];
+                        for ($index = 0; $index < $oldPaymentCount; $index++) {
+                            $oldActivityUuids[] = Uuid::uuid5(Uuid::NAMESPACE_URL, $existingInvoice->uuid . ':super-manager-payment:' . $index)->toString();
+                        }
+                        $oldActivityUuids[] = Uuid::uuid5(Uuid::NAMESPACE_URL, $existingInvoice->uuid . ':super-manager-unpaid')->toString();
+                        DB::table('super_manager_activities')->whereIn('uuid', $oldActivityUuids)->delete();
                     }
-                    try {
-                        $shift = Shift::create($shiftData);
-                    } catch (QueryException $exception) {
-                        // A concurrent request may win the insert after the UUID lookup.
-                        $shift = Shift::where('uuid', $shiftData['uuid'])->lockForUpdate()->first();
-                        if (! $shift || (int) $shift->account_id !== (int) $accountId) {
-                            if ($shift) {
-                                throw ValidationException::withMessages([
-                                    'shifts' => 'معرّف الوردية مسجل مسبقاً لحساب آخر. سجّل الخروج من الحساب السابق أو أعد إنشاء طلب الوردية لهذا الحساب.',
-                                ]);
+
+                    $items = $invoiceData['items'] ?? [];
+                    $payments = $invoiceData['payments'] ?? [];
+
+                    // Resolve mobile/server warehouse references to the warehouse
+                    // primary key. The column is an unsignedBigInteger.
+                    $resolveWarehouseExternalId = static function ($raw) {
+                        if ($raw === null || $raw === '') return null;
+                        $warehouse = null;
+                        if (is_int($raw) || (is_string($raw) && ctype_digit($raw))) {
+                            $warehouse = Warehouse::find((int) $raw);
+                        } elseif (is_string($raw)) {
+                            $warehouse = Warehouse::where('external_id', $raw)->first();
+                            if (! $warehouse && preg_match('/^desktop_warehouse_(\d+)$/', $raw, $match)) {
+                                $warehouse = Warehouse::find((int) $match[1]);
                             }
-                            throw $exception;
+                            if (! $warehouse) {
+                                $warehouse = Warehouse::where('name', $raw)->first();
+                            }
                         }
-                        $counts['shifts_skipped_duplicates']++;
-                        continue;
+                        if ($warehouse) return (int) $warehouse->id;
+                        return is_numeric($raw) ? (int) $raw : null;
+                    };
+                    if (isset($invoiceData['warehouse_external_id'])) {
+                        $invoiceData['warehouse_external_id'] = $resolveWarehouseExternalId(
+                            $invoiceData['warehouse_external_id']
+                        );
                     }
-                }
-                foreach ($prepared as $row) {
-                    $shift->readings()->create($row);
-                }
-
-                if ($incomingStatus === Shift::STATUS_OPEN) $counts['shifts_created']++;
-                else $counts['shifts_updated'] = ($counts['shifts_updated'] ?? 0) + 1;
-            }
-
-            foreach ($data['transfers'] ?? [] as $transferData) {
-                if (CashboxTransfer::where('uuid', $transferData['uuid'])->exists()) {
-                    $counts['transfers_skipped_duplicates']++;
-                    continue;
-                }
-
-                $transferData['account_id'] = $accountId;
-                $sourceCreatedAt = $transferData['source_created_at'] ?? $transferData['created_at'] ?? now();
-                unset($transferData['source_created_at']);
-                $activeShiftId($transferData);
-                $transferData['transfer_type'] = $transferData['transfer_type'] ?? CashboxTransfer::TYPE_TRANSFER;
-                $transferData['currency'] = $transferData['currency'] ?? 'SYP';
-                $transferData['status'] = CashboxTransfer::STATUS_PENDING;
-
-                $transfer = CashboxTransfer::create($transferData);
-                $activityService->record(
-                    Uuid::uuid5(Uuid::NAMESPACE_URL, $transfer->uuid . ':super-manager-out')->toString(),
-                    $sourceAccountName, $accountId, 'mobile', $transfer->transfer_type . ' صادر',
-                    $transfer->from_cashbox_code, $transfer->currency, -(float) $transfer->amount,
-                    $transfer->created_at, $sourceCreatedAt,
-                );
-                $activityService->record(
-                    Uuid::uuid5(Uuid::NAMESPACE_URL, $transfer->uuid . ':super-manager-in')->toString(),
-                    $sourceAccountName, $accountId, 'mobile', $transfer->transfer_type . ' وارد',
-                    $transfer->to_cashbox_code, $transfer->currency, (float) $transfer->amount,
-                    $transfer->created_at, $sourceCreatedAt,
-                );
-                $counts['transfers_created']++;
-            }
-
-            foreach ($data['wallet_entries'] ?? [] as $entry) {
-                if (WorkerWalletEntry::where('uuid', $entry['uuid'])->exists()) {
-                    $counts['wallet_entries_skipped_duplicates']++;
-                    continue;
-                }
-
-                $entry['account_id'] = $accountId;
-                $activeShiftId($entry);
-                $entry['currency'] = $entry['currency'] ?? 'SYP';
-                $entry['kind'] = $entry['kind'] ?? 'adjustment';
-                $walletCurrency = str_ends_with($entry['cashbox_code'], '_USD') ? 'USD' : 'SYP';
-                if ($entry['currency'] !== $walletCurrency) {
-                    throw ValidationException::withMessages(['wallet_entries' => 'عملة الصندوق لا تطابق عملته.']);
-                }
-                if ($entry['kind'] === 'wallet_transfer_out') {
-                    if ((float) $entry['amount'] >= 0) {
-                        throw ValidationException::withMessages(['wallet_entries' => 'يجب أن يكون مبلغ خصم التحويل سالباً.']);
+                    foreach ($items as &$item) {
+                        if (is_array($item) && isset($item['warehouse_external_id'])) {
+                            $item['warehouse_external_id'] = $resolveWarehouseExternalId(
+                                $item['warehouse_external_id']
+                            );
+                        }
                     }
-                    $currentBalance = (float) WorkerWalletEntry::where('account_id', $accountId)
-                        ->where('cashbox_code', $entry['cashbox_code'])->where('currency', $entry['currency'])
-                        ->lockForUpdate()->get(['amount'])->sum(fn ($row) => (float) $row->amount);
-                    if ($currentBalance + (float) $entry['amount'] < -0.000001) {
-                        throw ValidationException::withMessages(['wallet_entries' => 'رصيد الصندوق المصدر لا يكفي لإتمام التحويل.']);
+                    unset($item);
+                    $sourceCreatedAt = $invoiceData['source_created_at'] ?? $invoiceData['created_at'] ?? $invoiceData['invoice_date'] ?? now();
+                    unset($invoiceData['source_created_at']);
+                    unset($invoiceData['items'], $invoiceData['payments']);
+                    $activeShiftId($invoiceData);
+
+                    $invoiceData['account_id'] = $accountId;
+                    $invoiceData['payment_type'] = $invoiceData['payment_type'] ?? PendingInvoice::PAYMENT_CASH;
+                    $invoiceData['currency'] = $invoiceData['currency'] ?? 'SYP';
+                    $invoiceData['approval_status'] = PendingInvoice::STATUS_PENDING;
+                    $isMtnInvoice = in_array($invoiceData['type'], ['mtn_sale', 'mtn_return'], true);
+                    $invoiceData['total_amount'] = $invoiceData['total_amount']
+                        ?? collect($items)->sum(fn ($i) => (float) ($i['total'] ?? 0));
+
+                    // Older Mobile versions sent a cash type and one cashbox without a split list.
+                    if ($isMtnInvoice) {
+                        $payments = [];
+                        $invoiceData['payment_type'] = PendingInvoice::PAYMENT_CASH;
+                        $invoiceData['cashbox'] = null;
+                    } elseif (empty($payments) && ($invoiceData['payment_type'] ?? 'cash') === 'cash') {
+                        $legacyCode = $invoiceData['cashbox'] ?? 'GENERAL_' . $invoiceData['currency'];
+                        if (! in_array($legacyCode, ['GENERAL_SYP','GENERAL_USD','SHAM_SYP','SHAM_USD'], true)) {
+                            $legacyCode = 'GENERAL_' . $invoiceData['currency'];
+                        }
+                        $payments[] = ['cashbox_code' => $legacyCode, 'currency' => str_ends_with($legacyCode, '_USD') ? 'USD' : 'SYP', 'amount' => (float) $invoiceData['total_amount'], 'invoice_amount' => (float) $invoiceData['total_amount']];
                     }
-                }
-                $entry['occurred_at'] = $entry['occurred_at'] ?? now();
-                $sourceCreatedAt = $entry['source_created_at'] ?? $entry['occurred_at'];
-                unset($entry['source_created_at']);
 
-                $walletEntry = WorkerWalletEntry::create($entry);
-                if (! in_array($walletEntry->kind, ['sale', 'expense'], true)) {
-                    $activityService->record(
-                        $walletEntry->uuid, $sourceAccountName, $accountId, 'mobile', $walletEntry->kind,
-                        $walletEntry->cashbox_code, $walletEntry->currency, (float) $walletEntry->amount,
-                        $walletEntry->occurred_at, $sourceCreatedAt,
-                    );
-                }
-                $counts['wallet_entries_created']++;
-            }
+                    foreach ($payments as &$payment) {
+                        $walletCurrency = str_ends_with($payment['cashbox_code'], '_USD') ? 'USD' : 'SYP';
+                        if ($walletCurrency !== $payment['currency']) {
+                            throw ValidationException::withMessages(['invoices' => 'عملة الصندوق لا تطابق عملتها المحددة.']);
+                        }
+                        if ($walletCurrency === $invoiceData['currency']) {
+                            $payment['invoice_amount'] = (float) $payment['amount'];
+                        } else {
+                            $rate = (float) ($payment['exchange_rate'] ?? 0);
+                            if ($rate <= 0) throw ValidationException::withMessages(['invoices' => 'سعر الصرف مطلوب عند الدفع بعملة مختلفة.']);
+                            $payment['invoice_amount'] = $invoiceData['currency'] === 'USD'
+                                ? (float) $payment['amount'] / $rate
+                                : (float) $payment['amount'] * $rate;
+                        }
+                    }
+                    unset($payment);
 
-            foreach ($data['warehouse_transfers'] ?? [] as $transferData) {
-                $existing = WarehouseTransfer::where('uuid', $transferData['uuid'])
-                    ->lockForUpdate()->first();
-                if ($existing) {
-                    if ((int) $existing->account_id !== (int) $accountId) {
-                        throw ValidationException::withMessages([
-                            'warehouse_transfers' => 'معرّف النقل مستخدم في حساب آخر.',
+                    $paid = collect($payments)->sum(fn ($p) => (float) ($p['invoice_amount'] ?? 0));
+                    if ($paid > (float) $invoiceData['total_amount'] + 0.000001) {
+                        throw ValidationException::withMessages(['invoices' => 'مجموع دفعات الفاتورة يتجاوز إجماليها.']);
+                    }
+                    $invoiceData['payment_type'] = $isMtnInvoice
+                        ? PendingInvoice::PAYMENT_CASH
+                        : ($paid + 0.000001 >= (float) $invoiceData['total_amount']
+                            ? PendingInvoice::PAYMENT_CASH : PendingInvoice::PAYMENT_CREDIT);
+
+                    if ($existingInvoice) {
+                        $existingInvoice->update($invoiceData);
+                        $invoice = $existingInvoice->fresh();
+                    } else {
+                        $invoice = PendingInvoice::create($invoiceData);
+                    }
+
+                    // Re-syncing the same UUID must replace, not append, invoice
+                    // items and payments. The approval row remains the migration
+                    // idempotency key on Desktop.
+                    if ($existingInvoice) {
+                        $invoice->items()->delete();
+                        $invoice->payments()->delete();
+                    }
+
+                    foreach ($items as $item) {
+                        $invoice->items()->create([
+                            'item_id' => $item['item_id'] ?? null,
+                            'item_name' => $item['item_name'] ?? null,
+                            'quantity' => $item['quantity'] ?? 1,
+                            'unit' => 'لتر',
+                            'unit_price' => $item['unit_price'] ?? 0,
+                            'total' => $item['total'] ?? 0,
+                            'warehouse_external_id' => $item['warehouse_external_id'] ?? ($invoiceData['warehouse_external_id'] ?? null),
+                            'unit_price_usd' => $item['unit_price_usd'] ?? 0,
+                            'total_usd' => $item['total_usd'] ?? 0,
                         ]);
                     }
-                    $counts['warehouse_transfers_skipped_duplicates']++;
-                    continue;
+
+                    $cashboxSign = match ($invoice->type) {
+                        PendingInvoice::TYPE_SALE, PendingInvoice::TYPE_PURCHASE_RETURN => 1.0,
+                        PendingInvoice::TYPE_PURCHASE, PendingInvoice::TYPE_SALE_RETURN => -1.0,
+                        default => 0.0,
+                    };
+                    foreach ($payments as $index => $payment) {
+                        $invoice->payments()->create($payment);
+                        $mirrorUuid = Uuid::uuid5(Uuid::NAMESPACE_URL, $invoice->uuid . ':super-manager-payment:' . $index)->toString();
+                        $activityService->record(
+                            $mirrorUuid, $sourceAccountName, $accountId, 'mobile', $invoice->type,
+                            $payment['cashbox_code'], $payment['currency'], (float) $payment['amount'] * $cashboxSign,
+                            $invoice->invoice_date ?? now(), $sourceCreatedAt,
+                        );
+                        if ($user->isWorker() || $user->isStation()) {
+                            $walletDirection = match ($invoice->type) {
+                                PendingInvoice::TYPE_SALE, PendingInvoice::TYPE_PURCHASE_RETURN => 1.0,
+                                PendingInvoice::TYPE_PURCHASE, PendingInvoice::TYPE_SALE_RETURN => -1.0,
+                                default => 0.0,
+                            };
+                            $ledgerUuid = Uuid::uuid5(Uuid::NAMESPACE_URL, $invoice->uuid . ':pay:' . $index . ':' . $accountId . ':' . ($invoice->shift_id ?? 'none'))->toString();
+                            WorkerWalletEntry::firstOrCreate(['uuid' => $ledgerUuid], [
+                                'account_id' => $accountId, 'shift_id' => $invoice->shift_id,
+                                'cashbox_code' => $payment['cashbox_code'], 'currency' => $payment['currency'],
+                                'amount' => (float) $payment['amount'] * $walletDirection,
+                                'kind' => 'invoice_' . $invoice->type, 'reference' => $invoice->uuid,
+                                'memo' => 'حركة محفظة مرتبطة بفاتورة ' . $invoice->type, 'occurred_at' => $invoice->invoice_date ?? now(),
+                            ]);
+                        }
+                    }
+                    if ($payments === [] && ! $isMtnInvoice) {
+                        $cashbox = $invoice->cashbox ?: 'GENERAL_' . $invoice->currency;
+                        if (! in_array($cashbox, ['GENERAL_SYP','GENERAL_USD','SHAM_SYP','SHAM_USD'], true)) $cashbox = 'GENERAL_' . $invoice->currency;
+                        $mirrorUuid = Uuid::uuid5(Uuid::NAMESPACE_URL, $invoice->uuid . ':super-manager-unpaid')->toString();
+                        $activityService->record($mirrorUuid, $sourceAccountName, $accountId, 'mobile', $invoice->type, $cashbox,
+                            str_ends_with($cashbox, '_USD') ? 'USD' : 'SYP', 0.0, $invoice->invoice_date ?? now(), $sourceCreatedAt);
+                    }
+
+                    if ($existingInvoice) $counts['invoices_updated'] = ($counts['invoices_updated'] ?? 0) + 1;
+                    else $counts['invoices_created']++;
                 }
 
-                if (! $user->isWorker()) {
-                    throw ValidationException::withMessages([
-                        'warehouse_transfers' => 'نقل المستودعات متاح لحساب العامل فقط.',
-                    ]);
-                }
-                $fromId = (int) $transferData['from_warehouse_id'];
-                $toId = (int) $transferData['to_warehouse_id'];
-                if ($fromId === $toId) {
-                    throw ValidationException::withMessages([
-                        'warehouse_transfers' => 'يجب اختيار مستودعين مختلفين.',
-                    ]);
-                }
-                $lockedWarehouses = Warehouse::whereIn('id', [$fromId, $toId])
-                    ->orderBy('id')->lockForUpdate()->get()->keyBy('id');
-                $fromWarehouse = $lockedWarehouses->get($fromId);
-                $toWarehouse = $lockedWarehouses->get($toId);
-                if (! $fromWarehouse || ! $toWarehouse ||
-                    ! $fromWarehouse->is_active || ! $toWarehouse->is_active) {
-                    throw ValidationException::withMessages([
-                        'warehouse_transfers' => 'أحد المستودعين غير متاح.',
-                    ]);
-                }
-                $assigned = array_map('strval', $user->assigned_warehouse_ids ?? []);
-                $fromKey = (string) ($fromWarehouse->external_id ?: $fromWarehouse->id);
-                if (! in_array($fromKey, $assigned, true)) {
-                    throw ValidationException::withMessages([
-                        'warehouse_transfers' => 'لا يسمح لهذا العامل باستخدام المستودع المصدر المحدد.',
-                    ]);
+                foreach ($data['vouchers'] ?? [] as $voucherData) {
+                    $existingVoucher = PendingVoucher::where('uuid', $voucherData['uuid'])->lockForUpdate()->first();
+                    if ($existingVoucher) {
+                        if ((int) $existingVoucher->account_id !== (int) $accountId) {
+                            throw ValidationException::withMessages(['vouchers' => 'معرّف السند مستخدم في حساب آخر.']);
+                        }
+                        if ($existingVoucher->approval_status !== PendingVoucher::STATUS_PENDING) {
+                            $counts['vouchers_skipped_duplicates']++;
+                            continue;
+                        }
+                        WorkerWalletEntry::where('account_id', $accountId)
+                            ->where('reference', $existingVoucher->uuid)
+                            ->delete();
+                        DB::table('super_manager_activities')->where(
+                            'uuid', Uuid::uuid5(Uuid::NAMESPACE_URL, $existingVoucher->uuid . ':super-manager-voucher')->toString()
+                        )->delete();
+                    }
+
+                    $voucherData['account_id'] = $accountId;
+                    $voucherData['expense_mode'] = $voucherData['expense_mode'] ?? 'money';
+                    if ($voucherData['expense_mode'] === 'inventory') {
+                        $warehouse = Warehouse::whereKey($voucherData['warehouse_id'] ?? null)
+                            ->where('is_active', true)->first();
+                        $quantity = isset($voucherData['quantity']) && is_numeric($voucherData['quantity'])
+                            ? (float) $voucherData['quantity'] : 0.0;
+                        $assigned = array_map('strval', $user->assigned_warehouse_ids ?? []);
+                        $warehouseKey = $warehouse ? (string) ($warehouse->external_id ?: $warehouse->id) : '';
+                        if (! $user->isDistributionDriver() || $voucherData['type'] !== 'expense' ||
+                            ! $warehouse || $quantity <= 0 || ! is_finite($quantity) ||
+                            ! in_array($warehouseKey, $assigned, true)) {
+                            throw ValidationException::withMessages([
+                                'vouchers' => 'مصروف المخزون يتطلب مستودعاً مسنداً وكمية صحيحة لسائق التوزيع.',
+                            ]);
+                        }
+                        $stock = collect(app(\App\Services\UnifiedBalanceService::class)
+                            ->calculate(includeUnapproved: true)['warehouses'] ?? [])
+                            ->first(static fn ($row) => (string) ($row['external_id'] ?? '') === $warehouseKey);
+                        // calculate(includeUnapproved: true) already deducts pending
+                        // inventory expenses, so add back this UUID's prior quantity.
+                        $currentQuantity = $existingVoucher && $existingVoucher->expense_mode === 'inventory' &&
+                            (int) $existingVoucher->warehouse_id === (int) $warehouse->id
+                            ? (float) $existingVoucher->quantity : 0.0;
+                        if ((float) ($stock['quantity'] ?? 0) + $currentQuantity + 0.000001 < $quantity) {
+                            throw ValidationException::withMessages(['vouchers' => 'الكمية المتاحة في المستودع لا تكفي.']);
+                        }
+                    } else {
+                        // Quantity is only meaningful for inventory expenses.
+                        $voucherData['quantity'] = null;
+                    }
+                    if ($voucherData['type'] === 'expense') {
+                        // Expenses are account-level cash movements, not party
+                        // ledger entries; ignore party references from old queues.
+                        $voucherData['party_id'] = null;
+                    }
+                    // The readable label is useful in the sync payload; the relation
+                    // is persisted by its ID and resolved to the canonical party name.
+                    unset($voucherData['party_name']);
+                    $sourceCreatedAt = $voucherData['source_created_at'] ?? $voucherData['created_at'] ?? $voucherData['voucher_date'] ?? now();
+                    unset($voucherData['source_created_at']);
+                    $activeShiftId($voucherData);
+                    $voucherData['currency'] = $voucherData['currency'] ?? 'SYP';
+                    if ($voucherData['type'] === 'mtn_expense') {
+                        $voucherData['expense_mode'] = 'mtn_balance';
+                        $voucherData['cashbox'] = null;
+                    } elseif ($voucherData['expense_mode'] === 'inventory') {
+                        $voucherData['cashbox'] = null;
+                    } else {
+                        $walletCode = $voucherData['cashbox'] ?? 'GENERAL_' . $voucherData['currency'];
+                        if (! in_array($walletCode, ['GENERAL_SYP', 'GENERAL_USD', 'SHAM_SYP', 'SHAM_USD'], true)) {
+                            throw ValidationException::withMessages(['vouchers' => 'اختر صندوقاً صحيحاً من صناديق المحفظة الأربعة.']);
+                        }
+                        $family = str_starts_with($walletCode, 'SHAM_') ? 'SHAM' : 'GENERAL';
+                        $expectedCode = $family . '_' . $voucherData['currency'];
+                        if ($walletCode !== $expectedCode) {
+                            throw ValidationException::withMessages(['vouchers' => 'عملة الصندوق لا تطابق عملة الحركة.']);
+                        }
+                        $voucherData['cashbox'] = $expectedCode;
+                    }
+                    $voucherData['approval_status'] = PendingVoucher::STATUS_PENDING;
+
+                    if ($existingVoucher) {
+                        $existingVoucher->update($voucherData);
+                        $voucher = $existingVoucher->fresh();
+                    } else {
+                        $voucher = PendingVoucher::create($voucherData);
+                    }
+                    $voucherCashbox = $voucher->cashbox ?: 'GENERAL_' . $voucher->currency;
+                    $voucherSign = in_array($voucher->type, ['income', 'receipt'], true) ? 1.0 : -1.0;
+                    if ($voucher->type !== 'mtn_expense') {
+                        $activityService->record(
+                            Uuid::uuid5(Uuid::NAMESPACE_URL, $voucher->uuid . ':super-manager-voucher')->toString(),
+                            $sourceAccountName, $accountId, 'mobile', $voucher->type, $voucherCashbox, $voucher->currency,
+                            abs((float) $voucher->amount) * $voucherSign, $voucher->voucher_date ?? now(), $sourceCreatedAt,
+                        );
+                    }
+                    if (($user->isWorker() || $user->isStation()) && $voucher->cashbox &&
+                        ! in_array($voucher->expense_mode, ['inventory', 'mtn_balance'], true)) {
+                        $walletDirection = in_array($voucher->type, ['income', 'receipt'], true) ? 1.0 : -1.0;
+                        $ledgerUuid = Uuid::uuid5(Uuid::NAMESPACE_URL, $voucher->uuid . ':wallet:' . $accountId . ':' . ($voucher->shift_id ?? 'none'))->toString();
+                        WorkerWalletEntry::firstOrCreate(['uuid' => $ledgerUuid], [
+                            'account_id' => $accountId, 'shift_id' => $voucher->shift_id,
+                            'cashbox_code' => $voucher->cashbox, 'currency' => $voucher->currency,
+                            'amount' => abs((float) $voucher->amount) * $walletDirection, 'kind' => 'voucher_' . $voucher->type,
+                            'reference' => $voucher->uuid, 'memo' => $voucher->notes,
+                            'occurred_at' => $voucher->voucher_date ?? now(),
+                        ]);
+                    }
+                    if ($existingVoucher) $counts['vouchers_updated'] = ($counts['vouchers_updated'] ?? 0) + 1;
+                    else $counts['vouchers_created']++;
                 }
 
-                if (! $transferData['shift_uuid']) {
-                    throw ValidationException::withMessages([
-                        'warehouse_transfers' => 'يجب ربط النقل بالوردية الحالية.',
-                    ]);
-                }
-                $activeShiftId($transferData);
+                foreach ($data['shifts'] ?? [] as $shiftData) {
 
-                $stock = app(UnifiedBalanceService::class)->calculate(includeUnapproved: true);
-                $sourceStock = collect($stock['warehouses'] ?? [])->first(
-                    static fn ($row) => (string) ($row['external_id'] ?? '') === $fromKey
-                );
-                $available = (float) ($sourceStock['quantity'] ?? 0);
-                $quantity = (float) $transferData['quantity'];
-                if ($available + 0.000001 < $quantity) {
-                    throw ValidationException::withMessages([
-                        'warehouse_transfers' => 'الكمية المتاحة في المستودع المصدر لا تكفي.',
-                    ]);
+                    $readings = $shiftData['readings'] ?? [];
+                    unset($shiftData['readings']);
+                    $incomingStatus = $shiftData['status'] ?? (! empty($shiftData['closed_at']) ? Shift::STATUS_CLOSED : Shift::STATUS_OPEN);
+
+                    // الحساب مرجعي على السيرفر؛ الفرق تحذير فقط ولا يمنع الحفظ.
+                    $meterQuantity = 0.0;
+                    $variance = 0.0;
+                    $prepared = [];
+                    foreach ($readings as $reading) {
+                        $start = (float) ($reading['start_reading'] ?? 0);
+                        $end = (float) ($reading['end_reading'] ?? 0);
+                        // A start request records only the starting meter; it has no end/delta yet.
+                        $quantity = $incomingStatus === Shift::STATUS_OPEN ? 0.0 : $end - $start;
+                        $expected = $incomingStatus === Shift::STATUS_OPEN ? 0.0 : (float) ($reading['expected_quantity'] ?? 0);
+                        $diff = $incomingStatus === Shift::STATUS_OPEN ? 0.0 : $quantity - $expected;
+                        $meterQuantity += $quantity;
+                        $variance += $diff;
+                        $prepared[] = [
+                            'pump_name' => $reading['pump_name'],
+                            'start_reading' => $start,
+                            'end_reading' => $end,
+                            'quantity' => $quantity,
+                            'expected_quantity' => $expected,
+                            'variance' => $diff,
+                            'notes' => $reading['notes'] ?? null,
+                        ];
+                    }
+
+                    $shiftData['account_id'] = $accountId;
+                    if ($user->isMtnDriver() || $user->isDistributionDriver()) {
+                        $requiredChannel = $user->isDistributionDriver() ? 'distribution' : 'mtn_invoices';
+                        $vehicle = Vehicle::whereKey($shiftData['vehicle_id'] ?? 0)
+                            ->where('is_active', true)->first();
+                        if (! $vehicle || $vehicle->channel !== $requiredChannel) {
+                            throw ValidationException::withMessages([
+                                'shifts' => 'يجب اختيار سيارة فعالة تابعة لقناة هذا السائق قبل بدء الوردية.',
+                            ]);
+                        }
+                        $shiftData['vehicle_name'] = $vehicle->name;
+                        $shiftData['vehicle_channel'] = $vehicle->channel;
+                    } else {
+                        $shiftData['vehicle_id'] = null;
+                        $shiftData['vehicle_name'] = null;
+                        $shiftData['vehicle_channel'] = null;
+                    }
+                    $shiftData['status'] = $incomingStatus;
+                    $shiftData['start_meter'] = $shiftData['start_meter'] ?? 0;
+                    $shiftData['end_meter'] = $shiftData['end_meter'] ?? 0;
+                    $shiftData['meter_quantity'] = $meterQuantity;
+                    $shiftData['variance'] = $variance;
+                    $shiftData['variance_percent'] = $meterQuantity != 0.0
+                        ? round($variance / $meterQuantity * 100, 3)
+                        : 0;
+                    $shiftData['sales_syp'] = $shiftData['sales_syp'] ?? 0;
+                    $shiftData['sales_usd'] = $shiftData['sales_usd'] ?? 0;
+                    $shiftData['settlement_status'] = $incomingStatus === Shift::STATUS_CLOSED ? 'pending' : 'open';
+                    $shiftData['approval_status'] = Shift::APPROVAL_PENDING;
+                    $shiftData['start_approval_status'] = $user->isWorker()
+                        ? Shift::APPROVAL_PENDING
+                        : Shift::APPROVAL_APPROVED;
+
+                    // Lock by globally unique UUID so simultaneous Mobile sync requests share one lifecycle.
+                    $shift = Shift::where('uuid', $shiftData['uuid'])->lockForUpdate()->first();
+                    if ($shift && (int) $shift->account_id !== (int) $accountId) {
+                        throw ValidationException::withMessages([
+                            'shifts' => 'معرّف الوردية مسجل مسبقاً لحساب آخر. سجّل الخروج من الحساب السابق أو أعد إنشاء طلب الوردية لهذا الحساب.',
+                        ]);
+                    }
+                    if ($shift) {
+                        // Same UUID is the same lifecycle: start request then close submission.
+                        if ($shift->status === Shift::STATUS_CLOSED || $incomingStatus === Shift::STATUS_OPEN) {
+                            $counts['shifts_skipped_duplicates']++;
+                            continue;
+                        }
+                        if (($user->isWorker() && $shift->start_approval_status !== Shift::APPROVAL_APPROVED)
+                            || $shift->status !== Shift::STATUS_OPEN) {
+                            throw ValidationException::withMessages(['shifts' => 'لا يمكن إغلاق الوردية قبل اعتماد بدء العمل.']);
+                        }
+                        unset($shiftData['account_id'], $shiftData['uuid'], $shiftData['start_approval_status']);
+                        $shift->update($shiftData);
+                        $shift->readings()->delete();
+                    } else {
+                        if (($user->isWorker() || $user->isStation()) && $incomingStatus === Shift::STATUS_OPEN) {
+                            $otherOpen = Shift::where('account_id', $accountId)
+                                ->where('status', Shift::STATUS_OPEN)
+                                ->where('start_approval_status', '!=', Shift::APPROVAL_REJECTED)
+                                ->first();
+                            if ($otherOpen) {
+                                throw ValidationException::withMessages(['shifts' => 'لديك وردية مفتوحة أو بانتظار الموافقة. أغلقها قبل بدء وردية جديدة.']);
+                            }
+                        }
+                        try {
+                            $shift = Shift::create($shiftData);
+                        } catch (QueryException $exception) {
+                            // A concurrent request may win the insert after the UUID lookup.
+                            $shift = Shift::where('uuid', $shiftData['uuid'])->lockForUpdate()->first();
+                            if (! $shift || (int) $shift->account_id !== (int) $accountId) {
+                                if ($shift) {
+                                    throw ValidationException::withMessages([
+                                        'shifts' => 'معرّف الوردية مسجل مسبقاً لحساب آخر. سجّل الخروج من الحساب السابق أو أعد إنشاء طلب الوردية لهذا الحساب.',
+                                    ]);
+                                }
+                                throw $exception;
+                            }
+                            $counts['shifts_skipped_duplicates']++;
+                            continue;
+                        }
+                    }
+                    foreach ($prepared as $row) {
+                        $shift->readings()->create($row);
+                    }
+
+                    if ($incomingStatus === Shift::STATUS_OPEN) $counts['shifts_created']++;
+                    else $counts['shifts_updated'] = ($counts['shifts_updated'] ?? 0) + 1;
                 }
 
-                WarehouseTransfer::create([
-                    'uuid' => $transferData['uuid'],
-                    'account_id' => $accountId,
-                    'shift_id' => $transferData['shift_id'],
-                    'from_warehouse_id' => $fromId,
-                    'to_warehouse_id' => $toId,
-                    'quantity' => $quantity,
-                    'approval_status' => 'auto-approved',
-                    'occurred_at' => $transferData['occurred_at'] ?? now(),
-                    'notes' => $transferData['notes'] ?? null,
-                ]);
-                $counts['warehouse_transfers_created']++;
-            }
+                foreach ($data['transfers'] ?? [] as $transferData) {
+                    if (CashboxTransfer::where('uuid', $transferData['uuid'])->exists()) {
+                        $counts['transfers_skipped_duplicates']++;
+                        continue;
+                    }
+
+                    $transferData['account_id'] = $accountId;
+                    $sourceCreatedAt = $transferData['source_created_at'] ?? $transferData['created_at'] ?? now();
+                    unset($transferData['source_created_at']);
+                    $activeShiftId($transferData);
+                    $transferData['transfer_type'] = $transferData['transfer_type'] ?? CashboxTransfer::TYPE_TRANSFER;
+                    $transferData['currency'] = $transferData['currency'] ?? 'SYP';
+                    $transferData['status'] = CashboxTransfer::STATUS_PENDING;
+
+                    $transfer = CashboxTransfer::create($transferData);
+                    $activityService->record(
+                        Uuid::uuid5(Uuid::NAMESPACE_URL, $transfer->uuid . ':super-manager-out')->toString(),
+                        $sourceAccountName, $accountId, 'mobile', $transfer->transfer_type . ' صادر',
+                        $transfer->from_cashbox_code, $transfer->currency, -(float) $transfer->amount,
+                        $transfer->created_at, $sourceCreatedAt,
+                    );
+                    $activityService->record(
+                        Uuid::uuid5(Uuid::NAMESPACE_URL, $transfer->uuid . ':super-manager-in')->toString(),
+                        $sourceAccountName, $accountId, 'mobile', $transfer->transfer_type . ' وارد',
+                        $transfer->to_cashbox_code, $transfer->currency, (float) $transfer->amount,
+                        $transfer->created_at, $sourceCreatedAt,
+                    );
+                    $counts['transfers_created']++;
+                }
+
+                foreach ($data['wallet_entries'] ?? [] as $entry) {
+                    if (WorkerWalletEntry::where('uuid', $entry['uuid'])->exists()) {
+                        $counts['wallet_entries_skipped_duplicates']++;
+                        continue;
+                    }
+
+                    $entry['account_id'] = $accountId;
+                    $activeShiftId($entry);
+                    $entry['currency'] = $entry['currency'] ?? 'SYP';
+                    $entry['kind'] = $entry['kind'] ?? 'adjustment';
+                    $walletCurrency = str_ends_with($entry['cashbox_code'], '_USD') ? 'USD' : 'SYP';
+                    if ($entry['currency'] !== $walletCurrency) {
+                        throw ValidationException::withMessages(['wallet_entries' => 'عملة الصندوق لا تطابق عملته.']);
+                    }
+                    if ($entry['kind'] === 'wallet_transfer_out') {
+                        if ((float) $entry['amount'] >= 0) {
+                            throw ValidationException::withMessages(['wallet_entries' => 'يجب أن يكون مبلغ خصم التحويل سالباً.']);
+                        }
+                        $currentBalance = (float) WorkerWalletEntry::where('account_id', $accountId)
+                            ->where('cashbox_code', $entry['cashbox_code'])->where('currency', $entry['currency'])
+                            ->lockForUpdate()->get(['amount'])->sum(fn ($row) => (float) $row->amount);
+                        if ($currentBalance + (float) $entry['amount'] < -0.000001) {
+                            throw ValidationException::withMessages(['wallet_entries' => 'رصيد الصندوق المصدر لا يكفي لإتمام التحويل.']);
+                        }
+                    }
+                    $entry['occurred_at'] = $entry['occurred_at'] ?? now();
+                    $sourceCreatedAt = $entry['source_created_at'] ?? $entry['occurred_at'];
+                    unset($entry['source_created_at']);
+
+                    $walletEntry = WorkerWalletEntry::create($entry);
+                    if (! in_array($walletEntry->kind, ['sale', 'expense'], true)) {
+                        $activityService->record(
+                            $walletEntry->uuid, $sourceAccountName, $accountId, 'mobile', $walletEntry->kind,
+                            $walletEntry->cashbox_code, $walletEntry->currency, (float) $walletEntry->amount,
+                            $walletEntry->occurred_at, $sourceCreatedAt,
+                        );
+                    }
+                    $counts['wallet_entries_created']++;
+                }
+
+                foreach ($data['warehouse_transfers'] ?? [] as $transferData) {
+                    $existing = WarehouseTransfer::where('uuid', $transferData['uuid'])
+                        ->lockForUpdate()->first();
+                    if ($existing) {
+                        if ((int) $existing->account_id !== (int) $accountId) {
+                            throw ValidationException::withMessages([
+                                'warehouse_transfers' => 'معرّف النقل مستخدم في حساب آخر.',
+                            ]);
+                        }
+                        $counts['warehouse_transfers_skipped_duplicates']++;
+                        continue;
+                    }
+
+                    if (! $user->isWorker()) {
+                        throw ValidationException::withMessages([
+                            'warehouse_transfers' => 'نقل المستودعات متاح لحساب العامل فقط.',
+                        ]);
+                    }
+                    $fromId = (int) $transferData['from_warehouse_id'];
+                    $toId = (int) $transferData['to_warehouse_id'];
+                    if ($fromId === $toId) {
+                        throw ValidationException::withMessages([
+                            'warehouse_transfers' => 'يجب اختيار مستودعين مختلفين.',
+                        ]);
+                    }
+                    $lockedWarehouses = Warehouse::whereIn('id', [$fromId, $toId])
+                        ->orderBy('id')->lockForUpdate()->get()->keyBy('id');
+                    $fromWarehouse = $lockedWarehouses->get($fromId);
+                    $toWarehouse = $lockedWarehouses->get($toId);
+                    if (! $fromWarehouse || ! $toWarehouse ||
+                        ! $fromWarehouse->is_active || ! $toWarehouse->is_active) {
+                        throw ValidationException::withMessages([
+                            'warehouse_transfers' => 'أحد المستودعين غير متاح.',
+                        ]);
+                    }
+                    $assigned = array_map('strval', $user->assigned_warehouse_ids ?? []);
+                    $fromKey = (string) ($fromWarehouse->external_id ?: $fromWarehouse->id);
+                    if (! in_array($fromKey, $assigned, true)) {
+                        throw ValidationException::withMessages([
+                            'warehouse_transfers' => 'لا يسمح لهذا العامل باستخدام المستودع المصدر المحدد.',
+                        ]);
+                    }
+
+                    if (! $transferData['shift_uuid']) {
+                        throw ValidationException::withMessages([
+                            'warehouse_transfers' => 'يجب ربط النقل بالوردية الحالية.',
+                        ]);
+                    }
+                    $activeShiftId($transferData);
+
+                    $stock = app(UnifiedBalanceService::class)->calculate(includeUnapproved: true);
+                    $sourceStock = collect($stock['warehouses'] ?? [])->first(
+                        static fn ($row) => (string) ($row['external_id'] ?? '') === $fromKey
+                    );
+                    $available = (float) ($sourceStock['quantity'] ?? 0);
+                    $quantity = (float) $transferData['quantity'];
+                    if ($available + 0.000001 < $quantity) {
+                        throw ValidationException::withMessages([
+                            'warehouse_transfers' => 'الكمية المتاحة في المستودع المصدر لا تكفي.',
+                        ]);
+                    }
+
+                    WarehouseTransfer::create([
+                        'uuid' => $transferData['uuid'],
+                        'account_id' => $accountId,
+                        'shift_id' => $transferData['shift_id'],
+                        'from_warehouse_id' => $fromId,
+                        'to_warehouse_id' => $toId,
+                        'quantity' => $quantity,
+                        'approval_status' => 'auto-approved',
+                        'occurred_at' => $transferData['occurred_at'] ?? now(),
+                        'notes' => $transferData['notes'] ?? null,
+                    ]);
+                    $counts['warehouse_transfers_created']++;
+                }
         });
 
         return response()->json(array_merge(

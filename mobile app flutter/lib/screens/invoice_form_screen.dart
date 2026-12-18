@@ -491,7 +491,9 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
       items: validLines
           .map(
             (l) => MovementItem(
-              itemId: null,
+              itemId: l.warehouse?.prices.length == 1
+                  ? l.warehouse!.prices.first.itemId
+                  : null,
               itemName: l.warehouse?.name ?? l.nameController.text.trim(),
               quantity: l.quantity,
               unit: 'لتر',

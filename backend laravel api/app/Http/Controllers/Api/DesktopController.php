@@ -184,7 +184,7 @@ class DesktopController extends Controller
             'party_id' => ['nullable', 'integer', 'exists:parties,id'],
             'currency' => ['required', Rule::in(['SYP', 'USD'])],
             'cashbox' => ['nullable', 'string', Rule::in(['GENERAL_SYP','GENERAL_USD','SHAM_SYP','SHAM_USD'])],
-            'warehouse_external_id' => ['nullable', 'integer', 'exists:warehouses,external_id'],
+            'warehouse_external_id' => ['nullable', 'integer', 'exists:warehouses,id'],
             'notes' => ['nullable', 'string', 'max:2000'],
             'items' => ['required', 'array', 'min:1'],
             'items.*.item_id' => ['nullable', 'integer', 'exists:items,id'],
@@ -192,7 +192,7 @@ class DesktopController extends Controller
             'items.*.quantity' => ['required', 'numeric', 'gt:0'],
             'items.*.unit_price' => ['required', 'numeric', 'min:0'],
             'items.*.unit_price_usd' => ['nullable', 'numeric', 'min:0'],
-            'items.*.warehouse_external_id' => ['nullable', 'integer', 'exists:warehouses,external_id'],
+            'items.*.warehouse_external_id' => ['nullable', 'integer', 'exists:warehouses,id'],
         ]);
         $isMtnInvoice = PendingInvoice::whereKey($invoice)->whereIn('type', ['mtn_sale', 'mtn_return'])->exists();
         if (! $isMtnInvoice && $data['payment_type'] === 'credit' && empty($data['party_id'])) {
@@ -1144,7 +1144,8 @@ class DesktopController extends Controller
         $result['warehouses'] = [];
         foreach ($warehouses as $w) {
             $eid = $w->external_id ?? $w->id;
-            $adj = $adjMap[$eid] ?? 0;
+            // warehouse_external_id stores the warehouse primary key.
+            $adj = $adjMap[$w->id] ?? $adjMap[$eid] ?? 0;
             $finalQty = ($w->approved ? ($w->quantity ?? 0) : 0) + $adj;
 
             $result['warehouses'][] = [

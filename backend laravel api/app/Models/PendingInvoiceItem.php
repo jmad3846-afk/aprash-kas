@@ -43,6 +43,8 @@ class PendingInvoiceItem extends Model
 
     public function warehouse(): BelongsTo
     {
-        return $this->belongsTo(Warehouse::class, 'warehouse_external_id', 'external_id');
+        // warehouse_external_id is an unsignedBigInteger holding the warehouse
+        // primary key (resolved from external_id on sync).
+        return $this->belongsTo(Warehouse::class, 'warehouse_external_id', 'id');
     }
 }

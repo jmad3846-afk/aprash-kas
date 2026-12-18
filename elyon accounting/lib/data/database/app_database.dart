@@ -3,11 +3,12 @@ import 'package:drift_flutter/drift_flutter.dart';
 
 part 'app_database.g.dart';
 
-num? _databaseNum(Object? value) => value is num
-    ? value
-    : (value == null
-        ? null
-        : num.tryParse(value.toString().trim().replaceAll(',', '')));
+num? _databaseNum(Object? value) {
+  final parsed = value is num
+      ? value
+      : num.tryParse('${value ?? ''}'.trim().replaceAll(',', ''));
+  return parsed != null && parsed.isFinite ? parsed : null;
+}
 
 @DriftDatabase(tables: [])
 class AppDatabase extends _$AppDatabase {
@@ -514,15 +515,22 @@ class AppDatabase extends _$AppDatabase {
                 "ALTER TABLE mtn_balance_movements ADD COLUMN channel TEXT NOT NULL DEFAULT 'mtn_invoices'");
             await addColumnIfMissing('invoices', 'channel',
                 'ALTER TABLE invoices ADD COLUMN channel TEXT');
-            await addColumnIfMissing('distribution_driver_operations', 'channel',
+            await addColumnIfMissing(
+                'distribution_driver_operations',
+                'channel',
                 "ALTER TABLE distribution_driver_operations ADD COLUMN channel TEXT NOT NULL DEFAULT 'distribution'");
-            await customStatement("UPDATE mtn_balance_movements SET channel='mtn_regular' WHERE source_type='voucher'");
-            await customStatement("UPDATE mtn_balance_movements SET channel=COALESCE((SELECT channel FROM mtn_vehicles WHERE id=mtn_balance_movements.vehicle_id),'mtn_invoices') WHERE vehicle_id IS NOT NULL AND source_type!='voucher'");
-            await customStatement("UPDATE mtn_vehicles SET channel='distribution' WHERE EXISTS (SELECT 1 FROM distribution_driver_operations o WHERE o.vehicle_id=mtn_vehicles.id) OR EXISTS (SELECT 1 FROM distribution_driver_operations o WHERE TRIM(COALESCE(o.vehicle_name,''))=TRIM(mtn_vehicles.name))");
+            await customStatement(
+                "UPDATE mtn_balance_movements SET channel='mtn_regular' WHERE source_type='voucher'");
+            await customStatement(
+                "UPDATE mtn_balance_movements SET channel=COALESCE((SELECT channel FROM mtn_vehicles WHERE id=mtn_balance_movements.vehicle_id),'mtn_invoices') WHERE vehicle_id IS NOT NULL AND source_type!='voucher'");
+            await customStatement(
+                "UPDATE mtn_vehicles SET channel='distribution' WHERE EXISTS (SELECT 1 FROM distribution_driver_operations o WHERE o.vehicle_id=mtn_vehicles.id) OR EXISTS (SELECT 1 FROM distribution_driver_operations o WHERE TRIM(COALESCE(o.vehicle_name,''))=TRIM(mtn_vehicles.name))");
           }
           if (from < 38) {
-            await customStatement("UPDATE mtn_vehicles SET channel='mtn_regular' WHERE EXISTS (SELECT 1 FROM mtn_driver_jobs j WHERE j.vehicle_id=mtn_vehicles.id)");
-            await customStatement("UPDATE mtn_balance_movements SET channel='mtn_regular' WHERE source_type='voucher'");
+            await customStatement(
+                "UPDATE mtn_vehicles SET channel='mtn_regular' WHERE EXISTS (SELECT 1 FROM mtn_driver_jobs j WHERE j.vehicle_id=mtn_vehicles.id)");
+            await customStatement(
+                "UPDATE mtn_balance_movements SET channel='mtn_regular' WHERE source_type='voucher'");
           }
           if (from < 22) {
             await addColumnIfMissing('cash_movements', 'source_account',
@@ -1195,7 +1203,7 @@ class AppDatabase extends _$AppDatabase {
     return 'دفعة فاتورة رقم $invoiceId • ${_walletName(wallet)}: $amount $paidCurrency$conversion';
   }
 
-  Future<void> saveInvoice({
+  Future<int> saveInvoice({
     required String kind,
     required int person,
     required String currency,
@@ -1204,6 +1212,7 @@ class AppDatabase extends _$AppDatabase {
     required List<Map<String, Object?>> items,
     double discount = 0,
     String sourceAccount = 'Desktop',
+    String? createdAt,
     int? vehicleId,
     String? vehicleName,
     String? channelScope,
@@ -1217,8 +1226,18 @@ class AppDatabase extends _$AppDatabase {
         final remainingByProduct = <int, double>{};
         double gross = 0;
         for (final i in items) {
-          final q = _databaseNum(i['quantity'])!.toDouble();
-          final p = _databaseNum(i['price'])!.toDouble();
+          final q = _databaseNum(i['quantity'])?.toDouble() ?? 0;
+          final p = _databaseNum(i['price'])?.toDouble() ?? 0;
+          final productId = _databaseNum(i['product'])?.toInt();
+          if (!q.isFinite || q <= 0) {
+            throw Exception('كمية الصنف غير صالحة');
+          }
+          if (!p.isFinite || p < 0) {
+            throw Exception('سعر الصنف غير صالح');
+          }
+          if (productId == null) {
+            throw Exception('معرّف الصنف غير صالح');
+          }
           final warehouseId = _databaseNum(i['warehouse'])?.toInt();
           if (warehouseId != null) {
             final linked = await rows(
@@ -1227,16 +1246,15 @@ class AppDatabase extends _$AppDatabase {
               'OR EXISTS(SELECT 1 FROM warehouse_product_prices p WHERE p.warehouse_id=w.id AND p.product_id=?))',
               [
                 Variable(warehouseId),
-                Variable(i['product']),
-                Variable(i['product']),
-                Variable(i['product'])
+                Variable(productId),
+                Variable(productId),
+                Variable(productId)
               ],
             );
             if (linked.isEmpty)
               throw Exception(
                   'الصنف المحدد غير مرتبط بالمستودع المختار. حدّث بيانات المستودعات ثم أعد الاعتماد.');
           }
-          final productId = _databaseNum(i['product'])!.toInt();
           if (warehouseId != null) {
             final available = remainingByWarehouse[warehouseId] ??
                 (await _warehouseAvailableQuantity(warehouseId)) +
@@ -1294,7 +1312,7 @@ class AppDatabase extends _$AppDatabase {
           throw Exception('إجمالي الدفعة يتجاوز صافي الفاتورة');
         final outstanding = (total - paidTotal).clamp(0.0, total).toDouble();
         await exec(
-          'INSERT INTO invoices(kind,person_id,currency,payment,total,discount,first_payment,cashbox,vehicle_id,vehicle_name,channel) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+          'INSERT INTO invoices(kind,person_id,currency,payment,total,discount,first_payment,cashbox,created_at,vehicle_id,vehicle_name,channel) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
           [
             Variable(kind),
             Variable(person),
@@ -1304,6 +1322,9 @@ class AppDatabase extends _$AppDatabase {
             Variable(discount),
             Variable(paidTotal.clamp(0.0, total)),
             const Variable('MULTI'),
+            Variable(createdAt?.trim().isNotEmpty == true
+                ? createdAt!
+                : DateTime.now().toIso8601String()),
             Variable(vehicleId),
             Variable(vehicleName),
             Variable(channelScope),
@@ -1312,9 +1333,13 @@ class AppDatabase extends _$AppDatabase {
         final id =
             (await rows('SELECT last_insert_rowid() AS id')).first['id'] as int;
         for (final i in items) {
-          final q = _databaseNum(i['quantity'])!.toDouble();
-          final price = _databaseNum(i['price'])!.toDouble();
-          final rawCost = _databaseNum(i['cost'])!.toDouble();
+          final q = _databaseNum(i['quantity'])?.toDouble() ?? 0;
+          final price = _databaseNum(i['price'])?.toDouble() ?? 0;
+          final rawCost = _databaseNum(i['cost'])?.toDouble() ?? price;
+          final productId = _databaseNum(i['product'])?.toInt();
+          if (productId == null || q <= 0 || !q.isFinite) {
+            throw Exception('بيانات صنف المرتجع غير صالحة');
+          }
           final cost = kind == 'توريد' && gross > 0
               ? rawCost * (gross - discount) / gross
               : rawCost;
@@ -1323,14 +1348,14 @@ class AppDatabase extends _$AppDatabase {
           final before = kind == 'توريد'
               ? (await rows(
                       'SELECT $costColumn,$saleColumn FROM products WHERE id=?',
-                      [Variable(i['product'])]))
+                      [Variable(productId)]))
                   .first
               : <String, Object?>{};
           await exec(
             'INSERT INTO invoice_items(invoice_id,product_id,warehouse_id,quantity,unit_price,cost_price,line_total,previous_cost_price,previous_sale_price) VALUES(?,?,?,?,?,?,?,?,?)',
             [
               Variable(id),
-              Variable(i['product']),
+              Variable(productId),
               Variable(i['warehouse']),
               Variable(q),
               Variable(price),
@@ -1343,7 +1368,7 @@ class AppDatabase extends _$AppDatabase {
           if (stockDirection != 0) {
             await exec(
               'UPDATE products SET quantity=quantity ${stockDirection < 0 ? '-' : '+'} ? WHERE id=?',
-              [Variable(q), Variable(i['product'])],
+              [Variable(q), Variable(productId)],
             );
             final warehouseId = _databaseNum(i['warehouse'])?.toInt();
             if (warehouseId != null) {
@@ -1351,13 +1376,13 @@ class AppDatabase extends _$AppDatabase {
                   'INSERT INTO warehouse_product_stock(warehouse_id,product_id,quantity) VALUES(?,?,?) ON CONFLICT(warehouse_id,product_id) DO UPDATE SET quantity=quantity+excluded.quantity',
                   [
                     Variable(warehouseId),
-                    Variable(i['product']),
+                    Variable(productId),
                     Variable(q * stockDirection)
                   ]);
             } else {
               await exec(
                   'INSERT INTO warehouse_product_stock(warehouse_id,product_id,quantity) VALUES((SELECT id FROM warehouses ORDER BY id LIMIT 1),?,?) ON CONFLICT(warehouse_id,product_id) DO UPDATE SET quantity=quantity+excluded.quantity',
-                  [Variable(i['product']), Variable(q * stockDirection)]);
+                  [Variable(productId), Variable(q * stockDirection)]);
             }
           }
           if (kind == 'توريد') {
@@ -1369,7 +1394,7 @@ class AppDatabase extends _$AppDatabase {
                   Variable(cost),
                   Variable(price),
                   Variable(currency),
-                  Variable(i['product'])
+                  Variable(productId)
                 ]);
             final warehouseId = _databaseNum(i['warehouse'])?.toInt();
             if (warehouseId != null) {
@@ -1446,6 +1471,7 @@ class AppDatabase extends _$AppDatabase {
             ],
           );
         }
+        return id;
       });
 
   Future<double> _reverseInvoice(
@@ -2460,8 +2486,7 @@ class AppDatabase extends _$AppDatabase {
             Variable(stamp),
           ],
         );
-        final expenseCategory =
-            await ensureExpenseCategory('مصروف MTN فواتير');
+        final expenseCategory = await ensureExpenseCategory('مصروف MTN فواتير');
         await exec(
           'INSERT INTO expenses(category_id,amount,currency,memo,created_at) VALUES(?,?,?,?,?)',
           [
@@ -2627,15 +2652,15 @@ class AppDatabase extends _$AppDatabase {
         if (!quantity.isFinite || quantity <= 0) {
           throw ArgumentError('أدخل كمية إيراد مخزون صحيحة.');
         }
-        await exec("INSERT OR IGNORE INTO mtn_revenue_categories(name) VALUES('إيراد مخزون')");
+        await exec(
+            "INSERT OR IGNORE INTO mtn_revenue_categories(name) VALUES('إيراد مخزون')");
         final cats = await rows(
             "SELECT id FROM mtn_revenue_categories WHERE name='إيراد مخزون'");
         if (cats.isEmpty) throw StateError('نوع إيراد المخزون غير موجود');
         final catId = _databaseNum(cats.first['id'])!.toInt();
         final revenueCategory = await ensureRevenueCategory('إيراد مخزون');
         final stamp = date.toIso8601String();
-        await exec(
-            'UPDATE products SET quantity=quantity+? WHERE id=?',
+        await exec('UPDATE products SET quantity=quantity+? WHERE id=?',
             [Variable(quantity), Variable(productId)]);
         await exec(
             'INSERT INTO warehouse_product_stock(warehouse_id,product_id,quantity) VALUES(?,?,?) ON CONFLICT(warehouse_id,product_id) DO UPDATE SET quantity=quantity+excluded.quantity',
@@ -2681,8 +2706,9 @@ class AppDatabase extends _$AppDatabase {
         final categoryRows = await rows(
             'SELECT name FROM mtn_revenue_categories WHERE id=?',
             [Variable(category)]);
-        final revenueCategory = await ensureRevenueCategory(
-            categoryRows.isEmpty ? 'إيراد MTN' : '${categoryRows.first['name']}');
+        final revenueCategory = await ensureRevenueCategory(categoryRows.isEmpty
+            ? 'إيراد MTN'
+            : '${categoryRows.first['name']}');
         await exec(
             "INSERT INTO mtn_revenues(category_id,amount,currency,memo,created_at,movement_type) VALUES(?,?,?,?,?,'مالي')",
             [

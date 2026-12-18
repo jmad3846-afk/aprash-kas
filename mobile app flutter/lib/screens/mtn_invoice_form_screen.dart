@@ -61,6 +61,9 @@ class _MtnInvoiceFormScreenState extends State<MtnInvoiceFormScreen> {
       kind: Movement.kindInvoice,
       type: widget.type,
       items: [MovementItem(
+        itemId: _warehouse?.prices.length == 1
+            ? _warehouse!.prices.first.itemId
+            : null,
         itemName: 'رصيد MTN', quantity: quantity, unit: 'وحدة',
         unitPrice: price, total: quantity * price,
         warehouseExternalId: _warehouse?.id,

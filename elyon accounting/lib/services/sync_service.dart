@@ -32,10 +32,10 @@ class SyncService {
   SyncService({required this.db, required this.api});
 
   double? _number(Object? value) {
-    if (value is num) return value.toDouble();
-    final text = value?.toString().trim().replaceAll(',', '');
-    if (text == null || text.isEmpty) return null;
-    return double.tryParse(text);
+    final parsed = value is num
+        ? value.toDouble()
+        : double.tryParse('${value ?? ''}'.trim().replaceAll(',', ''));
+    return parsed != null && parsed.isFinite ? parsed : null;
   }
 
   int? _integer(Object? value) => _number(value)?.toInt();
@@ -399,7 +399,8 @@ class SyncService {
       final notes = _movementNotes(invoice);
       int? localId;
       await db.transaction(() async {
-        await db.saveInvoice(
+        if (await db.syncRecordExists(serverType, serverId)) return;
+        localId = await db.saveInvoice(
           kind: kind,
           person: personId,
           currency: currencyCode,
@@ -408,11 +409,11 @@ class SyncService {
           items: items,
           discount: 0,
           sourceAccount: mtnSourceAccount,
+          createdAt: stamp,
           vehicleId: localVehicleId,
           vehicleName: vehicleName,
           channelScope: movementChannel,
         );
-        localId = await _latestId('invoices');
         await db.recordSyncApproval(
           serverType: serverType,
           serverId: serverId,
@@ -485,7 +486,8 @@ class SyncService {
     final distributionDriver = accountRole == 'distribution_driver';
     final vehicleName = invoice['vehicle_name']?.toString() ??
         accountInfo['station_name']?.toString();
-    final vehicleChannel = '${invoice['vehicle_channel'] ?? invoice['channel'] ?? (distributionDriver ? 'distribution' : '')}';
+    final vehicleChannel =
+        '${invoice['vehicle_channel'] ?? invoice['channel'] ?? (distributionDriver ? 'distribution' : '')}';
     final vehicleRows = vehicleName == null || vehicleName.trim().isEmpty
         ? const <Map<String, Object?>>[]
         : await db.rows(
@@ -498,7 +500,8 @@ class SyncService {
         vehicleRows.isEmpty ? null : _integer(vehicleRows.first['id']);
     final deferWalletCash = accountRole == 'worker' ||
         distributionDriver ||
-        accountRole == 'station';
+        accountRole == 'station' ||
+        invoice['shift_id'] != null;
 
     final serverPayments = (invoice['payments'] as List? ?? []).cast<Map>();
     final payments = serverPayments.isNotEmpty
@@ -527,7 +530,8 @@ class SyncService {
 
     int? localId;
     await db.transaction(() async {
-      await db.saveInvoice(
+      if (await db.syncRecordExists(serverType, serverId)) return;
+      localId = await db.saveInvoice(
         kind: kind,
         person: personId,
         currency: currencyCode,
@@ -536,11 +540,12 @@ class SyncService {
         items: items,
         discount: 0,
         sourceAccount: sourceAccount,
+        createdAt:
+            '${invoice['invoice_date'] ?? invoice['created_at'] ?? DateTime.now().toIso8601String()}',
         vehicleId: localVehicleId,
         vehicleName: vehicleName,
         channelScope: invoice['channel']?.toString(),
       );
-      localId = await _latestId('invoices');
       await db.recordSyncApproval(
         serverType: serverType,
         serverId: serverId,
@@ -556,8 +561,13 @@ class SyncService {
           driverName: '${accountInfo['name'] ?? 'سائق التوزيع'}',
           vehicleName: vehicleName,
           vehicleId: localVehicleId,
-          operationType:
-              invoice['type'] == 'sale' ? 'فاتورة بيع' : 'فاتورة شراء',
+          operationType: switch ('${invoice['type']}') {
+            'sale' => 'فاتورة بيع',
+            'purchase' => 'فاتورة شراء',
+            'sale_return' => 'مرتجع مبيعات',
+            'purchase_return' => 'مرتجع مشتريات',
+            _ => 'فاتورة',
+          },
           occurredAt:
               '${invoice['invoice_date'] ?? invoice['created_at'] ?? ''}',
           reference:
@@ -616,7 +626,8 @@ class SyncService {
     String localKind;
     final mtnVehicleName = voucher['vehicle_name']?.toString() ??
         accountInfo['station_name']?.toString();
-    final mtnVehicleId = await _resolveVehicleId(mtnVehicleName, 'mtn_invoices');
+    final mtnVehicleId =
+        await _resolveVehicleId(mtnVehicleName, 'mtn_invoices');
 
     await db.transaction(() async {
       if (mtnExpense) {
@@ -1345,14 +1356,34 @@ class SyncService {
               _number(item['price']) ??
               0;
       int? warehouseId;
-      for (final candidate in [
+      // Collect candidate values from both flat and nested warehouse objects.
+      final relatedWarehouse = item['warehouse'];
+      final candidates = <dynamic>[
+        if (relatedWarehouse is Map) relatedWarehouse['external_id'],
         item['warehouse_external_key'],
         item['warehouse_external_id'],
         item['warehouse_name'],
+        item['warehouse_id'],
         invoice['warehouse_external_id'],
         invoice['warehouse_external_key'],
         invoice['warehouse_name'],
-      ]) {
+        invoice['warehouse_id'],
+      ];
+      // Unwrap nested warehouse maps if present.
+      for (final key in ['warehouse', 'target_warehouse']) {
+        final nested = item[key] ?? invoice[key];
+        if (nested is Map) {
+          candidates.addAll([
+            nested['external_id'],
+            nested['external_key'],
+            nested['warehouse_external_key'],
+            nested['warehouse_external_id'],
+            nested['id'],
+            nested['name'],
+          ]);
+        }
+      }
+      for (final candidate in candidates) {
         warehouseId = await _localWarehouseIdFromValue(candidate);
         if (warehouseId != null) break;
       }
@@ -1360,28 +1391,36 @@ class SyncService {
       Map<String, Object?>? warehouseRow;
       if (warehouseId != null) {
         final rows = await db.rows(
-            'SELECT * FROM warehouses WHERE id=? LIMIT 1', [Variable(warehouseId)]);
+            'SELECT * FROM warehouses WHERE id=? LIMIT 1',
+            [Variable(warehouseId)]);
         if (rows.isNotEmpty) warehouseRow = rows.first;
       }
 
       int? productId;
       final itemExternalId = '${item['item_external_id'] ?? ''}';
       const itemPrefix = 'desktop_item_';
-      if (itemExternalId.startsWith(itemPrefix)) {
+      final relatedItem = item['item'];
+      final externalId = itemExternalId.startsWith(itemPrefix)
+          ? itemExternalId
+          : relatedItem is Map
+              ? '${relatedItem['external_id'] ?? ''}'
+              : '';
+      if (externalId.startsWith(itemPrefix)) {
         final localId =
-            int.tryParse(itemExternalId.substring(itemPrefix.length));
+            int.tryParse(externalId.substring(itemPrefix.length));
         if (localId != null) {
           final rows = await db.rows(
-              'SELECT id FROM products WHERE id=? LIMIT 1', [Variable(localId)]);
+              'SELECT id FROM products WHERE id=? LIMIT 1',
+              [Variable(localId)]);
           if (rows.isNotEmpty) productId = _integer(rows.first['id']);
         }
+      }
+      if (productId == null && warehouseRow != null) {
+        productId = _integer(warehouseRow['product_id']);
       }
       if (productId == null && itemName.trim().isNotEmpty) {
         final product = await db.findProductByName(itemName.trim());
         productId = _integer(product?['id']);
-      }
-      if (productId == null && warehouseRow != null) {
-        productId = _integer(warehouseRow['product_id']);
       }
       if (productId == null && warehouseId != null) {
         final stockProduct = await db.rows(
@@ -1405,26 +1444,18 @@ class SyncService {
           ],
         );
         if (linked.isEmpty) {
-          final warehouseProduct = _integer(warehouseRow?['product_id']);
-          if (warehouseProduct != null) productId = warehouseProduct;
+          throw SyncApiException('المادة "$itemName" غير مرتبطة بالمستودع المحدد.');
         }
       }
       if (productId != null && warehouseId == null) {
         final linked = await db.rows(
-          'SELECT id FROM warehouses WHERE product_id=? ORDER BY id LIMIT 1',
-          [Variable(productId)],
+          'SELECT w.id FROM warehouses w WHERE w.product_id=? '
+          'OR EXISTS(SELECT 1 FROM warehouse_product_stock s WHERE s.warehouse_id=w.id AND s.product_id=?) '
+          'OR EXISTS(SELECT 1 FROM warehouse_product_prices p WHERE p.warehouse_id=w.id AND p.product_id=?) '
+          'ORDER BY w.id',
+          [Variable(productId), Variable(productId), Variable(productId)],
         );
-        if (linked.isNotEmpty) warehouseId = _integer(linked.first['id']);
-      }
-      if (warehouseId == null) {
-        final fallback = await db.rows(
-          'SELECT * FROM warehouses ORDER BY (approved=1) DESC, id ASC LIMIT 1',
-        );
-        if (fallback.isNotEmpty) {
-          warehouseRow = fallback.first;
-          warehouseId = _integer(warehouseRow['id']);
-          productId ??= _integer(warehouseRow['product_id']);
-        }
+        if (linked.length == 1) warehouseId = _integer(linked.first['id']);
       }
       if (warehouseId == null || productId == null) {
         throw SyncApiException(
@@ -1481,42 +1512,73 @@ class SyncService {
         }
       }
       product ??= await db.findProductByName(itemName);
-      if (product == null && itemId != null) {
-        final rows = await db.rows(
-            'SELECT * FROM products WHERE id=?', [Variable(itemId as Object)]);
+      final relatedItem = item['item'];
+      final relatedExternal = relatedItem is Map
+          ? '${relatedItem['external_id'] ?? ''}'
+          : '';
+      final relatedLocalId = RegExp(r'^desktop_item_(\d+)$')
+          .firstMatch(relatedExternal)?.group(1);
+      if (relatedLocalId != null) {
+        final rows = await db.rows('SELECT * FROM products WHERE id=?',
+            [Variable(int.parse(relatedLocalId))]);
         if (rows.isNotEmpty) product = rows.first;
       }
-
-      if (product == null) {
-        throw SyncApiException(
-          'المادة "$itemName" غير موجودة محلياً. قم بمزامنة البيانات المرجعية أولاً.',
-        );
-      }
-      final localProductId = _integer(product['id']);
-      if (localProductId == null)
-        throw SyncApiException('معرّف المادة "$itemName" غير صالح محلياً.');
 
       final quantity = _number(item['quantity']) ?? 1;
       final unitPrice =
           (currencyCode == 'USD' ? _number(item['unit_price_usd']) : null) ??
               _number(item['unit_price']) ??
               0;
+      int? warehouseId;
+      final relatedWarehouse = item['warehouse'];
+      final candidates = <Object?>[
+        if (relatedWarehouse is Map) relatedWarehouse['external_id'],
+        item['warehouse_external_key'],
+        item['warehouse_external_id'],
+        item['warehouse_id'],
+        item['warehouse_name'],
+        invoice['warehouse_external_key'],
+        invoice['warehouse_external_id'],
+        invoice['warehouse_id'],
+        invoice['warehouse_name'],
+      ];
+      for (final key in ['warehouse', 'target_warehouse']) {
+        final nested = item[key] ?? invoice[key];
+        if (nested is Map) {
+          candidates.addAll([
+            nested['external_id'],
+            nested['external_key'],
+            nested['warehouse_external_key'],
+            nested['warehouse_external_id'],
+            nested['id'],
+            nested['name'],
+          ]);
+        }
+      }
+      for (final candidate in candidates) {
+        warehouseId = await _localWarehouseIdFromValue(candidate);
+        if (warehouseId != null) break;
+      }
+      if (product == null && warehouseId != null) {
+        final rows = await db.rows(
+          'SELECT p.* FROM products p JOIN warehouses w ON w.product_id=p.id WHERE w.id=?',
+          [Variable(warehouseId)],
+        );
+        if (rows.isNotEmpty) product = rows.first;
+      }
+      if (product == null && itemId != null) {
+        final rows = await db.rows(
+            'SELECT * FROM products WHERE id=?', [Variable(itemId)]);
+        if (rows.isNotEmpty) product = rows.first;
+      }
+      final localProductId = _integer(product?['id']);
+      if (product == null || localProductId == null) {
+        throw SyncApiException(
+          'المادة "$itemName" غير موجودة محلياً. قم بمزامنة البيانات المرجعية أولاً.',
+        );
+      }
       final productCost = _number(product[costColumn]) ?? 0;
       final cost = productCost > 0 ? productCost : unitPrice;
-
-      int? warehouseId;
-      final warehouseExternalKey = '${item['warehouse_external_key'] ?? ''}';
-      const warehousePrefix = 'desktop_warehouse_';
-      if (warehouseExternalKey.startsWith(warehousePrefix)) {
-        warehouseId = int.tryParse(
-            warehouseExternalKey.substring(warehousePrefix.length));
-      }
-      if (warehouseId == null &&
-          '${item['warehouse_name'] ?? ''}'.trim().isNotEmpty) {
-        final matches = await db.rows('SELECT id FROM warehouses WHERE name=?',
-            [Variable('${item['warehouse_name']}')]);
-        if (matches.isNotEmpty) warehouseId = _integer(matches.first['id']);
-      }
       if (warehouseId == null) {
         final matches = await db.rows(
             'SELECT id FROM warehouses WHERE product_id=? ORDER BY id LIMIT 1',

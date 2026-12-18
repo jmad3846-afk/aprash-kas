@@ -331,7 +331,7 @@ class _OnlineSyncScreenState extends ConsumerState<OnlineSyncScreen> {
     final id = _asInt(shift['id']) ?? 0;
     final key = 'shift-$id';
     final isStartRequest = shift['status'] == 'open' &&
-        shift['start_approval_status'] != 'approved';
+        (shift['start_approval_status'] ?? '') != 'approved';
     final confirmed = await _confirm(
       title: isStartRequest
           ? 'موافقة على بدء الوردية'
@@ -598,7 +598,7 @@ class _OnlineSyncScreenState extends ConsumerState<OnlineSyncScreen> {
 
     final startRequests = shifts.where((shift) =>
         shift['status'] == 'open' &&
-        shift['start_approval_status'] != 'approved');
+        (shift['start_approval_status'] ?? '') != 'approved');
     final closedShifts = shifts.where((shift) =>
         shift['status'] == 'closed' && shift['approval_status'] == 'pending');
     final operations = <(String, String, Future<String> Function())>[
@@ -1247,7 +1247,7 @@ class _ShiftCard extends StatelessWidget {
         .map((row) => Map<String, dynamic>.from(row))
         .toList();
     final startRequest = shift['status'] == 'open' &&
-        shift['start_approval_status'] != 'approved';
+        (shift['start_approval_status'] ?? '') != 'approved';
     final closedShift =
         shift['status'] == 'closed' && shift['closed_at'] != null;
     final startedAt = DateTime.tryParse('${shift['started_at'] ?? ''}');
