@@ -9,9 +9,44 @@ import '../services/pdf_service.dart';
 import '../services/sync_api_service.dart';
 import '../services/sync_service.dart';
 
-double _distributionNumber(Object? value) => value is num
-    ? value.toDouble()
-    : double.tryParse('${value ?? ''}'.trim()) ?? 0;
+double _distributionNumber(Object? value) {
+  final parsed = value is num ? value.toDouble() : double.tryParse('${value ?? ''}'.trim());
+  return parsed != null && parsed.isFinite ? parsed : 0;
+}
+
+int? _distributionInt(Object? value) {
+  final parsed = value is num ? value : num.tryParse('${value ?? ''}'.trim());
+  return parsed != null && parsed.isFinite ? parsed.toInt() : null;
+}
+
+Map<String, Object?> _normalizeDistributionOperation(Map<String, Object?> row) {
+  if (row['server_type'] != 'invoice') return row;
+  final raw = row['details_json'];
+  Map<String, dynamic>? details;
+  if (raw is String && raw.isNotEmpty) {
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is Map) details = Map<String, dynamic>.from(decoded);
+    } on FormatException {
+      details = null;
+    }
+  }
+  final label = distributionInvoiceLabel(row['native_invoice_kind']) ??
+      distributionInvoiceLabel(details?['invoice_type']) ??
+      distributionInvoiceLabel(row['operation_type']);
+  if (label == null) return row;
+  final summary = '${details?['summary'] ?? ''}';
+  final separator = summary.indexOf(' • ');
+  return {
+    ...row,
+    'operation_type': label,
+    if (details != null)
+      'details_json': jsonEncode({
+        ...details,
+        'summary': separator < 0 ? label : '$label${summary.substring(separator)}',
+      }),
+  };
+}
 
 DateTime? _distributionDate(Object? raw) {
   final value = '${raw ?? ''}'.trim();
@@ -157,9 +192,9 @@ class _DistributionVehiclesScreenState
       return;
     }
     final name = '${vehicle['name'] ?? ''}';
-    final id = num.tryParse('${vehicle['id'] ?? ''}')?.toInt();
+    final id = _distributionInt(vehicle['id']);
     final filtered = rows.where((row) {
-      final rowVehicleId = num.tryParse('${row['vehicle_id'] ?? ''}')?.toInt();
+      final rowVehicleId = _distributionInt(row['vehicle_id']);
       final matchesVehicle = id != null
           ? rowVehicleId == id
           : (row['vehicle_name']?.toString() ?? '').trim() == name.trim();
@@ -193,8 +228,14 @@ class _DistributionVehiclesScreenState
     final db = ref.watch(databaseProvider);
     return FutureBuilder<List<Map<String, Object?>>>(
       future: db.rows('''
-        SELECT * FROM distribution_driver_operations WHERE channel='distribution'
-        ORDER BY account_id, occurred_at DESC, id DESC
+        SELECT o.*, i.kind AS native_invoice_kind
+        FROM distribution_driver_operations o
+        LEFT JOIN sync_approved_movements s
+          ON o.server_type='invoice' AND s.server_type='invoice'
+          AND s.server_id=o.server_id AND s.local_kind='invoice'
+        LEFT JOIN invoices i ON i.id=s.local_id
+        WHERE o.channel='distribution'
+        ORDER BY o.account_id, o.occurred_at DESC, o.id DESC
       '''),
       builder: (context, snapshot) {
         if (snapshot.connectionState == ConnectionState.waiting) {
@@ -205,9 +246,11 @@ class _DistributionVehiclesScreenState
               child: Text('تعذر تحميل سجل سيارات التوزيع: ${snapshot.error}'));
         }
         final grouped = <String, List<Map<String, Object?>>>{};
-        final details = snapshot.data ?? const <Map<String, Object?>>[];
+        final details = (snapshot.data ?? const <Map<String, Object?>>[])
+            .map(_normalizeDistributionOperation)
+            .toList();
         for (final row in details) {
-          final vehicleId = num.tryParse('${row['vehicle_id'] ?? ''}')?.toInt();
+          final vehicleId = _distributionInt(row['vehicle_id']);
           final vehicleName = '${row['vehicle_name'] ?? ''}'.trim();
           final key = vehicleId == null
               ? (vehicleName.isEmpty ? 'unknown' : 'name:$vehicleName')
@@ -300,7 +343,7 @@ class _VehicleOperationsCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final first = rows.first;
     final vehicle = <String, Object?>{
-      'id': num.tryParse('${first['vehicle_id'] ?? ''}')?.toInt(),
+      'id': _distributionInt(first['vehicle_id']),
       'name': first['vehicle_name'] ?? 'مركبة غير محددة',
       'vehicle_name': first['vehicle_name'],
     };

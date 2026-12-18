@@ -5,6 +5,14 @@ import 'package:drift/drift.dart' show Variable;
 import '../data/database/app_database.dart';
 import 'sync_api_service.dart';
 
+String? distributionInvoiceLabel(Object? value) => switch ('${value ?? ''}'.trim().toLowerCase()) {
+      'sale' || 'sales' || 'بيع' || 'فاتورة بيع' => 'فاتورة بيع',
+      'purchase' || 'purchases' || 'توريد' || 'شراء' || 'فاتورة شراء' => 'فاتورة شراء',
+      'sale_return' || 'مرتجع مبيعات' => 'مرتجع مبيعات',
+      'purchase_return' || 'مرتجع توريد' || 'مرتجع مشتريات' => 'مرتجع مشتريات',
+      _ => null,
+    };
+
 /// نتيجة عملية مزامنة مرجعية.
 class ReferenceSyncResult {
   final int partiesSent;
@@ -561,6 +569,7 @@ class SyncService {
         notes: notes,
       );
       if (accountRole == 'distribution_driver') {
+        final operationLabel = distributionInvoiceLabel(invoiceType) ?? 'فاتورة';
         await db.recordDistributionDriverOperation(
           serverType: serverType,
           serverId: serverId,
@@ -568,13 +577,7 @@ class SyncService {
           driverName: '${accountInfo['name'] ?? 'سائق التوزيع'}',
           vehicleName: vehicleName,
           vehicleId: localVehicleId,
-          operationType: switch ('${invoice['type']}') {
-            'sale' => 'فاتورة بيع',
-            'purchase' => 'فاتورة شراء',
-            'sale_return' => 'مرتجع مبيعات',
-            'purchase_return' => 'مرتجع مشتريات',
-            _ => 'فاتورة',
-          },
+          operationType: operationLabel,
           occurredAt:
               '${invoice['invoice_date'] ?? invoice['created_at'] ?? ''}',
           reference:
@@ -583,8 +586,9 @@ class SyncService {
           currency: currencyCode,
           notes: notes,
           detailsJson: jsonEncode({
+            'invoice_type': invoiceType,
             'summary':
-                '${kind == 'sale' ? 'فاتورة بيع' : 'فاتورة شراء'} • ${invoice['party'] is Map ? (invoice['party'] as Map)['name'] ?? '' : ''}',
+                '$operationLabel • ${invoice['party'] is Map ? (invoice['party'] as Map)['name'] ?? '' : ''}',
             'payment_type': paymentType,
             'items': items,
           }),
