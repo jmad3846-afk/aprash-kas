@@ -969,14 +969,18 @@ class PdfService {
         ),
       );
 
+  static String _warehouseTypeLabel(Object? value) {
+    final type = value is String ? value.trim() : '';
+    return type.isEmpty ? '—' : type;
+  }
+
   static pw.Widget _invoiceItemLine(
     Map<String, Object?> item,
     String currency,
     pw.Font font,
   ) {
-    final name = '${item['name'] ?? ''}'.trim();
-    final warehouse = '${item['warehouse'] ?? ''}'.trim();
-    final title = warehouse.isEmpty ? name : '$name / $warehouse';
+    final warehouseType = _warehouseTypeLabel(item['warehouse_type']);
+    final title = 'نوع المادة: $warehouseType';
     final unit = '${item['unit'] ?? 'لتر'}'.trim();
     final qty = _formatNumber((item['quantity'] as num?) ?? 0,
         minDecimals: 0, maxDecimals: 4);
@@ -2623,7 +2627,7 @@ class PdfService {
                 'السعر الإفرادي',
                 'الكمية',
                 'الوحدة',
-                'اسم المادة',
+                'نوع المادة',
                 'م'
               ],
               data: items.toList().asMap().entries.map((entry) {
@@ -2633,7 +2637,7 @@ class PdfService {
                   x['unit_price'],
                   x['quantity'],
                   x['unit'],
-                  x['name'],
+                  _warehouseTypeLabel(x['warehouse_type']),
                   entry.key + 1
                 ];
               }).toList(),

@@ -1965,7 +1965,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     Map<String, Object?> invoice,
   ) async {
     final items = await db.rows(
-      "SELECT p.name,COALESCE(w.name,'') AS warehouse,COALESCE(u.name,'لتر') AS unit,ii.quantity,ii.unit_price,ii.line_total FROM invoice_items ii JOIN products p ON p.id=ii.product_id LEFT JOIN warehouses w ON w.product_id=p.id LEFT JOIN units u ON u.id=p.unit_id WHERE ii.invoice_id=?",
+      "SELECT p.name,w.type AS warehouse_type,COALESCE(u.name,'لتر') AS unit,ii.quantity,ii.unit_price,ii.line_total FROM invoice_items ii JOIN products p ON p.id=ii.product_id LEFT JOIN warehouses w ON w.id=ii.warehouse_id LEFT JOIN units u ON u.id=p.unit_id WHERE ii.invoice_id=?",
       [Variable(invoice['id'])],
     );
     final payments = await db.rows(
@@ -2344,7 +2344,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                                 <int, List<Map<String, Object?>>>{};
                             for (final id in invoiceIds) {
                               invoiceItems[id] = await db.rows(
-                                  "SELECT p.name,COALESCE(w.name,'') AS warehouse,COALESCE(u.name,'لتر') AS unit,ii.quantity,ii.unit_price,ii.line_total FROM invoice_items ii JOIN products p ON p.id=ii.product_id LEFT JOIN warehouses w ON w.product_id=p.id LEFT JOIN units u ON u.id=p.unit_id WHERE ii.invoice_id=? ORDER BY ii.id",
+                                  "SELECT p.name,w.type AS warehouse_type,COALESCE(u.name,'لتر') AS unit,ii.quantity,ii.unit_price,ii.line_total FROM invoice_items ii JOIN products p ON p.id=ii.product_id LEFT JOIN warehouses w ON w.id=ii.warehouse_id LEFT JOIN units u ON u.id=p.unit_id WHERE ii.invoice_id=? ORDER BY ii.id",
                                   [Variable(id)]);
                             }
                             await PdfService.showStatementPreview(
@@ -2443,7 +2443,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
         if (r['invoice_id'] != null)
           FutureBuilder<List<Map<String, Object?>>>(
               future: db.rows(
-                  "SELECT p.name,COALESCE(w.name,'') AS warehouse,COALESCE(u.name,'لتر') AS unit,ii.quantity,ii.unit_price,ii.line_total FROM invoice_items ii JOIN products p ON p.id=ii.product_id LEFT JOIN warehouses w ON w.product_id=p.id LEFT JOIN units u ON u.id=p.unit_id WHERE ii.invoice_id=? ORDER BY ii.id",
+                  "SELECT p.name,w.type AS warehouse_type,COALESCE(u.name,'لتر') AS unit,ii.quantity,ii.unit_price,ii.line_total FROM invoice_items ii JOIN products p ON p.id=ii.product_id LEFT JOIN warehouses w ON w.id=ii.warehouse_id LEFT JOIN units u ON u.id=p.unit_id WHERE ii.invoice_id=? ORDER BY ii.id",
                   [
                     Variable(r['invoice_id'])
                   ]),
