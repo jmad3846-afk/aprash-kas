@@ -419,6 +419,25 @@ class AppController extends ChangeNotifier {
         return 'الكمية المتاحة ${available.toStringAsFixed(3)} لتر فقط.';
       }
     }
+    if (movement.isInvoice && movement.type == 'purchase' &&
+        movement.paymentType == 'cash') {
+      final wallet = LocalDb.getCashboxes()
+          .where((box) => box.id == movement.walletId &&
+              box.currency == movement.currency &&
+              box.code == movement.cashbox)
+          .firstOrNull;
+      if (wallet == null) {
+        return 'اختر محفظة عامل فعالة تطابق عملة فاتورة الشراء.';
+      }
+      final paid = movement.payments.fold<double>(
+        0,
+        (sum, payment) =>
+            sum + (_controllerNum(payment['invoice_amount'])?.toDouble() ?? 0),
+      );
+      if ((paid - movement.totalAmount).abs() > 0.000001) {
+        return 'يجب أن تساوي دفعة فاتورة الشراء النقدية إجماليها.';
+      }
+    }
     if (user?.isWorker == true) {
       final shift = currentShift;
       if (shift == null ||

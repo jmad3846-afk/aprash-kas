@@ -685,6 +685,28 @@ class SyncController extends Controller
                     $invoiceData['account_id'] = $accountId;
                     $invoiceData['payment_type'] = $invoiceData['payment_type'] ?? PendingInvoice::PAYMENT_CASH;
                     $invoiceData['currency'] = $invoiceData['currency'] ?? 'SYP';
+                    $purchasePaymentType = null;
+                    if ($invoiceData['type'] === PendingInvoice::TYPE_PURCHASE) {
+                        $purchasePaymentType = $invoiceData['payment_type'];
+                        if (! in_array($purchasePaymentType, [PendingInvoice::PAYMENT_CASH, PendingInvoice::PAYMENT_CREDIT], true)) {
+                            throw ValidationException::withMessages(['payment_type' => 'اختر الدفع النقدي أو الآجل.']);
+                        }
+                        if ($purchasePaymentType === PendingInvoice::PAYMENT_CREDIT) {
+                            $invoiceData['wallet_id'] = null;
+                            $invoiceData['cashbox'] = null;
+                            $payments = [];
+                        } else {
+                            $wallet = Cashbox::whereKey($invoiceData['wallet_id'] ?? null)
+                                ->where('is_active', true)->first();
+                            if (! $wallet || $wallet->currency !== $invoiceData['currency']
+                                || ! in_array($wallet->code, ['GENERAL_SYP', 'GENERAL_USD', 'SHAM_SYP', 'SHAM_USD'], true)
+                                || (isset($invoiceData['cashbox']) && $invoiceData['cashbox'] !== $wallet->code)) {
+                                throw ValidationException::withMessages(['wallet_id' => 'اختر محفظة عامل فعالة تطابق عملة فاتورة الشراء.']);
+                            }
+                            $invoiceData['wallet_id'] = $wallet->id;
+                            $invoiceData['cashbox'] = $wallet->code;
+                        }
+                    }
                     $invoiceData['approval_status'] = PendingInvoice::STATUS_PENDING;
                     $isMtnInvoice = in_array($invoiceData['type'], ['mtn_sale', 'mtn_return'], true);
                     $allowance = (float) ($invoiceData['allowance_amount'] ?? 0);
@@ -727,6 +749,13 @@ class SyncController extends Controller
                     unset($payment);
 
                     $paid = collect($payments)->sum(fn ($p) => (float) ($p['invoice_amount'] ?? 0));
+                    if ($invoiceData['type'] === PendingInvoice::TYPE_PURCHASE
+                        && $purchasePaymentType === PendingInvoice::PAYMENT_CASH
+                        && collect($payments)->contains(fn ($payment) =>
+                            $payment['cashbox_code'] !== $invoiceData['cashbox']
+                            || $payment['currency'] !== $invoiceData['currency'])) {
+                        throw ValidationException::withMessages(['payments' => 'يجب أن تطابق دفعة الشراء محفظة العامل المختارة وعملتها.']);
+                    }
                     if (in_array($invoiceData['type'], ['sale_return', 'purchase_return'], true)
                         && ($invoiceData['settlement_type'] ?? null) === 'cash'
                         && abs($paid - (float) $invoiceData['total_amount']) > 0.000001) {
@@ -735,10 +764,17 @@ class SyncController extends Controller
                     if ($paid > (float) $invoiceData['total_amount'] + 0.000001) {
                         throw ValidationException::withMessages(['invoices' => 'مجموع دفعات الفاتورة يتجاوز إجماليها.']);
                     }
+                    if ($invoiceData['type'] === PendingInvoice::TYPE_PURCHASE
+                        && $purchasePaymentType === PendingInvoice::PAYMENT_CASH
+                        && abs($paid - (float) $invoiceData['total_amount']) > 0.000001) {
+                        throw ValidationException::withMessages(['payments' => 'يجب أن تساوي دفعة فاتورة الشراء النقدية إجماليها.']);
+                    }
                     $invoiceData['payment_type'] = $isMtnInvoice
                         ? PendingInvoice::PAYMENT_CASH
-                        : ($paid + 0.000001 >= (float) $invoiceData['total_amount']
-                            ? PendingInvoice::PAYMENT_CASH : PendingInvoice::PAYMENT_CREDIT);
+                        : ($invoiceData['type'] === PendingInvoice::TYPE_PURCHASE
+                            ? $purchasePaymentType
+                            : ($paid + 0.000001 >= (float) $invoiceData['total_amount']
+                                ? PendingInvoice::PAYMENT_CASH : PendingInvoice::PAYMENT_CREDIT));
 
                     if ($existingInvoice) {
                         $existingInvoice->update($invoiceData);

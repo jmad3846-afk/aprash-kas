@@ -211,7 +211,7 @@ class Movement {
     final quantity = _movementNum(json['quantity'])?.toDouble() ?? 0;
     final totalAmount = _movementNum(json['total_amount'])?.toDouble() ?? 0;
     return Movement(
-      uuid: json['uuid'] as String? ?? '',
+      uuid: (json['client_uuid'] ?? json['uuid']) as String? ?? '',
       kind: json['kind'] as String? ?? kindVoucher,
       type: json['type'] as String? ?? '',
       paymentType: json['payment_type'] as String?,
@@ -257,6 +257,7 @@ class Movement {
 
   Map<String, dynamic> toJson() => {
     'uuid': uuid,
+    'client_uuid': uuid,
     'kind': kind,
     'type': type,
     'payment_type': paymentType,

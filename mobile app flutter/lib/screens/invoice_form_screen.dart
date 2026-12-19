@@ -71,6 +71,7 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
   Warehouse? _warehouse;
   String _currency = 'SYP'; // SYP | USD
   String _returnCashboxFamily = 'GENERAL';
+  int? _purchaseWalletId;
   String _paymentType = 'cash'; // cash | credit
   DateTime _date = DateTime.now();
   bool _saving = false;
@@ -132,6 +133,12 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
       _currency = existing.currency;
       _returnCashboxFamily = '${existing.cashbox ?? ''}'.startsWith('SHAM') ? 'SHAM' : 'GENERAL';
       _paymentType = existing.paymentType ?? 'cash';
+      if (widget.type == 'purchase' && _paymentType == 'cash') {
+        _purchaseWalletId = existing.walletId ??
+            context.read<AppController>().cashboxes
+                .where((box) => box.code == existing.cashbox && box.currency == existing.currency)
+                .firstOrNull?.id;
+      }
       _date =
           DateTime.tryParse(existing.date) ??
           DateTime.tryParse(existing.createdAt) ??
@@ -432,6 +439,7 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
   }
 
   Future<void> _save() async {
+    final controller = context.read<AppController>();
     final currentUser = context.read<AppController>().user;
     final driverPurchase =
         currentUser?.isDistributionDriver == true && widget.type == 'purchase';
@@ -449,6 +457,24 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
       return;
     }
     if (!_formKey.currentState!.validate()) return;
+    final purchaseWallets = controller.cashboxes
+        .where((box) => box.currency == _currency &&
+            const {'GENERAL_SYP', 'GENERAL_USD', 'SHAM_SYP', 'SHAM_USD'}.contains(box.code))
+        .toList();
+    final selectedPurchaseWallet = _isPurchase && widget.type == 'purchase' && _paymentType == 'cash'
+        ? purchaseWallets.where((box) => box.id == _purchaseWalletId).firstOrNull
+        : null;
+    if (widget.type == 'purchase' && _paymentType == 'cash' && selectedPurchaseWallet == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(purchaseWallets.isEmpty
+              ? 'لا توجد محفظة متاحة بعملة الفاتورة. حدّث المزامنة أو اختر عملة أخرى.'
+              : 'اختر محفظة العامل المطابقة لعملة الفاتورة.'),
+          backgroundColor: Colors.red,
+        ),
+      );
+      return;
+    }
     final isReturn = widget.type == 'sale_return' || widget.type == 'purchase_return';
     if ((_hasAllowance && _allowance > 0 &&
             (_party == null || (_party!.type != 'both' &&
@@ -484,17 +510,25 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
     final dateStr =
         '${_date.year}-${_date.month.toString().padLeft(2, '0')}-${_date.day.toString().padLeft(2, '0')}';
 
-    final controller = context.read<AppController>();
     final boxes = controller.cashboxes
         .where((c) => c.currency == _currency)
         .toList();
-    final cashbox = isReturn && _paymentType == 'cash'
+    final cashbox = widget.type == 'purchase'
+        ? (_paymentType == 'cash' ? selectedPurchaseWallet!.code : null)
+        : isReturn && _paymentType == 'cash'
         ? '${_returnCashboxFamily}_$_currency'
         : (boxes.isNotEmpty ? boxes.first.code : null);
     final invoicePayments = isReturn && _paymentType == 'cash'
         ? <Map<String, dynamic>>[{
             'cashbox_code': cashbox, 'amount': _grandTotal,
             'currency': _currency, 'invoice_amount': _grandTotal,
+          }]
+        : widget.type == 'purchase' && _paymentType == 'cash'
+        ? <Map<String, dynamic>>[{
+            'cashbox_code': cashbox,
+            'amount': _grandTotal,
+            'currency': _currency,
+            'invoice_amount': _grandTotal,
           }]
         : !_isPurchase && _payments.isEmpty && _paymentType == 'cash'
         ? <Map<String, dynamic>>[
@@ -514,7 +548,9 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
       type: widget.type,
       paymentType: _paymentType,
       settlementType: isReturn ? (_paymentType == 'cash' ? 'cash' : 'account') : null,
-      walletId: isReturn && _paymentType == 'cash' ? controller.user?.id : null,
+      walletId: widget.type == 'purchase' && _paymentType == 'cash'
+          ? selectedPurchaseWallet!.id
+          : isReturn && _paymentType == 'cash' ? controller.user?.id : null,
       customerId: widget.type == 'sale_return' && _paymentType == 'credit' ? _party?.id : null,
       supplierId: widget.type == 'purchase_return' && _paymentType == 'credit' ? _party?.id : null,
       partyId: _party?.id,
@@ -553,7 +589,11 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
       allowanceAmount: _hasAllowance ? _allowance : 0,
       currency: _currency,
       cashbox: cashbox,
-      payments: isReturn && _paymentType == 'cash' ? invoicePayments : (!_isPurchase ? invoicePayments : const []),
+      payments: isReturn && _paymentType == 'cash'
+          ? invoicePayments
+          : widget.type == 'purchase' && _paymentType == 'cash'
+              ? invoicePayments
+              : (!_isPurchase ? invoicePayments : const []),
       warehouseId: _warehouse?.id,
       notes: _notesController.text.trim().isEmpty
           ? null
@@ -723,7 +763,15 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
                 selected: {_currency},
                 onSelectionChanged: (s) {
                   final newCurrency = s.first;
-                  setState(() => _currency = newCurrency);
+                  setState(() {
+                    _currency = newCurrency;
+                    if (widget.type == 'purchase' &&
+                        !controller.cashboxes.any((box) =>
+                            box.id == _purchaseWalletId &&
+                            box.currency == newCurrency)) {
+                      _purchaseWalletId = null;
+                    }
+                  });
                   // إعادة احتساب الأسعار في البنود عند تغيير العملة
                   for (final l in _lines) {
                     if (l.warehouse != null) {
@@ -759,8 +807,12 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
                         ),
                       ],
                       selected: {_paymentType},
-                      onSelectionChanged: (s) =>
-                          setState(() => _paymentType = s.first),
+                      onSelectionChanged: (s) => setState(() {
+                        _paymentType = s.first;
+                        if (widget.type == 'purchase' && s.first == 'credit') {
+                          _purchaseWalletId = null;
+                        }
+                      }),
                     ),
                   ),
                 ),
@@ -785,6 +837,40 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
               ],
             ),
             const SizedBox(height: 12),
+
+            if (widget.type == 'purchase' && _paymentType == 'cash') ...[
+              if (controller.cashboxes.any((box) =>
+                  box.currency == _currency &&
+                  const {'GENERAL_SYP', 'GENERAL_USD', 'SHAM_SYP', 'SHAM_USD'}
+                      .contains(box.code)))
+                DropdownButtonFormField<int>(
+                  value: controller.cashboxes.any((box) =>
+                          box.id == _purchaseWalletId && box.currency == _currency)
+                      ? _purchaseWalletId
+                      : null,
+                  decoration: const InputDecoration(
+                    labelText: 'محفظة العامل / الصندوق',
+                    helperText: 'اختر محفظة بعملة فاتورة الشراء',
+                    border: OutlineInputBorder(),
+                  ),
+                  items: controller.cashboxes
+                      .where((box) => box.currency == _currency &&
+                          const {'GENERAL_SYP', 'GENERAL_USD', 'SHAM_SYP', 'SHAM_USD'}
+                              .contains(box.code))
+                      .map((box) => DropdownMenuItem<int>(
+                            value: box.id,
+                            child: Text('${box.name} — محفظة العامل'),
+                          ))
+                      .toList(),
+                  onChanged: (value) => setState(() => _purchaseWalletId = value),
+                )
+              else
+                const _SectionCard(
+                  title: 'محفظة العامل / الصندوق',
+                  child: Text('لا توجد محفظة متاحة بهذه العملة. حدّث المزامنة أو اختر عملة أخرى.'),
+                ),
+              const SizedBox(height: 12),
+            ],
 
             if (widget.type.endsWith('_return') && _paymentType == 'cash')
               DropdownButtonFormField<String>(
