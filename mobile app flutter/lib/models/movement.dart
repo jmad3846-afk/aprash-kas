@@ -290,6 +290,7 @@ class Movement {
 
   Map<String, dynamic> toInvoicePayload() => {
     'uuid': uuid,
+    'client_uuid': uuid,
     'type': type,
     'payment_type': paymentType,
     'settlement_type': settlementType,
@@ -316,6 +317,7 @@ class Movement {
 
   Map<String, dynamic> toVoucherPayload() => {
     'uuid': uuid,
+    'client_uuid': uuid,
     'type': type,
     'party_id': partyId,
     'party_name': partyName,

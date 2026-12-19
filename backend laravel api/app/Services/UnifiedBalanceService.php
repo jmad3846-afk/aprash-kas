@@ -64,7 +64,7 @@ class UnifiedBalanceService
         $snapshot = $this->snapshotPayload() ?? [];
         $applied = collect($snapshot['applied_movement_ids'] ?? [])
             ->mapWithKeys(fn ($row) => [($row['type'] ?? '') . ':' .
-                (($row['type'] ?? '') === 'invoice' ? ($row['client_uuid'] ?? 'legacy:' . ($row['id'] ?? '')) : ($row['id'] ?? '')) => true]);
+                (($row['client_uuid'] ?? null) ?: 'legacy:' . ($row['id'] ?? '')) => true]);
 
         // Desktop totals already include movements imported through its ledger.
         // The applied-ID set prevents adding those records again, whether the
@@ -92,68 +92,18 @@ class UnifiedBalanceService
             $cash[$code][$column] += $amount;
         };
 
-        $invoiceQuery = DB::table('pending_invoices as i')->join('users as u', 'u.id', '=', 'i.account_id');
-        $includeUnapproved
-            ? $invoiceQuery->where('i.approval_status', '!=', 'rejected')
-            : $invoiceQuery->where('i.approval_status', 'approved');
-        $invoices = $invoiceQuery->select('i.*', 'u.role as account_role')->get();
-        foreach ($invoices as $invoice) {
-            if (in_array($invoice->type, ['sale_return', 'purchase_return', 'mtn_sale', 'mtn_return'], true)) continue;
-            // Mobile worker/station receipts stay in their account wallet until the shift settles.
-            if (in_array($invoice->account_role, ['worker', 'distribution_driver', 'station'], true)) continue;
-            if ($applied->has('invoice:' . $invoice->client_uuid)) continue;
-            $sign = match ($invoice->type) {
-                'sale', 'purchase_return' => 1.0,
-                'purchase', 'sale_return' => -1.0,
-                default => 0.0,
-            };
-            $payments = DB::table('pending_invoice_payment_splits')->where('pending_invoice_id', $invoice->id)->get();
-            if ($payments->isNotEmpty()) {
-                foreach ($payments as $payment) $addCash($payment->cashbox_code, $payment->currency, $sign * (float) $payment->amount);
-            } elseif (($invoice->payment_type ?? 'cash') === 'cash') {
-                $addCash($invoice->cashbox, $invoice->currency, $sign * (float) $invoice->total_amount);
-            }
-        }
-
-        $voucherQuery = DB::table('pending_vouchers as v')->join('users as u', 'u.id', '=', 'v.account_id');
-        $includeUnapproved
-            ? $voucherQuery->where('v.approval_status', '!=', 'rejected')
-            : $voucherQuery->where('v.approval_status', 'approved');
-        foreach ($voucherQuery->whereNotIn('u.role', ['worker', 'distribution_driver', 'mtn_driver', 'station'])->select('v.*')->get() as $voucher) {
-            if ($applied->has('voucher:' . $voucher->id)) continue;
-            $sign = match ($voucher->type) {
-                'income', 'receipt' => 1.0,
-                'expense', 'payment' => -1.0,
-                default => 0.0,
-            };
-            $addCash($voucher->cashbox, $voucher->currency, $sign * (float) $voucher->amount);
-        }
-
-        $transferQuery = DB::table('cashbox_transfers');
-        $includeUnapproved
-            ? $transferQuery->where('status', '!=', 'rejected')
-            : $transferQuery->where('status', 'approved');
-        foreach ($transferQuery->get() as $transfer) {
-            if ($applied->has('transfer:' . $transfer->id)) continue;
-            $amount = (float) $transfer->amount;
-            $addCash($transfer->from_cashbox_code, $transfer->currency, -$amount);
-            $addCash($transfer->to_cashbox_code, $transfer->currency, $amount);
-        }
-
-        // Account wallet balances remain separate from Desktop cashboxes until final shift settlement.
-        $walletQuery = DB::table('worker_wallet_entries as e')
+        foreach (DB::table('worker_wallet_entries as e')
             ->join('shifts as s', 's.id', '=', 'e.shift_id')
             ->where('e.kind', 'shift_settlement')
-            ->where('s.approval_status', 'approved');
-        $walletEntries = $walletQuery
-            ->select('e.cashbox_code', 'e.currency', 'e.amount', 'e.shift_id', 's.approval_status as shift_approval_status')
-            ->get();
-        foreach ($walletEntries as $entry) {
-            if ($entry->shift_approval_status === 'approved' &&
-                $applied->has('shift:' . $entry->shift_id)) continue;
+            ->where('s.approval_status', 'approved')
+            ->select('e.cashbox_code', 'e.currency', 'e.amount', 'e.shift_id', 's.uuid as shift_uuid')
+            ->get() as $entry) {
+            if ($applied->has('shift:' . ($entry->shift_uuid ?: 'legacy:' . $entry->shift_id))) continue;
             $addCash($entry->cashbox_code, $entry->currency, -(float) $entry->amount);
         }
 
+        // Incoming mobile documents and wallet transfers stay in their account
+        // wallets. Only explicit shift settlement rows move value into Desktop cash.
         $warehouses = [];
         foreach (DB::table('warehouses')->where('is_active', true)->get() as $row) {
             $key = $row->external_id ?: (string) $row->id;

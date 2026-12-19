@@ -203,6 +203,7 @@ class SyncService {
     for (final shift in pendingShifts.where((s) => s.status == 'closed')) {
       final startPayload = shift.toSyncJson()
         ..['status'] = 'open'
+        ..['request_type'] = 'start'
         ..['closed_at'] = null
         ..['settlement_status'] = 'open';
       await api.pushShifts([startPayload]);

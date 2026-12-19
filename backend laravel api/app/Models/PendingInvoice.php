@@ -84,24 +84,31 @@ class PendingInvoice extends Model
 
     public function postReturnWallet(): void
     {
-        if (! in_array($this->type, [self::TYPE_SALE_RETURN, self::TYPE_PURCHASE_RETURN], true)
-            || ($this->settlement_type ?? ($this->payment_type === 'credit' ? 'account' : 'cash')) !== 'cash') {
+        if (! in_array($this->type, [self::TYPE_SALE_RETURN, self::TYPE_PURCHASE_RETURN], true)) {
+            return;
+        }
+        $payment = $this->payments()->first();
+        $uuid = Uuid::uuid5(Uuid::NAMESPACE_URL, $this->uuid . ':pay:0:' . $this->account_id . ':' . ($this->shift_id ?? 'none'))->toString();
+        $mode = $this->settlement_type ?? ($this->payment_type === 'credit' ? 'account' : 'cash');
+        if ($mode !== 'cash') {
+            WorkerWalletEntry::where('uuid', $uuid)->delete();
             return;
         }
         if ($this->shift_id && Shift::find($this->shift_id)?->settlement_status === 'settled') {
             throw ValidationException::withMessages(['shift' => 'تم تحويل محفظة الوردية مسبقاً.']);
         }
-        $box = $this->cashbox ?: 'GENERAL_' . $this->currency;
+        $box = $payment?->cashbox_code ?: ($this->cashbox ?: 'GENERAL_' . $this->currency);
         if (! in_array($box, ['GENERAL_SYP', 'GENERAL_USD', 'SHAM_SYP', 'SHAM_USD'], true)
             || ! str_ends_with($box, '_' . $this->currency)
-            || $this->payments->contains(fn ($p) => $p->cashbox_code !== $box || $p->currency !== $this->currency)) {
+            || $this->payments()->where(function ($query) use ($box) {
+                $query->where('cashbox_code', '!=', $box)->orWhere('currency', '!=', $this->currency);
+            })->exists()) {
             throw ValidationException::withMessages(['cashbox' => 'اختر صندوقاً واحداً بعملة المرتجع.']);
         }
-        $uuid = Uuid::uuid5(Uuid::NAMESPACE_URL, $this->uuid . ':pay:0:' . $this->account_id . ':' . ($this->shift_id ?? 'none'))->toString();
         WorkerWalletEntry::updateOrCreate(['uuid' => $uuid], [
                 'account_id' => $this->account_id, 'shift_id' => $this->shift_id,
                 'cashbox_code' => $box, 'currency' => $this->currency,
-                'amount' => (float) $this->total_amount * ($this->type === self::TYPE_SALE_RETURN ? -1 : 1),
+                'amount' => (float) ($payment?->amount ?? $this->total_amount) * ($this->type === self::TYPE_SALE_RETURN ? -1 : 1),
                 'kind' => 'invoice_' . $this->type, 'reference' => $this->uuid,
                 'memo' => 'تسوية مرتجع', 'occurred_at' => $this->invoice_date ?? now(),
         ]);

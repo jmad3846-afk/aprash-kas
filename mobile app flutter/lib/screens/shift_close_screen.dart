@@ -38,8 +38,8 @@ class _ShiftCloseScreenState extends State<ShiftCloseScreen> {
   Future<void> _save() async {
     final controller = context.read<AppController>();
     final shift = controller.currentShift;
-    if (shift == null || shift.status != 'open' || shift.startApprovalStatus != 'approved') {
-      setState(() => _error = 'لا توجد وردية نشطة معتمدة لإغلاقها.');
+    if (shift == null || shift.status != 'open') {
+      setState(() => _error = 'لا توجد وردية مفتوحة لإنهائها.');
       return;
     }
     for (final pump in _pumps) {
@@ -91,10 +91,10 @@ class _ShiftCloseScreenState extends State<ShiftCloseScreen> {
   @override
   Widget build(BuildContext context) {
     final shift = context.watch<AppController>().currentShift;
-    if (shift == null || shift.status != 'open' || shift.startApprovalStatus != 'approved') {
+    if (shift == null || shift.status != 'open') {
       return Scaffold(
         appBar: AppBar(title: const Text('إغلاق وردية')),
-        body: const Center(child: Text('لا توجد وردية نشطة ومعتمدة لإغلاقها.')),
+        body: const Center(child: Text('لا توجد وردية مفتوحة لإنهائها.')),
       );
     }
     return Scaffold(

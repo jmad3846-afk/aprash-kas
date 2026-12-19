@@ -23,17 +23,22 @@ class PendingVoucher extends Model
     {
         if (! in_array($this->type, ['allowance_granted', 'allowance_received'], true)) return;
         $uuid = Uuid::uuid5(Uuid::NAMESPACE_URL, $this->uuid . ':wallet:' . $this->account_id . ':' . ($this->shift_id ?? 'none'))->toString();
-        if ($this->approval_status !== self::STATUS_APPROVED || $this->settlement_mode !== 'cash') {
+        if ($this->approval_status !== self::STATUS_APPROVED) {
             WorkerWalletEntry::where('uuid', $uuid)->delete();
             return;
         }
-        if (! in_array($this->cashbox, ['GENERAL_SYP','GENERAL_USD','SHAM_SYP','SHAM_USD'], true)
-            || ! str_ends_with($this->cashbox, '_' . $this->currency)) {
+        if ($this->settlement_mode !== 'cash') {
+            WorkerWalletEntry::where('uuid', $uuid)->delete();
+            return;
+        }
+        $cashbox = $this->cashbox ?: 'GENERAL_' . $this->currency;
+        if (! in_array($cashbox, ['GENERAL_SYP','GENERAL_USD','SHAM_SYP','SHAM_USD'], true)
+            || ! str_ends_with($cashbox, '_' . $this->currency)) {
             throw ValidationException::withMessages(['cashbox' => 'اختر صندوقاً بعملة السمح.']);
         }
         WorkerWalletEntry::updateOrCreate(['uuid' => $uuid], [
             'account_id' => $this->account_id, 'shift_id' => $this->shift_id,
-            'cashbox_code' => $this->cashbox, 'currency' => $this->currency,
+            'cashbox_code' => $cashbox, 'currency' => $this->currency,
             'amount' => abs((float) $this->amount) * ($this->type === 'allowance_received' ? 1 : -1),
             'kind' => 'voucher_' . $this->type, 'reference' => $this->uuid,
             'memo' => $this->notes, 'occurred_at' => $this->voucher_date ?? now(),

@@ -20,6 +20,7 @@ class AllowanceValues
             'allowance_granted' => 'granted', 'allowance_received' => 'received', default => null,
         };
         if ($kind === null) return;
+        $clientUuid = $source->client_uuid ?: $source->uuid;
         $amount = (float) ($invoice ? $source->allowance_amount : $source->amount);
         $party = $source->party_id ?? ($invoice
             ? ($kind === 'granted' ? $source->customer_id : $source->supplier_id) : null);
@@ -30,8 +31,8 @@ class AllowanceValues
             throw ValidationException::withMessages(['allowance' => 'السمح يتطلب طرفاً وعملة صحيحين.']);
         }
         DB::table('allowance_values')->updateOrInsert(
-            ['source_type' => $invoice ? 'invoice' : 'voucher', 'source_id' => $source->id, 'approval_state' => 'approved'],
-            ['invoice_id' => $invoice ? $source->id : null, 'party_id' => $party,
+            ['source_type' => $invoice ? 'invoice' : 'voucher', 'client_uuid' => $clientUuid, 'approval_state' => 'approved'],
+            ['source_id' => $source->id, 'invoice_id' => $invoice ? $source->id : null, 'party_id' => $party,
              'currency' => $source->currency, 'kind' => $kind, 'amount' => $amount,
              'settlement_mode' => $invoice ? 'invoice' : $source->settlement_mode]
         );

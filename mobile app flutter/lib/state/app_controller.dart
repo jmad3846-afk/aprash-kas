@@ -710,10 +710,7 @@ class AppController extends ChangeNotifier {
     required List<ShiftMeterReading> closingReadings,
   }) async {
     final current = LocalDb.getCurrentShift();
-    if (current == null ||
-        current.status != 'open' ||
-        current.startApprovalStatus != 'approved')
-      return;
+    if (current == null || current.status != 'open') return;
     final meterQty = closingReadings.fold<double>(0, (s, r) => s + r.quantity);
     final variance = closingReadings.fold<double>(0, (s, r) => s + r.variance);
     final sales = LocalDb.getMovements().where(

@@ -63,6 +63,10 @@ class Shift {
   final String? vehicleName;
   final String? vehicleChannel;
 
+  String get requestType => status == 'closed'
+      ? 'acceptance'
+      : (startApprovalStatus == 'approved' ? 'active' : 'start');
+
   Shift copyWith({
     String? syncStatus,
     String? settlementStatus,
@@ -123,6 +127,8 @@ class Shift {
 
   Map<String, dynamic> toJson() => {
     'uuid': uuid,
+    'shift_uuid': uuid,
+    'client_uuid': uuid,
     'worker_name': workerName,
     'station_name': stationName,
     'started_at': startedAt.toIso8601String(),
@@ -137,6 +143,7 @@ class Shift {
     'sold_benzine': soldBenzine,
     'settlement_status': settlementStatus,
     'status': status,
+    'request_type': requestType,
     'start_approval_status': startApprovalStatus,
     'readings': readings.map((r) => r.toJson()).toList(),
     'owner_account_id': ownerAccountId,
@@ -153,7 +160,7 @@ class Shift {
   factory Shift.fromJson(Map<String, dynamic> json) {
     final raw = json['readings'] as List?;
     return Shift(
-      uuid: json['uuid'] as String? ?? '',
+      uuid: (json['shift_uuid'] ?? json['client_uuid'] ?? json['uuid']) as String? ?? '',
       workerName: json['worker_name'] as String? ?? '',
       stationName: json['station_name'] as String? ?? '',
       startedAt:

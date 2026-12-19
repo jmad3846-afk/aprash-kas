@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:drift/drift.dart' show Variable;
 import '../data/database/app_database.dart';
+import '../data/database/warehouse_repository.dart';
 import '../providers/database_provider.dart';
 import '../providers/warehouse_stock_provider.dart';
 import '../services/pdf_service.dart';
@@ -59,7 +60,7 @@ enum Module {
 const moduleNames = <Module, String>{
   Module.overview: 'الرئيسية',
   Module.settings: 'إعدادات المركز',
-  Module.returns: 'المرتجعات',
+  Module.returns: 'مرتجعات ومسموحات المبيعات',
   Module.persons: 'العملاء والموردون',
   Module.products: 'المواد',
   Module.sales: 'فواتير البيع',
@@ -381,7 +382,6 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
         );
       case Module.sales:
       case Module.purchases:
-      case Module.returns:
         return db.rows(
           'SELECT i.*,p.name FROM invoices i JOIN persons p ON p.id=i.person_id WHERE i.kind IN (?,?,?,?) ORDER BY i.id DESC',
           active == Module.sales
@@ -404,6 +404,10 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                       Variable('سماح مبيعات'),
                       Variable('سماح مشتريات')
                     ],
+        );
+      case Module.returns:
+        return db.rows(
+          "SELECT * FROM (SELECT i.*,p.name,i.kind AS display_kind FROM invoices i JOIN persons p ON p.id=i.person_id WHERE i.kind IN ('مرتجع مبيعات','مرتجع توريد','سماح مبيعات','سماح مشتريات') UNION ALL SELECT i.*,p.name,CASE WHEN i.kind='بيع' THEN 'سماح المبيعات' ELSE 'سماح المشتريات' END AS display_kind FROM invoices i JOIN persons p ON p.id=i.person_id WHERE i.kind IN ('بيع','توريد') AND COALESCE(i.discount,0)>0) ORDER BY id DESC",
         );
       case Module.vouchers:
         return db.rows(
@@ -1565,9 +1569,11 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   }
 
   Widget _row(AppDatabase db, Map<String, Object?> r) {
+    final displayKind = '${r['display_kind'] ?? r['kind'] ?? ''}';
     final title =
         (r['name'] ?? r['memo'] ?? r['kind'] ?? r['category'] ?? '').toString();
     final subtitle = [
+      if (active == Module.returns && displayKind.isNotEmpty) displayKind,
       if (r['phone'] != null && r['phone'] != '') r['phone'],
       if (r['unit'] != null) '${r['quantity']} ${r['unit']}',
       if (r['payment'] != null) '${r['payment']} • ${r['currency']}',
@@ -1633,16 +1639,16 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
           if (amount != null)
             Text('$amount ${r['currency'] ?? ''}',
                 style: const TextStyle(fontWeight: FontWeight.bold)),
-          if ([Module.sales, Module.purchases, Module.returns]
-                  .contains(active) &&
-              [
+          if ([Module.sales, Module.purchases, Module.returns].contains(active) &&
+              ([
                 'بيع',
                 'توريد',
                 'مرتجع مبيعات',
                 'مرتجع توريد',
                 'سماح مبيعات',
                 'سماح مشتريات'
-              ].contains(r['kind'])) ...[
+              ].contains(displayKind) ||
+                  ['سمح المبيعات', 'سمح المشتريات'].contains(displayKind))) ...[
             IconButton(
                 tooltip: 'تعديل الفاتورة',
                 onPressed: () => _editInvoice(db, r),
@@ -2245,6 +2251,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
       );
 
   Future<void> _transferCash(AppDatabase db) async {
+    final transferUuid = WarehouseRepository.newUuid();
     final amount = TextEditingController();
     final rate = TextEditingController();
     final storedRate = await db
@@ -2310,7 +2317,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
             from: from,
             to: to,
             amount: double.tryParse(amount.text.trim()) ?? 0,
-            rate: parsedRate);
+            rate: parsedRate,
+            transferUuid: transferUuid);
         if (from.endsWith('_USD') != to.endsWith('_USD') &&
             parsedRate != null) {
           await db.saveSetting('daily_usd_rate', parsedRate.toString());
@@ -2385,8 +2393,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
           final person = p.data!.first;
           return FutureBuilder<List<Map<String, Object?>>>(
             future: db.rows(
-              "SELECT i.id invoice_id,NULL voucher_id,i.kind,CASE WHEN i.payment='نقدي' THEN 0 ELSE i.total-i.first_payment END AS amount,i.currency,i.created_at,i.total AS invoice_total,i.first_payment AS invoice_paid,CASE WHEN i.payment='نقدي' THEN 0 ELSE i.total-i.first_payment END AS invoice_remaining,i.discount AS invoice_discount,(SELECT group_concat(ip.wallet || ' • ' || ip.amount || CASE WHEN ip.wallet LIKE '%_USD' THEN ' USD' ELSE ' SYP' END || ' • يعادل ' || ip.invoice_amount || ' ' || i.currency || CASE WHEN ip.exchange_rate IS NOT NULL THEN ' • سعر ' || ip.exchange_rate ELSE '' END, char(10)) FROM invoice_payments ip WHERE ip.invoice_id=i.id) AS payment_details,NULL voucher_amount,NULL voucher_currency,NULL voucher_exchange_rate,NULL voucher_note,'فاتورة رقم ' || i.id || ' • إجمالي ' || i.total || ' • مسدد ' || i.first_payment || ' • متبقي ' || CASE WHEN i.payment='نقدي' THEN 0 ELSE (i.total-i.first_payment) END || CASE WHEN i.discount>0 THEN ' • خصم ' || i.discount ELSE '' END || CASE WHEN i.first_payment>0 THEN ' • تفاصيل الدفعات: ' || COALESCE((SELECT group_concat(ip.wallet || ': ' || ip.amount || CASE WHEN ip.wallet LIKE '%_USD' THEN ' USD' ELSE ' SYP' END || ' (يعادل ' || ip.invoice_amount || ' ' || i.currency || CASE WHEN ip.exchange_rate IS NOT NULL THEN '، سعر ' || ip.exchange_rate ELSE '' END || ')', '، ') FROM invoice_payments ip WHERE ip.invoice_id=i.id),'') ELSE '' END AS memo,CASE WHEN i.kind IN ('بيع','مرتجع توريد','سماح مشتريات') THEN CASE WHEN i.payment='نقدي' THEN 0 ELSE i.total-i.first_payment END ELSE -CASE WHEN i.payment='نقدي' THEN 0 ELSE i.total-i.first_payment END END AS balance_delta FROM invoices i WHERE i.person_id=? UNION ALL SELECT NULL invoice_id,v.id voucher_id,v.kind,COALESCE(v.converted_amount,v.amount) amount,CASE WHEN v.exchange_rate IS NOT NULL THEN v.converted_currency ELSE v.currency END currency,v.created_at,NULL invoice_total,NULL invoice_paid,COALESCE(v.converted_amount,v.amount) invoice_remaining,0 invoice_discount,NULL payment_details,v.amount AS voucher_amount,v.currency AS voucher_currency,v.exchange_rate AS voucher_exchange_rate,v.memo AS voucher_note,'سند رقم ' || v.id || CASE WHEN COALESCE(v.memo,'')<>'' THEN ' • ' || v.memo ELSE '' END || CASE WHEN v.exchange_rate IS NOT NULL THEN ' • ' || CASE WHEN v.kind LIKE '%قبض%' THEN 'المقبوض' ELSE 'المدفوع' END || ' ' || v.amount || ' ' || v.currency || ' • سعر صرف ' || v.exchange_rate || ' • يخصم/يضاف ' || v.converted_amount || ' ' || v.converted_currency ELSE '' END AS memo,CASE WHEN v.kind LIKE '%قبض%' THEN -COALESCE(v.converted_amount,v.amount) WHEN v.kind='ديون قديمة' AND v.memo LIKE '%له%' THEN COALESCE(v.converted_amount,v.amount) WHEN v.kind='ديون قديمة' THEN -COALESCE(v.converted_amount,v.amount) ELSE COALESCE(v.converted_amount,v.amount) END AS balance_delta FROM vouchers v WHERE v.person_id=? ORDER BY created_at ASC",
-              [Variable(selectedPerson!), Variable(selectedPerson!)],
+              "SELECT i.id invoice_id,NULL voucher_id,i.kind,CASE WHEN i.payment='نقدي' THEN 0 ELSE i.total-i.first_payment END amount,i.currency,i.created_at,i.total invoice_total,i.first_payment invoice_paid,CASE WHEN i.payment='نقدي' THEN 0 ELSE i.total-i.first_payment END invoice_remaining,i.discount invoice_discount,(SELECT group_concat(ip.wallet || ' • ' || ip.amount || CASE WHEN ip.wallet LIKE '%_USD' THEN ' USD' ELSE ' SYP' END || ' • يعادل ' || ip.invoice_amount || ' ' || i.currency, char(10)) FROM invoice_payments ip WHERE ip.invoice_id=i.id) payment_details,NULL voucher_amount,NULL voucher_currency,NULL voucher_exchange_rate,NULL voucher_note,'فاتورة رقم ' || i.id || ' • إجمالي ' || i.total || ' • مسدد ' || i.first_payment || CASE WHEN i.discount>0 THEN ' • خصم/سمح ' || i.discount ELSE '' END memo,CASE WHEN i.kind IN ('بيع','مرتجع توريد','سماح مشتريات') THEN CASE WHEN i.payment='نقدي' THEN 0 ELSE i.total-i.first_payment END ELSE -CASE WHEN i.payment='نقدي' THEN 0 ELSE i.total-i.first_payment END END balance_delta FROM invoices i WHERE i.person_id=? UNION ALL SELECT NULL,v.id,v.kind,COALESCE(v.converted_amount,v.amount),CASE WHEN v.exchange_rate IS NOT NULL THEN v.converted_currency ELSE v.currency END,v.created_at,NULL,NULL,COALESCE(v.converted_amount,v.amount),0,NULL,v.amount,v.currency,v.exchange_rate,v.memo,'سند رقم ' || v.id || CASE WHEN COALESCE(v.memo,'')<>'' THEN ' • ' || v.memo ELSE '' END,CASE WHEN v.kind LIKE '%قبض%' THEN -COALESCE(v.converted_amount,v.amount) WHEN v.kind='ديون قديمة' AND v.memo LIKE '%له%' THEN COALESCE(v.converted_amount,v.amount) WHEN v.kind='ديون قديمة' THEN -COALESCE(v.converted_amount,v.amount) ELSE COALESCE(v.converted_amount,v.amount) END FROM vouchers v WHERE v.person_id=? UNION ALL SELECT a.invoice_id,NULL,CASE WHEN a.kind='granted' THEN 'سماح مبيعات' ELSE 'سماح مشتريات' END,0,a.currency,i.created_at,NULL,NULL,a.amount,a.amount,NULL,NULL,NULL,NULL,NULL,'سمح معتمد • ' || a.amount,CASE WHEN a.kind='granted' THEN -a.amount ELSE a.amount END FROM allowances a JOIN invoices i ON i.id=a.invoice_id AND i.kind IN ('بيع','توريد') WHERE a.person_id=? AND a.approval_state='approved' ORDER BY created_at ASC",
+              [Variable(selectedPerson!), Variable(selectedPerson!), Variable(selectedPerson!)],
             ),
             builder: (c, s) {
               if (s.hasError)

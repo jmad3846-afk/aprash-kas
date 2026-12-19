@@ -17,7 +17,7 @@ num? _databaseNum(Object? value) {
 class AppDatabase extends _$AppDatabase {
   AppDatabase() : super(driftDatabase(name: 'elyon_accounting'));
   @override
-  int get schemaVersion => 48;
+  int get schemaVersion => 51;
   late final WarehouseRepository warehouses = WarehouseRepository(this);
 
   @override
@@ -75,14 +75,13 @@ class AppDatabase extends _$AppDatabase {
           await customStatement(
               "INSERT OR IGNORE INTO mtn_revenue_categories(name) VALUES('إيراد مخزون')");
           await customStatement(
-              'CREATE TABLE IF NOT EXISTS sync_approved_movements(id INTEGER PRIMARY KEY AUTOINCREMENT,server_type TEXT NOT NULL,server_id INTEGER NOT NULL,local_kind TEXT,local_id INTEGER,confirmed INTEGER NOT NULL DEFAULT 0,notes TEXT,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,UNIQUE(server_type,server_id))');
-          await customStatement('ALTER TABLE sync_approved_movements ADD COLUMN client_uuid TEXT');
+              'CREATE TABLE IF NOT EXISTS sync_approved_movements(id INTEGER PRIMARY KEY AUTOINCREMENT,server_type TEXT NOT NULL,server_id INTEGER NOT NULL,client_uuid TEXT NOT NULL,local_kind TEXT,local_id INTEGER,confirmed INTEGER NOT NULL DEFAULT 0,notes TEXT,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,effective_at TEXT,approved_value REAL,approved_currency TEXT,UNIQUE(server_type,client_uuid))');
           await customStatement(
               'CREATE TABLE IF NOT EXISTS warehouse_product_prices(warehouse_id INTEGER NOT NULL REFERENCES warehouses(id),product_id INTEGER NOT NULL REFERENCES products(id),sale_syp REAL NOT NULL DEFAULT 0,sale_usd REAL NOT NULL DEFAULT 0,cost_syp REAL NOT NULL DEFAULT 0,cost_usd REAL NOT NULL DEFAULT 0,PRIMARY KEY(warehouse_id,product_id))');
           await customStatement(
               'CREATE TABLE IF NOT EXISTS cashboxes(id INTEGER PRIMARY KEY AUTOINCREMENT,code TEXT NOT NULL UNIQUE,name TEXT NOT NULL,currency TEXT NOT NULL,owner_type TEXT NOT NULL DEFAULT \'system\',is_system INTEGER NOT NULL DEFAULT 0)');
           await customStatement(
-              'CREATE TABLE IF NOT EXISTS shift_archives(id INTEGER PRIMARY KEY AUTOINCREMENT,server_id INTEGER,uuid TEXT,worker_name TEXT,station_name TEXT,started_at TEXT,closed_at TEXT,start_meter REAL NOT NULL DEFAULT 0,end_meter REAL NOT NULL DEFAULT 0,meter_quantity REAL NOT NULL DEFAULT 0,variance REAL NOT NULL DEFAULT 0,variance_percent REAL NOT NULL DEFAULT 0,sales_syp REAL NOT NULL DEFAULT 0,sales_usd REAL NOT NULL DEFAULT 0,settlement_status TEXT NOT NULL DEFAULT \'pending\',approval_status TEXT NOT NULL DEFAULT \'pending\',notes TEXT,summary_json TEXT,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)');
+              'CREATE TABLE IF NOT EXISTS shift_archives(id INTEGER PRIMARY KEY AUTOINCREMENT,server_id INTEGER,uuid TEXT,request_type TEXT NOT NULL DEFAULT \'acceptance\',worker_name TEXT,station_name TEXT,started_at TEXT,closed_at TEXT,start_meter REAL NOT NULL DEFAULT 0,end_meter REAL NOT NULL DEFAULT 0,meter_quantity REAL NOT NULL DEFAULT 0,variance REAL NOT NULL DEFAULT 0,variance_percent REAL NOT NULL DEFAULT 0,sales_syp REAL NOT NULL DEFAULT 0,sales_usd REAL NOT NULL DEFAULT 0,settlement_status TEXT NOT NULL DEFAULT \'pending\',approval_status TEXT NOT NULL DEFAULT \'pending\',notes TEXT,summary_json TEXT,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)');
           await customStatement(
               'CREATE TABLE IF NOT EXISTS shift_archive_readings(id INTEGER PRIMARY KEY AUTOINCREMENT,shift_archive_id INTEGER NOT NULL REFERENCES shift_archives(id) ON DELETE CASCADE,pump_name TEXT NOT NULL,start_reading REAL NOT NULL DEFAULT 0,end_reading REAL NOT NULL DEFAULT 0,quantity REAL NOT NULL DEFAULT 0,expected_quantity REAL NOT NULL DEFAULT 0,variance REAL NOT NULL DEFAULT 0,notes TEXT)');
           await customStatement(
@@ -465,6 +464,10 @@ class AppDatabase extends _$AppDatabase {
             await customStatement(
                 'CREATE TABLE IF NOT EXISTS mtn_balance_movements(id INTEGER PRIMARY KEY AUTOINCREMENT,source_type TEXT NOT NULL,source_id TEXT NOT NULL,account_id INTEGER,driver_name TEXT,vehicle_name TEXT,vehicle_id INTEGER REFERENCES mtn_vehicles(id) ON DELETE SET NULL,channel TEXT NOT NULL DEFAULT \'mtn_invoices\',movement_type TEXT NOT NULL,amount REAL NOT NULL,currency TEXT NOT NULL DEFAULT \'SYP\',quantity REAL NOT NULL DEFAULT 0,unit_price REAL NOT NULL DEFAULT 0,notes TEXT,occurred_at TEXT NOT NULL,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,UNIQUE(source_type,source_id))');
           }
+          if (from < 50) {
+            await addColumnIfMissing('shift_archives', 'request_type',
+                "ALTER TABLE shift_archives ADD COLUMN request_type TEXT NOT NULL DEFAULT 'acceptance'");
+          }
           if (from < 29) {
             await customStatement(
                 'CREATE TABLE IF NOT EXISTS mtn_locations(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL UNIQUE,rate REAL NOT NULL DEFAULT 0)');
@@ -640,6 +643,8 @@ class AppDatabase extends _$AppDatabase {
           if (from < 46) await _createSyncIdentity();
           if (from < 47) await _createInvoiceIdentity();
           if (from < 48) await _createSourceIdentity();
+          if (from < 49) await _createSyncIdentity();
+          if (from < 51) await _createAllowanceStorage();
         },
       );
 
@@ -654,28 +659,44 @@ class AppDatabase extends _$AppDatabase {
   }
 
   Future<void> _createSyncIdentity() async {
-    await customStatement('ALTER TABLE sync_approved_movements RENAME TO old_sync_movements');
+    final columns = await customSelect('PRAGMA table_info(sync_approved_movements)').get();
+    if (!columns.any((row) => row.data['name'] == 'client_uuid')) {
+      await customStatement('ALTER TABLE sync_approved_movements ADD COLUMN client_uuid TEXT');
+    }
+    await customStatement("UPDATE sync_approved_movements SET client_uuid='legacy:' || server_id WHERE client_uuid IS NULL");
+    final oldColumns = await customSelect('PRAGMA table_info(sync_approved_movements)').get();
+    for (final entry in {
+      'effective_at': 'TEXT', 'approved_value': 'REAL', 'approved_currency': 'TEXT'
+    }.entries) {
+      if (!oldColumns.any((row) => row.data['name'] == entry.key)) {
+        await customStatement('ALTER TABLE sync_approved_movements ADD COLUMN ${entry.key} ${entry.value}');
+      }
+    }
+    await customStatement('ALTER TABLE sync_approved_movements RENAME TO old_sync_approved_movements');
     await customStatement('''CREATE TABLE sync_approved_movements(
-      id INTEGER PRIMARY KEY AUTOINCREMENT, server_type TEXT NOT NULL,
-      server_id INTEGER NOT NULL, client_uuid TEXT NOT NULL, local_kind TEXT,
-      local_id INTEGER, confirmed INTEGER NOT NULL DEFAULT 0, notes TEXT,
-      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, effective_at TEXT,
-      approved_value REAL, approved_currency TEXT, UNIQUE(server_type,client_uuid))''');
-    await customStatement('''INSERT INTO sync_approved_movements
+      id INTEGER PRIMARY KEY AUTOINCREMENT,server_type TEXT NOT NULL,server_id INTEGER NOT NULL,
+      client_uuid TEXT NOT NULL,local_kind TEXT,local_id INTEGER,confirmed INTEGER NOT NULL DEFAULT 0,
+      notes TEXT,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,effective_at TEXT,
+      approved_value REAL,approved_currency TEXT,UNIQUE(server_type,client_uuid))''');
+    await customStatement('''INSERT OR IGNORE INTO sync_approved_movements
       (id,server_type,server_id,client_uuid,local_kind,local_id,confirmed,notes,created_at,effective_at,approved_value,approved_currency)
-      SELECT id,server_type,server_id,'legacy:' || server_id,local_kind,local_id,confirmed,notes,created_at,effective_at,approved_value,approved_currency FROM old_sync_movements''');
-    await customStatement('DROP TABLE old_sync_movements');
+      SELECT id,server_type,server_id,client_uuid,local_kind,local_id,confirmed,notes,created_at,effective_at,approved_value,approved_currency
+      FROM old_sync_approved_movements''');
+    await customStatement('DROP TABLE old_sync_approved_movements');
   }
 
   Future<void> _createInvoiceIdentity() async {
-    await customStatement('ALTER TABLE invoices ADD COLUMN client_uuid TEXT');
+    final columns = await customSelect('PRAGMA table_info(invoices)').get();
+    if (!columns.any((row) => row.data['name'] == 'client_uuid')) {
+      await customStatement('ALTER TABLE invoices ADD COLUMN client_uuid TEXT');
+    }
     final existing = await rows('SELECT id FROM invoices WHERE client_uuid IS NULL');
     for (final row in existing) {
       await customStatement('UPDATE invoices SET client_uuid=? WHERE id=?',
           [WarehouseRepository.newUuid(), row['id']]);
     }
-    await customStatement('CREATE UNIQUE INDEX invoice_client_uuid ON invoices(client_uuid)');
-    await customStatement('''CREATE TRIGGER invoice_assign_uuid AFTER INSERT ON invoices
+    await customStatement('CREATE UNIQUE INDEX IF NOT EXISTS invoice_client_uuid ON invoices(client_uuid)');
+    await customStatement('''CREATE TRIGGER IF NOT EXISTS invoice_assign_uuid AFTER INSERT ON invoices
       WHEN NEW.client_uuid IS NULL BEGIN
       UPDATE invoices SET client_uuid=lower(hex(randomblob(4)))||'-'||lower(hex(randomblob(2)))||
       '-4'||substr(lower(hex(randomblob(2))),2)||'-'||substr('89ab',abs(random()%4)+1,1)||
@@ -684,14 +705,30 @@ class AppDatabase extends _$AppDatabase {
   }
 
   Future<void> _createSourceIdentity() async {
+    final columns = await customSelect('PRAGMA table_info(cash_movements)').get();
+    if (!columns.any((row) => row.data['name'] == 'client_uuid')) {
+      await customStatement('ALTER TABLE cash_movements ADD COLUMN client_uuid TEXT');
+    }
+    await customStatement("UPDATE vouchers SET client_uuid=(SELECT client_uuid FROM sync_approved_movements WHERE local_kind='voucher' AND local_id=vouchers.id) WHERE client_uuid IS NULL AND EXISTS(SELECT 1 FROM sync_approved_movements WHERE local_kind='voucher' AND local_id=vouchers.id)");
+    await customStatement("UPDATE expenses SET client_uuid=(SELECT client_uuid FROM sync_approved_movements WHERE local_kind='expense' AND local_id=expenses.id) WHERE client_uuid IS NULL AND EXISTS(SELECT 1 FROM sync_approved_movements WHERE local_kind='expense' AND local_id=expenses.id)");
+    await customStatement("UPDATE revenues SET client_uuid=(SELECT client_uuid FROM sync_approved_movements WHERE local_kind='revenue' AND local_id=revenues.id) WHERE client_uuid IS NULL AND EXISTS(SELECT 1 FROM sync_approved_movements WHERE local_kind='revenue' AND local_id=revenues.id)");
     for (final table in ['vouchers', 'expenses', 'revenues', 'cash_movements']) {
-      await customStatement('ALTER TABLE $table ADD COLUMN client_uuid TEXT');
+      final tableColumns = await customSelect('PRAGMA table_info($table)').get();
+      if (!tableColumns.any((row) => row.data['name'] == 'client_uuid')) {
+        await customStatement('ALTER TABLE $table ADD COLUMN client_uuid TEXT');
+      }
       final records = await rows('SELECT id FROM $table WHERE client_uuid IS NULL');
       for (final record in records) {
         await customStatement('UPDATE $table SET client_uuid=? WHERE id=?',
             [WarehouseRepository.newUuid(), record['id']]);
       }
-      await customStatement('CREATE UNIQUE INDEX ${table}_client_uuid ON $table(client_uuid)');
+      await customStatement('CREATE UNIQUE INDEX IF NOT EXISTS ${table}_client_uuid ON $table(client_uuid)');
+      await customStatement('''CREATE TRIGGER IF NOT EXISTS ${table}_assign_uuid AFTER INSERT ON $table
+        WHEN NEW.client_uuid IS NULL BEGIN
+        UPDATE $table SET client_uuid=lower(hex(randomblob(4)))||'-'||lower(hex(randomblob(2)))||
+        '-4'||substr(lower(hex(randomblob(2))),2)||'-a'||substr(lower(hex(randomblob(2))),2)||
+        '-'||lower(hex(randomblob(6))) WHERE id=NEW.id;
+        END''');
     }
   }
 
@@ -731,14 +768,40 @@ class AppDatabase extends _$AppDatabase {
   }
 
   Future<void> _createAllowanceStorage() async {
+    final invoiceColumns = await customSelect('PRAGMA table_info(invoices)').get();
+    if (!invoiceColumns.any((row) => row.data['name'] == 'client_uuid')) {
+      await customStatement('ALTER TABLE invoices ADD COLUMN client_uuid TEXT');
+      final missing = await rows('SELECT id FROM invoices WHERE client_uuid IS NULL');
+      for (final row in missing) {
+        await exec('UPDATE invoices SET client_uuid=? WHERE id=?',
+          [Variable(WarehouseRepository.newUuid()), Variable(row['id'])]);
+      }
+    }
     await customStatement('''CREATE TABLE IF NOT EXISTS allowances(
-      source_type TEXT NOT NULL,source_id INTEGER NOT NULL,
+      source_type TEXT NOT NULL,source_id TEXT NOT NULL,client_uuid TEXT,
       approval_state TEXT NOT NULL,invoice_id INTEGER NOT NULL REFERENCES invoices(id) ON DELETE CASCADE,
       person_id INTEGER NOT NULL REFERENCES persons(id),currency TEXT NOT NULL,
       kind TEXT NOT NULL,amount REAL NOT NULL,settlement_mode TEXT NOT NULL,
       PRIMARY KEY(source_type,source_id,approval_state))''');
+    final columns = await customSelect('PRAGMA table_info(allowances)').get();
+    if (!columns.any((row) => row.data['name'] == 'client_uuid')) {
+      await customStatement('ALTER TABLE allowances ADD COLUMN client_uuid TEXT');
+    }
+    final oldRows = await rows('SELECT rowid,invoice_id FROM allowances WHERE client_uuid IS NULL');
+    for (final row in oldRows) {
+      final invoice = await rows('SELECT client_uuid FROM invoices WHERE id=?', [Variable(row['invoice_id'])]);
+      if (invoice.isNotEmpty) {
+        await exec('UPDATE allowances SET client_uuid=?,source_id=? WHERE rowid=?', [
+          Variable(invoice.first['client_uuid']), Variable(invoice.first['client_uuid']), Variable(row['rowid'])]);
+      }
+    }
+    await customStatement('''UPDATE allowances SET client_uuid=(
+      SELECT i.client_uuid FROM invoices i WHERE i.id=allowances.invoice_id
+    ) WHERE client_uuid IS NULL''');
+    await customStatement('''UPDATE allowances SET source_id=client_uuid
+      WHERE client_uuid IS NOT NULL AND source_type='invoice' AND source_id!=client_uuid''');
     await customStatement('''INSERT OR IGNORE INTO allowances
-      SELECT 'invoice',id,'approved',id,person_id,currency,
+      SELECT 'invoice',client_uuid,client_uuid,'approved',id,person_id,currency,
         CASE WHEN kind IN ('بيع','سماح مبيعات') THEN 'granted' ELSE 'received' END,
         CASE WHEN kind IN ('سماح مبيعات','سماح مشتريات') THEN total ELSE discount END,
         COALESCE(settlement_type,'account')
@@ -748,11 +811,13 @@ class AppDatabase extends _$AppDatabase {
 
   Future<void> _saveAllowance(int id, String kind, int person, String currency,
       double amount, String mode) async {
-    await exec("DELETE FROM allowances WHERE source_type='invoice' AND source_id=? AND approval_state='approved'", [Variable(id)]);
+    final invoice = (await rows('SELECT client_uuid FROM invoices WHERE id=?', [Variable(id)])).first;
+    final clientUuid = '${invoice['client_uuid'] ?? ''}';
+    await exec("DELETE FROM allowances WHERE source_type='invoice' AND client_uuid=? AND approval_state='approved'", [Variable(clientUuid)]);
     if (amount <= 0 || !['بيع','توريد','سماح مبيعات','سماح مشتريات'].contains(kind)) return;
-    await exec('''INSERT INTO allowances(source_type,source_id,approval_state,invoice_id,person_id,currency,kind,amount,settlement_mode)
-      VALUES('invoice',?,'approved',?,?,?,?,?,?)''', [
-      Variable(id), Variable(id), Variable(person), Variable(currency),
+    await exec('''INSERT INTO allowances(source_type,source_id,client_uuid,approval_state,invoice_id,person_id,currency,kind,amount,settlement_mode)
+      VALUES('invoice',?,?,'approved',?,?,?,?,?,?)''', [
+      Variable(clientUuid), Variable(clientUuid), Variable(id), Variable(person), Variable(currency),
       Variable(kind == 'بيع' || kind == 'سماح مبيعات' ? 'granted' : 'received'),
       Variable(amount), Variable(mode),
     ]);
@@ -841,16 +906,16 @@ class AppDatabase extends _$AppDatabase {
     'CREATE TABLE persons(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,phone TEXT,address TEXT,type TEXT NOT NULL DEFAULT \'كلاهما\',notes TEXT,balance_syp REAL NOT NULL DEFAULT 0,balance_usd REAL NOT NULL DEFAULT 0,balance_sham REAL NOT NULL DEFAULT 0,old_debt REAL NOT NULL DEFAULT 0,old_debt_direction TEXT NOT NULL DEFAULT \'عليه\',old_debt_syp REAL NOT NULL DEFAULT 0,old_debt_usd REAL NOT NULL DEFAULT 0,old_debt_sham REAL NOT NULL DEFAULT 0,opening_locked INTEGER NOT NULL DEFAULT 0,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)',
     'CREATE TABLE units(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL UNIQUE)',
     'CREATE TABLE products(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,code TEXT,unit_id INTEGER NOT NULL REFERENCES units(id),currency TEXT NOT NULL,cost_price REAL NOT NULL,sale_price REAL NOT NULL,cost_syp REAL NOT NULL DEFAULT 0,sale_syp REAL NOT NULL DEFAULT 0,cost_usd REAL NOT NULL DEFAULT 0,sale_usd REAL NOT NULL DEFAULT 0,quantity REAL NOT NULL DEFAULT 0,opening_qty REAL NOT NULL DEFAULT 0,opening_locked INTEGER NOT NULL DEFAULT 0)',
-    'CREATE TABLE invoices(id INTEGER PRIMARY KEY AUTOINCREMENT,kind TEXT NOT NULL,person_id INTEGER NOT NULL REFERENCES persons(id),currency TEXT NOT NULL,payment TEXT NOT NULL,total REAL NOT NULL,discount REAL NOT NULL DEFAULT 0,first_payment REAL NOT NULL DEFAULT 0,cashbox TEXT NOT NULL DEFAULT \'MULTI\',created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,vehicle_id INTEGER REFERENCES mtn_vehicles(id) ON DELETE SET NULL,vehicle_name TEXT,channel TEXT,settlement_type TEXT,wallet_id TEXT,customer_id INTEGER,supplier_id INTEGER)',
+    'CREATE TABLE invoices(id INTEGER PRIMARY KEY AUTOINCREMENT,kind TEXT NOT NULL,person_id INTEGER NOT NULL REFERENCES persons(id),currency TEXT NOT NULL,payment TEXT NOT NULL,total REAL NOT NULL,discount REAL NOT NULL DEFAULT 0,first_payment REAL NOT NULL DEFAULT 0,cashbox TEXT NOT NULL DEFAULT \'MULTI\',created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,vehicle_id INTEGER REFERENCES mtn_vehicles(id) ON DELETE SET NULL,vehicle_name TEXT,channel TEXT,settlement_type TEXT,wallet_id TEXT,customer_id INTEGER,supplier_id INTEGER,client_uuid TEXT UNIQUE)',
     'CREATE TABLE invoice_payments(id INTEGER PRIMARY KEY AUTOINCREMENT,invoice_id INTEGER NOT NULL REFERENCES invoices(id) ON DELETE CASCADE,wallet TEXT NOT NULL,amount REAL NOT NULL,invoice_amount REAL NOT NULL,exchange_rate REAL)',
     'CREATE TABLE invoice_items(id INTEGER PRIMARY KEY AUTOINCREMENT,invoice_id INTEGER NOT NULL REFERENCES invoices(id),product_id INTEGER NOT NULL REFERENCES products(id),warehouse_id INTEGER REFERENCES warehouses(id),quantity REAL NOT NULL,unit_price REAL NOT NULL,cost_price REAL NOT NULL,line_total REAL NOT NULL,previous_cost_price REAL,previous_sale_price REAL)',
-    'CREATE TABLE vouchers(id INTEGER PRIMARY KEY AUTOINCREMENT,kind TEXT NOT NULL,person_id INTEGER NOT NULL REFERENCES persons(id),amount REAL NOT NULL,currency TEXT NOT NULL,cashbox TEXT NOT NULL DEFAULT \'GENERAL_SYP\',converted_amount REAL,converted_currency TEXT,exchange_rate REAL,memo TEXT,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)',
+    'CREATE TABLE vouchers(id INTEGER PRIMARY KEY AUTOINCREMENT,kind TEXT NOT NULL,person_id INTEGER NOT NULL REFERENCES persons(id),amount REAL NOT NULL,currency TEXT NOT NULL,cashbox TEXT NOT NULL DEFAULT \'GENERAL_SYP\',converted_amount REAL,converted_currency TEXT,exchange_rate REAL,memo TEXT,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,client_uuid TEXT UNIQUE)',
     'CREATE TABLE employees(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,job_title TEXT,phone TEXT,wage REAL NOT NULL DEFAULT 0,currency TEXT NOT NULL DEFAULT \'SYP\',advance_balance REAL NOT NULL DEFAULT 0)',
     'CREATE TABLE employee_transactions(id INTEGER PRIMARY KEY AUTOINCREMENT,employee_id INTEGER NOT NULL REFERENCES employees(id),kind TEXT NOT NULL,amount REAL NOT NULL,currency TEXT NOT NULL,memo TEXT,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)',
     'CREATE TABLE expense_categories(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL UNIQUE,is_default INTEGER NOT NULL DEFAULT 0)',
-    'CREATE TABLE expenses(id INTEGER PRIMARY KEY AUTOINCREMENT,category_id INTEGER NOT NULL REFERENCES expense_categories(id),amount REAL NOT NULL,currency TEXT NOT NULL,memo TEXT,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)',
+    'CREATE TABLE expenses(id INTEGER PRIMARY KEY AUTOINCREMENT,category_id INTEGER NOT NULL REFERENCES expense_categories(id),amount REAL NOT NULL,currency TEXT NOT NULL,memo TEXT,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,client_uuid TEXT UNIQUE)',
     'CREATE TABLE revenue_categories(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL UNIQUE)',
-    'CREATE TABLE revenues(id INTEGER PRIMARY KEY AUTOINCREMENT,amount REAL NOT NULL,currency TEXT NOT NULL,memo TEXT,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,category_id INTEGER REFERENCES revenue_categories(id))',
+    'CREATE TABLE revenues(id INTEGER PRIMARY KEY AUTOINCREMENT,amount REAL NOT NULL,currency TEXT NOT NULL,memo TEXT,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,category_id INTEGER REFERENCES revenue_categories(id),client_uuid TEXT UNIQUE)',
     'CREATE TABLE cash_movements(id INTEGER PRIMARY KEY AUTOINCREMENT,kind TEXT NOT NULL,amount REAL NOT NULL,currency TEXT NOT NULL,cashbox TEXT NOT NULL DEFAULT \'GENERAL_SYP\',memo TEXT,invoice_id INTEGER REFERENCES invoices(id) ON DELETE SET NULL,source_account TEXT NOT NULL DEFAULT \'Desktop\',created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)',
     'CREATE INDEX idx_invoice_date ON invoices(created_at)',
     'CREATE INDEX idx_cash_date ON cash_movements(created_at)',
@@ -1398,6 +1463,8 @@ class AppDatabase extends _$AppDatabase {
     required String currency,
     required List<Map<String, Object?>> payments,
     bool postPaymentsToCashbox = true,
+    bool postSettlementCashbox = true,
+    String? clientUuid,
     String? settlementType,
     String? walletId,
     int? walletShiftId,
@@ -1532,7 +1599,7 @@ class AppDatabase extends _$AppDatabase {
         }
         final outstanding = (total - paidTotal).clamp(0.0, total).toDouble();
         await exec(
-          'INSERT INTO invoices(kind,person_id,currency,payment,total,discount,first_payment,cashbox,created_at,vehicle_id,vehicle_name,channel) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
+          'INSERT INTO invoices(kind,person_id,currency,payment,total,discount,first_payment,cashbox,created_at,vehicle_id,vehicle_name,channel,client_uuid) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
           [
             Variable(kind),
             Variable(person),
@@ -1548,6 +1615,7 @@ class AppDatabase extends _$AppDatabase {
             Variable(vehicleId),
             Variable(vehicleName),
             Variable(channelScope),
+            Variable(clientUuid),
           ],
         );
         final id =
@@ -1668,7 +1736,9 @@ class AppDatabase extends _$AppDatabase {
             if (preparedPayments.length != 1 || paidCurrency != currency) {
               throw Exception('اختر صندوقاً واحداً بعملة التسوية');
             }
-            await _postSettlementCash(id, kind, currency, wallet, (_databaseNum(p['amount']) ?? 0).toDouble());
+            if (postSettlementCashbox) {
+              await _postSettlementCash(id, kind, currency, wallet, (_databaseNum(p['amount']) ?? 0).toDouble());
+            }
           } else if (postPaymentsToCashbox && !(isReturn && settlementType != null))
             await exec(
               'INSERT INTO cash_movements(kind,amount,currency,cashbox,memo,invoice_id,source_account) VALUES(?,?,?,?,?,?,?)',
@@ -1708,9 +1778,17 @@ class AppDatabase extends _$AppDatabase {
     final entries = await rows("SELECT * FROM worker_wallet_ledger WHERE worker_name='desktop' AND kind='return' AND approval_status='approved'");
     for (final entry in entries) {
       final amount = _databaseNum(entry['amount']) ?? 0;
-      await exec('INSERT INTO cash_movements(kind,amount,currency,cashbox,memo,source_account) VALUES(?,?,?,?,?,?)', [
-        const Variable('تسوية محفظة وردية'), Variable(amount), Variable(entry['currency']),
-        Variable(entry['cashbox_code']), Variable('تسوية مرتجع ${entry['uuid']}'), const Variable('Desktop'),
+      final currency = '${entry['currency'] ?? ''}';
+      final cashbox = '${entry['cashbox_code'] ?? ''}';
+      final boxes = await rows('SELECT id FROM cashboxes WHERE code=? AND currency=?',
+        [Variable(cashbox), Variable(currency)]);
+      if (boxes.isEmpty) throw Exception('الصندوق المحدد للوردية غير موجود');
+      await exec('''INSERT OR IGNORE INTO cash_movements
+        (kind,amount,currency,cashbox,memo,source_account,source_type,source_id,cashbox_id)
+        VALUES(?,?,?,?,?,?, 'wallet_settlement', ?,?)''', [
+        const Variable('تسوية محفظة وردية'), Variable(amount), Variable(currency),
+        Variable(cashbox), Variable('تسوية محفظة ${entry['uuid']}'), const Variable('Desktop'),
+        Variable(entry['uuid']), Variable(boxes.first['id']),
       ]);
       await exec("UPDATE worker_wallet_ledger SET approval_status='settled' WHERE id=?", [Variable(entry['id'])]);
     }
@@ -1907,7 +1985,7 @@ class AppDatabase extends _$AppDatabase {
   Future<int> saveStandaloneAllowance({
     required String kind, required int person, required String currency,
     required double amount, required String settlement, required String wallet,
-    int? id, String? createdAt,
+    int? id, String? createdAt, bool postCashMovement = true, String? clientUuid,
   }) => transaction(() async {
     if (!['سماح مبيعات','سماح مشتريات'].contains(kind) ||
         !['SYP','USD'].contains(currency) || !amount.isFinite || amount <= 0 ||
@@ -1924,7 +2002,9 @@ class AppDatabase extends _$AppDatabase {
       return saveInvoice(kind: kind, person: person, currency: currency,
         items: const [], payments: settlement == 'cash'
           ? [{'wallet': wallet, 'amount': amount}] : const [],
-        settlementType: settlement, approvedTotal: amount, createdAt: createdAt);
+        settlementType: settlement, approvedTotal: amount, createdAt: createdAt,
+        postPaymentsToCashbox: postCashMovement,
+        postSettlementCashbox: postCashMovement, clientUuid: clientUuid);
     }
     final old = await rows('SELECT * FROM invoices WHERE id=?', [Variable(id)]);
     if (old.isEmpty || !['سماح مبيعات','سماح مشتريات'].contains(old.first['kind'])) {
@@ -1943,7 +2023,9 @@ class AppDatabase extends _$AppDatabase {
       await exec('UPDATE persons SET $col=$col+? WHERE id=?',
         [Variable(amount * (kind == 'سماح مبيعات' ? -1 : 1)), Variable(person)]);
     } else {
-      await _postInvoicePayments(id, kind, currency, amount, [{'wallet': wallet, 'amount': amount}]);
+      if (postCashMovement) {
+        await _postInvoicePayments(id, kind, currency, amount, [{'wallet': wallet, 'amount': amount}]);
+      }
     }
     await _saveAllowance(id, kind, person, currency, amount, settlement);
     return id;
@@ -2181,6 +2263,7 @@ class AppDatabase extends _$AppDatabase {
     String? accountCurrency,
     List<Map<String, Object?>>? receiptAllocations,
     String sourceAccount = 'Desktop',
+    String? clientUuid,
   }) async =>
       transaction(() async {
         _validateWallet(cashbox, currency);
@@ -2210,7 +2293,7 @@ class AppDatabase extends _$AppDatabase {
                     ? part / partRate!
                     : part * partRate!;
             await exec(
-                'INSERT INTO vouchers(kind,person_id,amount,currency,cashbox,converted_amount,converted_currency,exchange_rate,memo) VALUES(?,?,?,?,?,?,?,?,?)',
+                'INSERT INTO vouchers(kind,person_id,amount,currency,cashbox,converted_amount,converted_currency,exchange_rate,memo,client_uuid) VALUES(?,?,?,?,?,?,?,?,?,?)',
                 [
                   Variable(kind),
                   Variable(person),
@@ -2220,7 +2303,7 @@ class AppDatabase extends _$AppDatabase {
                   Variable(convertedPart),
                   Variable(settledCurrency),
                   Variable(partRate),
-                  Variable(memo)
+                  Variable(memo), Variable(clientUuid)
                 ]);
             final balanceColumn =
                 settledCurrency == 'USD' ? 'balance_usd' : 'balance_syp';
@@ -2253,7 +2336,7 @@ class AppDatabase extends _$AppDatabase {
                 ? amount / rate!
                 : amount * rate!;
         await exec(
-          'INSERT INTO vouchers(kind,person_id,amount,currency,cashbox,converted_amount,converted_currency,exchange_rate,memo) VALUES(?,?,?,?,?,?,?,?,?)',
+          'INSERT INTO vouchers(kind,person_id,amount,currency,cashbox,converted_amount,converted_currency,exchange_rate,memo,client_uuid) VALUES(?,?,?,?,?,?,?,?,?,?)',
           [
             Variable(kind),
             Variable(person),
@@ -2263,7 +2346,7 @@ class AppDatabase extends _$AppDatabase {
             Variable(converted),
             Variable(settledCurrency),
             Variable(rate),
-            Variable(memo),
+            Variable(memo), Variable(clientUuid),
           ],
         );
         final sign = kind == 'قبض' ? -1 : 1;
@@ -2296,6 +2379,7 @@ class AppDatabase extends _$AppDatabase {
     bool postCashMovement = true,
     String incomeChannel = 'general',
     int? vehicleId,
+    String? clientUuid,
   }) async =>
       transaction(() async {
         _validateWallet(cashbox, currency);
@@ -2303,13 +2387,14 @@ class AppDatabase extends _$AppDatabase {
           throw ArgumentError('قيمة المصروف أو العملة غير صحيحة');
         }
         await exec(
-          'INSERT INTO expenses(category_id,amount,currency,memo,income_channel) VALUES(?,?,?,?,?)',
+          'INSERT INTO expenses(category_id,amount,currency,memo,income_channel,client_uuid) VALUES(?,?,?,?,?,?)',
           [
             Variable(category),
             Variable(amount),
             Variable(currency),
             Variable(memo),
             Variable(incomeChannel),
+            Variable(clientUuid),
           ],
         );
         final expenseId = _databaseNum((await rows('SELECT last_insert_rowid() id')).first['id'])!.toInt();
@@ -2460,18 +2545,21 @@ class AppDatabase extends _$AppDatabase {
     required int category,
     String cashbox = 'GENERAL_SYP',
     String sourceAccount = 'Desktop',
+    bool postCashMovement = true,
+    String? clientUuid,
   }) async =>
       transaction(() async {
         _validateWallet(cashbox, currency);
         await exec(
-            'INSERT INTO revenues(amount,currency,memo,category_id) VALUES(?,?,?,?)',
+            'INSERT INTO revenues(amount,currency,memo,category_id,client_uuid) VALUES(?,?,?,?,?)',
             [
               Variable(amount),
               Variable(currency),
               Variable(memo),
               Variable(category),
+              Variable(clientUuid),
             ]);
-        await exec(
+        if (postCashMovement) await exec(
           'INSERT INTO cash_movements(kind,amount,currency,cashbox,memo,source_account,created_at) VALUES(?,?,?,?,?,?,?)',
           [
             const Variable('إيراد متنوع'),
@@ -2488,8 +2576,11 @@ class AppDatabase extends _$AppDatabase {
           {required String from,
           required String to,
           required double amount,
-          double? rate}) async =>
+          double? rate,
+          required String transferUuid}) async =>
       transaction(() async {
+        if ((await rows("SELECT id FROM cash_movements WHERE source_type='cashbox_transfer' AND source_id=? LIMIT 1",
+            [Variable('$transferUuid:out')])).isNotEmpty) return;
         if (from == to) throw Exception('اختر صندوقين مختلفين');
         if (!from.endsWith('_SYP') && !from.endsWith('_USD'))
           throw Exception('الصندوق المحدد غير صحيح');
@@ -2521,23 +2612,25 @@ class AppDatabase extends _$AppDatabase {
         final conversionMemo =
             fromCurrency == toCurrency ? '' : ' • سعر الدولار اليوم $rate';
         await exec(
-            'INSERT INTO cash_movements(kind,amount,currency,cashbox,memo) VALUES(?,?,?,?,?)',
+            "INSERT INTO cash_movements(kind,amount,currency,cashbox,memo,source_type,source_id) VALUES(?,?,?,?,?,'cashbox_transfer',?)",
             [
               Variable('مناقلة إلى $toName'),
               Variable(-amount),
               Variable(fromCurrency),
               Variable(from),
-              Variable('مناقلة $amount $fromLabel إلى $toName$conversionMemo')
+              Variable('مناقلة $amount $fromLabel إلى $toName$conversionMemo'),
+              Variable('$transferUuid:out')
             ]);
         await exec(
-            'INSERT INTO cash_movements(kind,amount,currency,cashbox,memo) VALUES(?,?,?,?,?)',
+            "INSERT INTO cash_movements(kind,amount,currency,cashbox,memo,source_type,source_id) VALUES(?,?,?,?,?,'cashbox_transfer',?)",
             [
               Variable('مناقلة من $fromName'),
               Variable(converted),
               Variable(toCurrency),
               Variable(to),
               Variable(
-                  'استلام $converted $toLabel من $fromName مقابل $amount $fromLabel$conversionMemo')
+                  'استلام $converted $toLabel من $fromName مقابل $amount $fromLabel$conversionMemo'),
+              Variable('$transferUuid:in')
             ]);
       });
 

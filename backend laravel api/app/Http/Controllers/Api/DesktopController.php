@@ -267,7 +267,7 @@ class DesktopController extends Controller
                     (float) $payment->amount * $cashboxSign,
                     $model->invoice_date ?? now(), $model->created_at,
                 );
-                if ($account?->isWorker() && ! in_array($model->type, ['sale_return', 'purchase_return'], true)) {
+                if ($model->type !== 'mtn_sale' && $model->type !== 'mtn_return') {
                     $walletDirection = $cashboxSign;
                     $ledgerUuid = Uuid::uuid5(Uuid::NAMESPACE_URL, $model->uuid . ':pay:' . $index . ':' . $model->account_id . ':' . ($model->shift_id ?? 'none'))->toString();
                     WorkerWalletEntry::firstOrCreate(['uuid' => $ledgerUuid], [
@@ -387,7 +387,7 @@ class DesktopController extends Controller
 
             WorkerWalletEntry::where('account_id', $model->account_id)
                 ->where('reference', $model->uuid)->delete();
-            if ($mode === 'money' && $model->account?->isWorker() && $model->cashbox) {
+            if ($mode === 'money' && $model->cashbox) {
                 $direction = in_array($model->type, ['income', 'receipt', 'allowance_received'], true) ? 1.0 : -1.0;
                 $ledgerUuid = Uuid::uuid5(Uuid::NAMESPACE_URL, $model->uuid . ':wallet:' . $model->account_id . ':' . ($model->shift_id ?? 'none'))->toString();
                 WorkerWalletEntry::create([
@@ -512,7 +512,19 @@ class DesktopController extends Controller
             ->orderBy('created_at')
             ->get();
 
+        $vouchers = PendingVoucher::with(['party', 'account', 'warehouse'])
+            ->whereIn('approval_status', [PendingVoucher::STATUS_PENDING, PendingVoucher::STATUS_APPROVED])
+            ->orderBy('created_at')
+            ->get();
+
+        $shiftIds = $invoices->pluck('shift_id')->merge($vouchers->pluck('shift_id'))
+            ->filter()->unique()->values();
+        $shiftUuids = $shiftIds->isEmpty()
+            ? collect()
+            : Shift::whereIn('id', $shiftIds)->pluck('client_uuid', 'id');
+
         foreach ($invoices as $invoice) {
+            $invoice->setAttribute('shift_uuid', $invoice->shift_id ? $shiftUuids->get($invoice->shift_id) : null);
             foreach ($invoice->items as $line) {
                 $line->setAttribute('item_external_id', $line->item?->external_id);
                 $line->setAttribute('warehouse_external_key', $line->warehouse?->external_id);
@@ -520,10 +532,9 @@ class DesktopController extends Controller
             }
         }
 
-        $vouchers = PendingVoucher::with(['party', 'account', 'warehouse'])
-            ->whereIn('approval_status', [PendingVoucher::STATUS_PENDING, PendingVoucher::STATUS_APPROVED])
-            ->orderBy('created_at')
-            ->get();
+        foreach ($vouchers as $voucher) {
+            $voucher->setAttribute('shift_uuid', $voucher->shift_id ? $shiftUuids->get($voucher->shift_id) : null);
+        }
 
         $shifts = Shift::with(['readings', 'account', 'warehouseTransfers.fromWarehouse', 'warehouseTransfers.toWarehouse'])
             ->where(function ($query) {
@@ -532,9 +543,15 @@ class DesktopController extends Controller
                         ->where('start_approval_status', Shift::APPROVAL_PENDING);
                 })->orWhere(function ($closed) {
                     $closed->where('status', Shift::STATUS_CLOSED)
-                        ->where('start_approval_status', Shift::APPROVAL_APPROVED)
                         ->where('approval_status', Shift::APPROVAL_PENDING)
-                        ->where('settlement_status', '!=', 'settled');
+                        ->where(function ($start) {
+                            $start->where('start_approval_status', Shift::APPROVAL_PENDING)
+                                ->orWhere(function ($approvedStart) {
+                                    $approvedStart->where('start_approval_status', Shift::APPROVAL_APPROVED)
+                                        ->where('approval_status', Shift::APPROVAL_PENDING)
+                                        ->where('settlement_status', '!=', 'settled');
+                                });
+                        });
                 })->orWhere(function ($active) {
                     $active->where('status', Shift::STATUS_OPEN)
                         ->where('start_approval_status', Shift::APPROVAL_APPROVED);
@@ -544,6 +561,10 @@ class DesktopController extends Controller
             ->get();
 
         foreach ($shifts as $shift) {
+            $shift->setAttribute('shift_uuid', $shift->client_uuid ?: $shift->uuid);
+            $shift->setAttribute('request_type', $shift->status === Shift::STATUS_CLOSED
+                ? 'acceptance'
+                : ($shift->start_approval_status === Shift::APPROVAL_APPROVED ? 'active' : 'start'));
             $walletBalances = WorkerWalletEntry::where('account_id', $shift->account_id)
                 ->where('shift_id', $shift->id)
                 ->where('kind', '!=', 'shift_settlement')
@@ -658,8 +679,9 @@ class DesktopController extends Controller
                 'total_pending_invoices' => $invoices->where('approval_status', PendingInvoice::STATUS_PENDING)->count(),
                 'total_pending_vouchers' => $vouchers->where('approval_status', PendingVoucher::STATUS_PENDING)->count(),
                 'total_pending_shifts' => $shifts->filter(static fn ($shift) =>
-                    ($shift->status === Shift::STATUS_OPEN && $shift->start_approval_status === Shift::APPROVAL_PENDING)
+                    $shift->start_approval_status === Shift::APPROVAL_PENDING
                     || ($shift->status === Shift::STATUS_CLOSED
+                        && $shift->start_approval_status === Shift::APPROVAL_APPROVED
                         && $shift->approval_status === Shift::APPROVAL_PENDING
                         && $shift->settlement_status !== 'settled')
                 )->count(),
@@ -679,7 +701,7 @@ class DesktopController extends Controller
         $data = $request->validate([
             'type' => ['required', Rule::in(['invoice', 'voucher', 'shift', 'shift_start', 'transfer'])],
             'id' => ['required', 'integer'],
-            'client_uuid' => ['required_if:type,invoice', 'nullable', 'uuid'],
+            'client_uuid' => [Rule::requiredIf(in_array($request->input('type'), ['invoice', 'voucher', 'shift', 'shift_start'], true)), 'nullable', 'uuid'],
             'status' => ['required', Rule::in(['approved', 'rejected'])],
         ]);
 
@@ -716,10 +738,7 @@ class DesktopController extends Controller
 
         if ($data['type'] === 'shift_start') {
             $shift = DB::transaction(function () use ($data, $approverId) {
-                $shift = Shift::whereKey($data['id'])->lockForUpdate()->firstOrFail();
-                if ($shift->status !== Shift::STATUS_OPEN) {
-                    abort(422, 'طلب بدء الوردية مغلق؛ أعد تحميل قائمة الورديات.');
-                }
+                $shift = Shift::where('client_uuid', $data['client_uuid'])->lockForUpdate()->firstOrFail();
                 if ($shift->start_approval_status !== Shift::APPROVAL_PENDING) {
                     if ($shift->start_approval_status === $data['status']) return $shift;
                     abort(422, 'تمت معالجة طلب بدء الوردية بحالة مختلفة. أعد تحميل القائمة.');
@@ -741,9 +760,9 @@ class DesktopController extends Controller
             $walletSettlement = [];
             $activityService = app(SuperManagerActivityService::class);
             $shift = DB::transaction(function () use ($data, $approverId, &$walletSettlement, $activityService) {
-                $shift = Shift::whereKey($data['id'])->lockForUpdate()->firstOrFail();
-                if ($shift->status !== Shift::STATUS_CLOSED || $shift->start_approval_status !== Shift::APPROVAL_APPROVED) {
-                    abort(422, 'لا يمكن اعتماد الوردية نهائياً قبل إغلاقها والموافقة على بدئها.');
+                $shift = Shift::where('client_uuid', $data['client_uuid'])->lockForUpdate()->firstOrFail();
+                if ($shift->status !== Shift::STATUS_CLOSED) {
+                    abort(422, 'لا يمكن اعتماد قبول الوردية قبل إغلاقها.');
                 }
                 if ($shift->approval_status !== Shift::APPROVAL_PENDING
                     && $shift->approval_status !== $data['status']) {
@@ -761,7 +780,7 @@ class DesktopController extends Controller
                             if (! $settled) {
                                 $balance = (float) WorkerWalletEntry::where('account_id', $shift->account_id)
                                     ->where('shift_id', $shift->id)->where('cashbox_code', $code)->where('currency', $currency)
-                                    ->whereNotIn('kind', ['invoice_sale_return','invoice_purchase_return','voucher_allowance_granted','voucher_allowance_received','shift_settlement'])->sum('amount');
+                                    ->where('kind', '!=', 'shift_settlement')->sum('amount');
                                 $settled = WorkerWalletEntry::create([
                                     'uuid' => $settlementUuid, 'account_id' => $shift->account_id, 'shift_id' => $shift->id,
                                     'cashbox_code' => $code, 'currency' => $currency, 'amount' => -$balance,
@@ -791,6 +810,11 @@ class DesktopController extends Controller
                     }
                     $shift->update([
                         'approval_status' => $data['status'], 'approved_by' => $approverId, 'approved_at' => now(),
+                        'start_approval_status' => $shift->start_approval_status === Shift::APPROVAL_PENDING
+                            ? ($data['status'] === 'approved' ? Shift::APPROVAL_APPROVED : Shift::APPROVAL_REJECTED)
+                            : $shift->start_approval_status,
+                        'start_approved_by' => $shift->start_approval_status === Shift::APPROVAL_PENDING ? $approverId : $shift->start_approved_by,
+                        'start_approved_at' => $shift->start_approval_status === Shift::APPROVAL_PENDING ? now() : $shift->start_approved_at,
                         'settlement_status' => $data['status'] === 'approved' ? 'settled' : $shift->settlement_status,
                     ]);
                 } elseif ($data['status'] === 'approved') {
@@ -833,7 +857,7 @@ class DesktopController extends Controller
         }
 
         $voucher = DB::transaction(function () use ($data, $approverId) {
-            $voucher = PendingVoucher::whereKey($data['id'])->lockForUpdate()->firstOrFail();
+            $voucher = PendingVoucher::where('client_uuid', $data['client_uuid'])->lockForUpdate()->firstOrFail();
             if ($voucher->approval_status !== PendingVoucher::STATUS_PENDING
                 && $voucher->approval_status !== $data['status']) {
                 abort(422, 'تمت معالجة السند بحالة مختلفة. حدّث القائمة قبل المحاولة.');
@@ -937,7 +961,7 @@ class DesktopController extends Controller
                                 $uuid = Uuid::uuid5(Uuid::NAMESPACE_URL, $row->uuid . ':settle:' . $code . ':' . $row->account_id)->toString();
                                 $balance = (float) WorkerWalletEntry::where('account_id', $row->account_id)
                                     ->where('shift_id', $row->id)->where('cashbox_code', $code)->where('currency', $currency)
-                                    ->whereNotIn('kind', ['invoice_sale_return','invoice_purchase_return','voucher_allowance_granted','voucher_allowance_received','shift_settlement'])->sum('amount');
+                                    ->where('kind', '!=', 'shift_settlement')->sum('amount');
                                 WorkerWalletEntry::firstOrCreate(['uuid' => $uuid], [
                                     'account_id' => $row->account_id, 'shift_id' => $row->id,
                                     'cashbox_code' => $code, 'currency' => $currency, 'amount' => -$balance,

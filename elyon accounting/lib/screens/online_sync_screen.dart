@@ -13,6 +13,20 @@ import 'account_management_screen.dart';
 num? _asNum(dynamic v) =>
     v == null ? null : (v is num ? v : num.tryParse(v.toString().trim()));
 int? _asInt(dynamic v) => _asNum(v)?.toInt();
+String _shiftBusyKey(Map<String, dynamic> shift) {
+  final uuid = '${shift['shift_uuid'] ?? shift['client_uuid'] ?? shift['uuid'] ?? ''}'.trim();
+  return uuid.isNotEmpty ? 'shift-$uuid' : 'shift-${shift['id']}';
+}
+String _shiftRequestType(Map<String, dynamic> shift) {
+  final requestType = '${shift['request_type'] ?? ''}'.trim();
+  if (requestType.isNotEmpty) return requestType;
+  if (shift['status'] == 'closed') return 'acceptance';
+  return shift['start_approval_status'] == 'pending' ? 'start' : 'active';
+}
+String _movementBusyKey(String type, Map<String, dynamic> row) {
+  final uuid = '${row['client_uuid'] ?? row['uuid'] ?? ''}'.trim();
+  return uuid.isNotEmpty ? '$type-$uuid' : '$type-${row['id']}';
+}
 
 /// شاشة «الحسابات الواردة والاعتماد» — تجلب الحركات المعلقة من السيرفر
 /// مجمعة حسب كل حساب (كازية)، وتسمح بالاعتماد المحلي ثم تأكيد السيرفر.
@@ -134,25 +148,12 @@ class _OnlineSyncScreenState extends ConsumerState<OnlineSyncScreen> {
           .whereType<Map>()
           .map((row) => Map<String, dynamic>.from(row))
           .toList();
-      bool isArchived(Map<String, dynamic> shift) =>
-          archivedIds.contains(_asInt(shift['id'])) ||
-          archivedUuids.contains('${shift['uuid'] ?? ''}'.trim());
-      final hiddenIds = allShifts
-          .where(isArchived)
-          .map((shift) => _asInt(shift['id']))
-          .whereType<int>()
-          .toSet();
-      bool belongsToArchivedShift(Map row) =>
-          archivedIds.contains(_asInt(row['shift_id'])) ||
-          hiddenIds.contains(_asInt(row['shift_id']));
-
-      account['shifts'] = allShifts.where((shift) => !isArchived(shift)).toList();
-      for (final key in ['invoices', 'vouchers', 'transfers']) {
-        account[key] = (account[key] as List? ?? const [])
-            .whereType<Map>()
-            .where((row) => !belongsToArchivedShift(row))
-            .toList();
+      bool isArchived(Map<String, dynamic> shift) {
+        final uuid = '${shift['shift_uuid'] ?? shift['client_uuid'] ?? shift['uuid'] ?? ''}'.trim();
+        if (uuid.isNotEmpty) return archivedUuids.contains(uuid);
+        return archivedIds.contains(_asInt(shift['id']));
       }
+      account['shifts'] = allShifts.where((shift) => !isArchived(shift)).toList();
       return account;
     }).toList();
   }
@@ -197,7 +198,7 @@ class _OnlineSyncScreenState extends ConsumerState<OnlineSyncScreen> {
   Future<void> _approveInvoice(Map<String, dynamic> invoice) async {
     if (invoice['approval_status'] == 'approved') return;
     final id = _asInt(invoice['id']) ?? 0;
-    final key = 'invoice-$id';
+    final key = _movementBusyKey('invoice', invoice);
     final confirmed = await _confirm(
       title: 'اعتماد الفاتورة',
       content:
@@ -280,7 +281,8 @@ class _OnlineSyncScreenState extends ConsumerState<OnlineSyncScreen> {
     if (edited == null || !mounted) return;
     final id = _asInt(voucher['id']);
     if (id == null) return;
-    setState(() => _busy.add('voucher-$id'));
+    final key = _movementBusyKey('voucher', voucher);
+    setState(() => _busy.add(key));
     try {
       await _sync.api.updatePendingVoucher(id, edited);
       await ref.read(databaseProvider).savePendingServerEdit(
@@ -300,14 +302,14 @@ class _OnlineSyncScreenState extends ConsumerState<OnlineSyncScreen> {
         backgroundColor: Colors.red,
       ));
     } finally {
-      if (mounted) setState(() => _busy.remove('voucher-$id'));
+      if (mounted) setState(() => _busy.remove(key));
     }
   }
 
   Future<void> _approveVoucher(Map<String, dynamic> voucher) async {
     if (voucher['approval_status'] == 'approved') return;
     final id = _asInt(voucher['id']) ?? 0;
-    final key = 'voucher-$id';
+    final key = _movementBusyKey('voucher', voucher);
     final confirmed = await _confirm(
       title: 'اعتماد السند',
       content:
@@ -339,9 +341,8 @@ class _OnlineSyncScreenState extends ConsumerState<OnlineSyncScreen> {
 
   Future<void> _approveShift(Map<String, dynamic> shift) async {
     final id = _asInt(shift['id']) ?? 0;
-    final key = 'shift-$id';
-    final isStartRequest = shift['status'] == 'open' &&
-        (shift['start_approval_status'] ?? '') != 'approved';
+    final key = _shiftBusyKey(shift);
+    final isStartRequest = _shiftRequestType(shift) == 'start';
     final confirmed = await _confirm(
       title: isStartRequest
           ? 'موافقة على بدء الوردية'
@@ -363,15 +364,20 @@ class _OnlineSyncScreenState extends ConsumerState<OnlineSyncScreen> {
         final account = _accounts.cast<Map<String, dynamic>?>().firstWhere(
               (row) =>
                   (row?['shifts'] as List? ?? const []).whereType<Map>().any(
-                        (candidate) => _asInt(candidate['id']) == id,
+                        (candidate) =>
+                            '${candidate['shift_uuid'] ?? candidate['client_uuid'] ?? candidate['uuid'] ?? ''}' ==
+                            '${shift['shift_uuid'] ?? shift['client_uuid'] ?? shift['uuid'] ?? ''}',
                       ),
               orElse: () => null,
             );
+        final shiftUuid = '${shift['shift_uuid'] ?? shift['client_uuid'] ?? shift['uuid'] ?? ''}'.trim();
         final pendingInvoices = (account?['invoices'] as List? ?? const [])
             .whereType<Map>()
             .map((row) => Map<String, dynamic>.from(row))
             .where((row) =>
-                _asInt(row['shift_id']) == id &&
+                (shiftUuid.isNotEmpty
+                    ? '${row['shift_uuid'] ?? ''}' == shiftUuid
+                    : _asInt(row['shift_id']) == id) &&
                 row['approval_status'] == 'pending');
         for (final invoice in pendingInvoices) {
           await _sync.approveInvoice(invoice);
@@ -380,7 +386,9 @@ class _OnlineSyncScreenState extends ConsumerState<OnlineSyncScreen> {
             .whereType<Map>()
             .map((row) => Map<String, dynamic>.from(row))
             .where((row) =>
-                _asInt(row['shift_id']) == id &&
+                (shiftUuid.isNotEmpty
+                    ? '${row['shift_uuid'] ?? ''}' == shiftUuid
+                    : _asInt(row['shift_id']) == id) &&
                 row['approval_status'] == 'pending');
         for (final voucher in pendingVouchers) {
           await _sync.approveVoucher(voucher);
@@ -389,7 +397,10 @@ class _OnlineSyncScreenState extends ConsumerState<OnlineSyncScreen> {
             .whereType<Map>()
             .map((row) => Map<String, dynamic>.from(row))
             .where((row) =>
-                _asInt(row['shift_id']) == id && row['status'] == 'pending');
+                (shiftUuid.isNotEmpty
+                    ? '${row['shift_uuid'] ?? ''}' == shiftUuid
+                    : _asInt(row['shift_id']) == id) &&
+                row['status'] == 'pending');
         for (final transfer in pendingTransfers) {
           await _sync.approveTransfer(transfer);
         }
@@ -591,9 +602,8 @@ class _OnlineSyncScreenState extends ConsumerState<OnlineSyncScreen> {
         .toList();
     final actionableShifts = shifts
         .where((shift) =>
-            (shift['status'] == 'open' &&
-                shift['start_approval_status'] != 'approved') ||
-            (shift['status'] == 'closed' &&
+            _shiftRequestType(shift) == 'start' ||
+            (_shiftRequestType(shift) == 'acceptance' &&
                 shift['approval_status'] == 'pending'))
         .length;
     final total =
@@ -607,27 +617,27 @@ class _OnlineSyncScreenState extends ConsumerState<OnlineSyncScreen> {
     if (confirmed != true) return;
 
     final startRequests = shifts.where((shift) =>
-        shift['status'] == 'open' &&
-        (shift['start_approval_status'] ?? '') != 'approved');
+        _shiftRequestType(shift) == 'start');
     final closedShifts = shifts.where((shift) =>
-        shift['status'] == 'closed' && shift['approval_status'] == 'pending');
+        _shiftRequestType(shift) == 'acceptance' &&
+        shift['approval_status'] == 'pending');
     final operations = <(String, String, Future<String> Function())>[
       for (final shift in startRequests)
         (
-          'shift-${shift['id']}',
-          'بدء الوردية ${shift['id']}',
+          _shiftBusyKey(shift),
+          'بدء الوردية ${shift['uuid'] ?? shift['id']}',
           () => _sync.approveShiftStart(shift)
         ),
       for (final invoice in invoices)
         (
-          'invoice-${invoice['id']}',
-          'الفاتورة ${invoice['id']}',
+          _movementBusyKey('invoice', invoice),
+          'الفاتورة ${invoice['uuid'] ?? invoice['id']}',
           () => _sync.approveInvoice(invoice)
         ),
       for (final voucher in vouchers)
         (
-          'voucher-${voucher['id']}',
-          'السند ${voucher['id']}',
+          _movementBusyKey('voucher', voucher),
+          'السند ${voucher['uuid'] ?? voucher['id']}',
           () => _sync.approveVoucher(voucher)
         ),
       for (final transfer in transfers)
@@ -638,8 +648,8 @@ class _OnlineSyncScreenState extends ConsumerState<OnlineSyncScreen> {
         ),
       for (final shift in closedShifts)
         (
-          'shift-${shift['id']}',
-          'الوردية ${shift['id']}',
+          _shiftBusyKey(shift),
+          'الوردية ${shift['uuid'] ?? shift['id']}',
           () => _sync.approveShift(shift)
         ),
     ];
@@ -1034,10 +1044,16 @@ class _AccountPendingView extends StatelessWidget {
         : const <String, dynamic>{};
     final driverAccount = accountInfo['role'] == 'distribution_driver';
 
-    final visibleShiftIds =
-        shifts.map((shift) => _asInt(shift['id'])).whereType<int>().toSet();
+    bool belongsToShift(Map<String, dynamic> row, Map<String, dynamic> shift) {
+      final rowUuid = '${row['shift_uuid'] ?? ''}'.trim();
+      final shiftUuid = '${shift['shift_uuid'] ?? shift['client_uuid'] ?? shift['uuid'] ?? ''}'.trim();
+      if (rowUuid.isNotEmpty && shiftUuid.isNotEmpty) return rowUuid == shiftUuid;
+      return _asInt(row['shift_id']) != null &&
+          _asInt(row['shift_id']) == _asInt(shift['id']);
+    }
+
     bool belongsToVisibleShift(Map<String, dynamic> row) =>
-        visibleShiftIds.contains(_asInt(row['shift_id']));
+        shifts.any((shift) => belongsToShift(row, shift));
     final looseInvoices =
         invoices.where((row) => !belongsToVisibleShift(row)).toList();
     final looseVouchers =
@@ -1086,7 +1102,7 @@ class _AccountPendingView extends StatelessWidget {
               for (final inv in looseInvoices)
                 _InvoiceCard(
                   invoice: inv,
-                  busy: busy.contains('invoice-${inv['id']}'),
+                  busy: busy.contains(_movementBusyKey('invoice', inv)),
                   onApprove: () => onApproveInvoice(inv),
                   onReject: () =>
                       onReject('invoice', _asInt(inv['id']) ?? 0, 'الفاتورة',
@@ -1100,14 +1116,15 @@ class _AccountPendingView extends StatelessWidget {
               for (final vou in looseVouchers)
                 _VoucherCard(
                   voucher: vou,
-                  busy: busy.contains('voucher-${vou['id']}'),
+                  busy: busy.contains(_movementBusyKey('voucher', vou)),
                   canEdit: driverAccount ||
                       vou['type'] == 'receipt' ||
                       vou['type'] == 'payment',
                   onEdit: () => onEditVoucher(vou),
                   onApprove: () => onApproveVoucher(vou),
                   onReject: () =>
-                      onReject('voucher', _asInt(vou['id']) ?? 0, 'السند'),
+                      onReject('voucher', _asInt(vou['id']) ?? 0, 'السند',
+                          clientUuid: (vou['client_uuid'] ?? vou['uuid'])?.toString()),
                 ),
             ],
             if (shifts.isNotEmpty) ...[
@@ -1117,30 +1134,32 @@ class _AccountPendingView extends StatelessWidget {
                   shift: sh,
                   activities: [
                     for (final inv in invoices.where(
-                        (row) => _asInt(row['shift_id']) == _asInt(sh['id'])))
+                        (row) => belongsToShift(row, sh)))
                       _InvoiceCard(
                         invoice: inv,
-                        busy: busy.contains('invoice-${inv['id']}'),
+                        busy: busy.contains(_movementBusyKey('invoice', inv)),
                         onApprove: () => onApproveInvoice(inv),
                         onReject: () => onReject(
-                            'invoice', _asInt(inv['id']) ?? 0, 'الفاتورة'),
+                            'invoice', _asInt(inv['id']) ?? 0, 'الفاتورة',
+                            clientUuid: (inv['client_uuid'] ?? inv['uuid'])?.toString()),
                         onEdit: () => onEditInvoice(inv),
                       ),
                     for (final vou in vouchers.where(
-                        (row) => _asInt(row['shift_id']) == _asInt(sh['id'])))
+                        (row) => belongsToShift(row, sh)))
                       _VoucherCard(
                         voucher: vou,
-                        busy: busy.contains('voucher-${vou['id']}'),
+                        busy: busy.contains(_movementBusyKey('voucher', vou)),
                         canEdit: driverAccount ||
                             vou['type'] == 'receipt' ||
                             vou['type'] == 'payment',
                         onEdit: () => onEditVoucher(vou),
                         onApprove: () => onApproveVoucher(vou),
                         onReject: () => onReject(
-                            'voucher', _asInt(vou['id']) ?? 0, 'السند'),
+                            'voucher', _asInt(vou['id']) ?? 0, 'السند',
+                            clientUuid: (vou['client_uuid'] ?? vou['uuid'])?.toString()),
                       ),
                     for (final tr in transfers.where(
-                        (row) => _asInt(row['shift_id']) == _asInt(sh['id'])))
+                        (row) => belongsToShift(row, sh)))
                       _TransferCard(
                         transfer: tr,
                         busy: busy.contains('transfer-${tr['id']}'),
@@ -1165,18 +1184,17 @@ class _AccountPendingView extends StatelessWidget {
                   ],
                   accountInfo:
                       account['account'] as Map<String, dynamic>? ?? const {},
-                  busy: busy.contains('shift-${sh['id']}'),
+                  busy: busy.contains(_shiftBusyKey(sh)),
                   onApprove: () => onApproveShift(sh),
                   onReject: () => onReject(
-                    sh['status'] == 'open' &&
-                            sh['start_approval_status'] != 'approved'
+                    _shiftRequestType(sh) == 'start'
                         ? 'shift_start'
                         : 'shift',
                     _asInt(sh['id']) ?? 0,
-                    sh['status'] == 'open' &&
-                            sh['start_approval_status'] != 'approved'
+                    _shiftRequestType(sh) == 'start'
                         ? 'طلب بدء الوردية'
                         : 'الوردية',
+                    clientUuid: '${sh['shift_uuid'] ?? sh['client_uuid'] ?? sh['uuid'] ?? ''}',
                   ),
                 ),
             ],
@@ -1257,10 +1275,10 @@ class _ShiftCard extends StatelessWidget {
         .whereType<Map>()
         .map((row) => Map<String, dynamic>.from(row))
         .toList();
-    final startRequest = shift['status'] == 'open' &&
-        (shift['start_approval_status'] ?? '') != 'approved';
-    final closedShift =
-        shift['status'] == 'closed' && shift['closed_at'] != null;
+    final requestType = _shiftRequestType(shift);
+    final startRequest = requestType == 'start';
+    final acceptanceRequest = requestType == 'acceptance';
+    final closedShift = shift['status'] == 'closed';
     final startedAt = DateTime.tryParse('${shift['started_at'] ?? ''}');
     final closedAt = DateTime.tryParse('${shift['closed_at'] ?? ''}');
     final wallet = _map(shift['wallet_balances']);
@@ -1318,12 +1336,12 @@ class _ShiftCard extends StatelessWidget {
                             label: startRequest
                                 ? 'طلب بدء وردية'
                                 : closedShift
-                                    ? 'وردية منتهية'
+                                    ? 'طلب قبول وردية'
                                     : 'وردية نشطة',
                             icon: startRequest
                                 ? Icons.hourglass_top_rounded
                                 : closedShift
-                                    ? Icons.task_alt_rounded
+                                    ? Icons.fact_check_outlined
                                     : Icons.play_circle_outline_rounded,
                             color: startRequest
                                 ? theme.colorScheme.primaryContainer
@@ -1475,7 +1493,7 @@ class _ShiftCard extends StatelessWidget {
               const SizedBox(height: 6),
               ...activities,
             ],
-            if (startRequest || closedShift) ...[
+            if (startRequest || acceptanceRequest) ...[
               const SizedBox(height: 16),
               const Divider(height: 1),
               const SizedBox(height: 12),
@@ -1494,7 +1512,9 @@ class _ShiftCard extends StatelessWidget {
                         ? 'جارٍ التنفيذ...'
                         : startRequest
                             ? 'موافقة على بدء الوردية'
-                            : 'نقل إلى صناديق الديسكتوب'),
+                            : acceptanceRequest
+                                ? 'اعتماد قبول الوردية ونقل الرصيد'
+                                : 'الوردية نشطة'),
                   ),
                   OutlinedButton.icon(
                     onPressed: busy ? null : onReject,

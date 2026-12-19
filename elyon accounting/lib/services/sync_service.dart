@@ -460,8 +460,10 @@ class SyncService {
           kind: kind,
           person: personId,
           currency: currencyCode,
+          clientUuid: clientUuid,
           payments: payments,
           postPaymentsToCashbox: false,
+          postSettlementCashbox: false,
           items: items,
           discount: 0,
           sourceAccount: mtnSourceAccount,
@@ -600,8 +602,10 @@ class SyncService {
         kind: kind,
         person: personId,
         currency: currencyCode,
+        clientUuid: clientUuid,
         payments: payments,
-        postPaymentsToCashbox: isReturn || !deferWalletCash,
+        postPaymentsToCashbox: false,
+        postSettlementCashbox: false,
         walletCode: isReturn ? wallet : null,
         settlementType: settlement,
         walletId: settlement == 'cash' ? 'mobile:${invoice['wallet_id'] ?? invoice['account_id'] ?? (invoice['account'] is Map ? (invoice['account'] as Map)['id'] : '')}' : null,
@@ -695,15 +699,17 @@ class SyncService {
       final person = await _resolvePerson(voucher);
       int? id;
       await db.transaction(() async {
-        if (await db.syncRecordExists(serverType, serverId)) return;
+        if (await db.syncRecordExists(serverType, serverId, clientUuid: clientUuid)) return;
         id = await db.saveStandaloneAllowance(
           kind: type == 'allowance_granted' ? 'سماح مبيعات' : 'سماح مشتريات',
           person: person, currency: currencyCode, amount: amount,
+          clientUuid: clientUuid,
           settlement: '${voucher['settlement_mode'] ?? 'account'}',
           wallet: wallet, createdAt: '${voucher['voucher_date'] ?? voucher['created_at']}',
+          postCashMovement: false,
         );
         await db.recordSyncApproval(serverType: serverType, serverId: serverId,
-          localKind: 'invoice', localId: id, notes: notes);
+          clientUuid: clientUuid, localKind: 'invoice', localId: id, notes: notes);
       });
       await _storeApprovedValue(serverType, serverId, amount, currencyCode, source: voucher);
       await db.clearPendingServerEdit(serverType, serverId);
@@ -731,7 +737,6 @@ class SyncService {
         await _resolveVehicleId(mtnVehicleName, 'mtn_invoices');
 
     await db.transaction(() async {
-      final cashSinceId = _integer((await db.rows('SELECT COALESCE(MAX(id),0) AS id FROM cash_movements')).first['id']) ?? 0;
       if (mtnExpense) {
         if (amount <= 0 || !amount.isFinite) {
           throw SyncApiException('قيمة مصروف MTN غير صالحة.');
@@ -746,6 +751,7 @@ class SyncService {
           cashbox: wallet,
           sourceAccount: sourceAccount,
           postCashMovement: false,
+          clientUuid: clientUuid,
           incomeChannel: mtnChannel == 'mtn_regular' ? 'mtn_regular' : 'mtn_billing',
         );
         localId = await _latestId('expenses');
@@ -772,10 +778,10 @@ class SyncService {
         await db.recordSyncApproval(
           serverType: serverType,
           serverId: serverId,
+          clientUuid: clientUuid,
           localKind: localKind,
           localId: localId,
           notes: notes,
-          cashSinceId: cashSinceId,
         );
       } else {
         switch (type) {
@@ -812,7 +818,8 @@ class SyncService {
                 memo: notes,
                 cashbox: wallet,
                 sourceAccount: sourceAccount,
-                postCashMovement: !distributionDriver,
+                postCashMovement: false,
+                clientUuid: clientUuid,
               );
             }
             localKind = 'expense';
@@ -828,6 +835,8 @@ class SyncService {
               category: category,
               cashbox: wallet,
               sourceAccount: sourceAccount,
+              postCashMovement: false,
+              clientUuid: clientUuid,
             );
             localKind = 'revenue';
             localId = await _latestId('revenues');
@@ -844,7 +853,8 @@ class SyncService {
               cashbox: wallet,
               accountCurrency: type == 'receipt' ? currencyCode : null,
               sourceAccount: sourceAccount,
-              cash: !distributionDriver,
+              cash: false,
+              clientUuid: clientUuid,
             );
             localKind = 'voucher';
             localId = await _latestId('vouchers');
@@ -863,10 +873,10 @@ class SyncService {
         await db.recordSyncApproval(
           serverType: serverType,
           serverId: serverId,
+          clientUuid: clientUuid,
           localKind: localKind,
           localId: localId,
           notes: notes,
-          cashSinceId: cashSinceId,
         );
         if (accountInfo['role'] == 'distribution_driver') {
           final warehouse = voucher['warehouse'] is Map
@@ -940,7 +950,28 @@ class SyncService {
   Future<String> approveShiftStart(Map<String, dynamic> shift) async {
     final serverId = _integer(shift['id']);
     if (serverId == null) throw SyncApiException('معرّف الوردية غير صالح.');
-    await api.approve(type: 'shift_start', id: serverId, status: 'approved');
+    final clientUuid = (shift['shift_uuid'] ?? shift['client_uuid'] ?? shift['uuid'])?.toString();
+    if (clientUuid == null || clientUuid.isEmpty) {
+      throw SyncApiException('معرّف الوردية غير متاح.');
+    }
+    const serverType = 'shift_start';
+    if (await db.syncRecordExists(serverType, serverId, clientUuid: clientUuid)) {
+      await _confirmWithServer(serverType, serverId, clientUuid: clientUuid);
+      return 'طلب بدء الوردية مُعالج مسبقاً — تم تأكيد السيرفر.';
+    }
+    await api.approve(
+      type: serverType,
+      id: serverId,
+      status: 'approved',
+      clientUuid: clientUuid,
+    );
+    await db.recordSyncApproval(
+      serverType: serverType,
+      serverId: serverId,
+      clientUuid: clientUuid,
+      localKind: 'shift_start',
+      notes: 'تم اعتماد بدء الوردية $clientUuid',
+    );
     return 'تمت الموافقة على بدء الوردية. أصبح بإمكان العامل تسجيل الحركات.';
   }
 
@@ -948,7 +979,7 @@ class SyncService {
     final serverId = _integer(shift['id']);
     if (serverId == null) throw SyncApiException('معرّف الوردية غير صالح.');
     final serverType = 'shift';
-    final clientUuid = (shift['client_uuid'] ?? shift['uuid'])?.toString();
+    final clientUuid = (shift['shift_uuid'] ?? shift['client_uuid'] ?? shift['uuid'])?.toString();
     if (clientUuid == null || clientUuid.isEmpty) throw SyncApiException('معرّف الوردية غير متاح.');
     await _importAutoApprovedWarehouseTransfers([
       {
@@ -958,8 +989,8 @@ class SyncService {
     if (await db.syncRecordExists(serverType, serverId, clientUuid: clientUuid)) {
       await _confirmWithServer(serverType, serverId, clientUuid: clientUuid);
       await db.exec(
-        "UPDATE shift_archives SET approval_status='approved', settlement_status='settled' WHERE server_id=?",
-        [Variable(serverId)],
+        "UPDATE shift_archives SET approval_status='approved', settlement_status='settled' WHERE uuid=?",
+        [Variable(clientUuid)],
       );
       return 'الوردية مُدخلة مسبقاً — تم تأكيد السيرفر.';
     }
@@ -1011,7 +1042,7 @@ class SyncService {
         'INSERT INTO shift_archives(server_id,uuid,worker_name,station_name,started_at,closed_at,start_meter,end_meter,meter_quantity,variance,variance_percent,sales_syp,sales_usd,settlement_status,approval_status,notes,summary_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
         [
           Variable(serverId),
-          Variable('${shift['uuid'] ?? ''}'),
+          Variable('${shift['shift_uuid'] ?? shift['client_uuid'] ?? shift['uuid'] ?? ''}'),
           Variable(worker),
           Variable(station),
           Variable(startedAt),
@@ -1057,16 +1088,27 @@ class SyncService {
       for (final row in walletSettlement) {
         final amount = _number(row['amount']) ?? 0;
         if (amount.abs() <= 0.000001) continue;
+        final currency = '${row['currency'] ?? ''}';
+        final cashbox = '${row['cashbox_code'] ?? ''}';
+        final cashboxRows = await db.rows(
+          'SELECT id FROM cashboxes WHERE code=? AND currency=?',
+          [Variable(cashbox), Variable(currency)],
+        );
+        if (cashboxRows.isEmpty) {
+          throw SyncApiException('صندوق تسوية الوردية غير موجود أو عملته غير مطابقة.');
+        }
         await db.exec(
-          'INSERT INTO cash_movements(kind,amount,currency,cashbox,memo,source_account) VALUES(?,?,?,?,?,?)',
+          "INSERT OR IGNORE INTO cash_movements(kind,amount,currency,cashbox,memo,source_account,source_type,source_id,cashbox_id) VALUES(?,?,?,?,?,?,'shift_settlement',?,?)",
           [
             const Variable('تسوية محفظة وردية'),
             Variable(amount),
-            Variable('${row['currency']}'),
-            Variable('${row['cashbox_code']}'),
+            Variable(currency),
+            Variable(cashbox),
             Variable(
-                'تحويل من محفظة ${shift['worker_name'] ?? ''} عند اعتماد الوردية ${shift['uuid'] ?? ''}'),
-            Variable(sourceAccount)
+                'تحويل من محفظة ${shift['worker_name'] ?? ''} عند اعتماد الوردية ${shift['shift_uuid'] ?? shift['client_uuid'] ?? shift['uuid'] ?? ''}'),
+            Variable(sourceAccount),
+            Variable('${shift['shift_uuid'] ?? shift['client_uuid'] ?? shift['uuid']}:$cashbox'),
+            Variable(cashboxRows.first['id']),
           ],
         );
       }
@@ -1122,13 +1164,13 @@ class SyncService {
       );
     });
 
-    await _confirmWithServer(serverType, serverId);
+    await _confirmWithServer(serverType, serverId, clientUuid: clientUuid);
     await db.exec(
-      'UPDATE shift_archives SET approval_status=? , settlement_status=? WHERE server_id=?',
+      'UPDATE shift_archives SET approval_status=? , settlement_status=? WHERE uuid=?',
       [
         const Variable('approved'),
         const Variable('settled'),
-        Variable(serverId)
+        Variable(clientUuid)
       ],
     );
     // The local transfer deltas are now represented by the desktop snapshot;
