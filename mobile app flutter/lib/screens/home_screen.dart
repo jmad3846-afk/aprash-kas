@@ -199,7 +199,7 @@ class _HomeScreenState extends State<HomeScreen> {
                         MaterialPageRoute(builder: (_) => const MtnInvoiceFormScreen(type: 'mtn_return')),
                       )),
                     ),
-                  if (full || user?.isDistributionDriver == true)
+                  if (full || user?.isDistributionDriver == true || user?.role == 'worker')
                     _ActionButton(
                       label: 'فاتورة شراء',
                       icon: Icons.shopping_cart_checkout,
