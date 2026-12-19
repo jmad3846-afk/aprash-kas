@@ -70,6 +70,7 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
   Party? _party;
   Warehouse? _warehouse;
   String _currency = 'SYP'; // SYP | USD
+  String _returnCashboxFamily = 'GENERAL';
   String _paymentType = 'cash'; // cash | credit
   DateTime _date = DateTime.now();
   bool _saving = false;
@@ -129,6 +130,7 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
           .where((party) => party.id == existing.partyId)
           .firstOrNull;
       _currency = existing.currency;
+      _returnCashboxFamily = '${existing.cashbox ?? ''}'.startsWith('SHAM') ? 'SHAM' : 'GENERAL';
       _paymentType = existing.paymentType ?? 'cash';
       _date =
           DateTime.tryParse(existing.date) ??
@@ -217,6 +219,7 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
   double get _grandTotal =>
       _lines.fold(0.0, (sum, l) => sum + l.quantity * l.unitPrice) - (_hasAllowance ? _allowance : 0);
   double get _paidAmount =>
+      widget.type.endsWith('_return') ? (_paymentType == 'cash' ? _grandTotal : 0) :
       !_isPurchase && _payments.isEmpty && _paymentType == 'cash'
       ? _grandTotal
       : _payments.fold<double>(
@@ -485,9 +488,15 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
     final boxes = controller.cashboxes
         .where((c) => c.currency == _currency)
         .toList();
-    final cashbox = boxes.isNotEmpty ? boxes.first.code : null;
-    final invoicePayments =
-        !_isPurchase && _payments.isEmpty && _paymentType == 'cash'
+    final cashbox = isReturn && _paymentType == 'cash'
+        ? '${_returnCashboxFamily}_$_currency'
+        : (boxes.isNotEmpty ? boxes.first.code : null);
+    final invoicePayments = isReturn && _paymentType == 'cash'
+        ? <Map<String, dynamic>>[{
+            'cashbox_code': cashbox, 'amount': _grandTotal,
+            'currency': _currency, 'invoice_amount': _grandTotal,
+          }]
+        : !_isPurchase && _payments.isEmpty && _paymentType == 'cash'
         ? <Map<String, dynamic>>[
             {
               'cashbox_code': _currency == 'USD'
@@ -544,7 +553,7 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
       allowanceAmount: _hasAllowance ? _allowance : 0,
       currency: _currency,
       cashbox: cashbox,
-      payments: !_isPurchase ? invoicePayments : const [],
+      payments: isReturn && _paymentType == 'cash' ? invoicePayments : (!_isPurchase ? invoicePayments : const []),
       warehouseId: _warehouse?.id,
       notes: _notesController.text.trim().isEmpty
           ? null
@@ -777,7 +786,17 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
             ),
             const SizedBox(height: 12),
 
-            if (!_isPurchase && !(widget.type == 'sale_return' && _paymentType == 'credit'))
+            if (widget.type.endsWith('_return') && _paymentType == 'cash')
+              DropdownButtonFormField<String>(
+                initialValue: _returnCashboxFamily,
+                decoration: const InputDecoration(labelText: 'الصندوق'),
+                items: const [
+                  DropdownMenuItem(value: 'GENERAL', child: Text('عام')),
+                  DropdownMenuItem(value: 'SHAM', child: Text('شام كاش')),
+                ],
+                onChanged: (value) => setState(() => _returnCashboxFamily = value ?? 'GENERAL'),
+              ),
+            if (!_isPurchase && !widget.type.endsWith('_return'))
               _SectionCard(
                 title: 'الدفعات',
                 child: Column(

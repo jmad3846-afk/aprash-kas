@@ -1774,9 +1774,16 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     final oldPayments = await db.rows(
         'SELECT * FROM invoice_payments WHERE invoice_id=? ORDER BY id',
         [Variable(invoice['id'])]);
+    final isReturn = ['مرتجع مبيعات', 'مرتجع توريد'].contains(invoice['kind']);
+    final settlements = isReturn ? await db.rows(
+        "SELECT cashbox FROM cash_movements WHERE invoice_id=? AND source_type='invoice_settlement' LIMIT 1",
+        [Variable(invoice['id'])]) : <Map<String, Object?>>[];
+    if (!mounted) return;
     final settings = <String, Object?>{
       'person': invoice['person_id'],
       'currency': invoice['currency'],
+      'mode': invoice['settlement_type'] ?? 'account',
+      'wallet': settlements.isNotEmpty ? settlements.first['cashbox'] : 'GENERAL_${invoice['currency']}',
       'discount': TextEditingController(text: '${invoice['discount'] ?? 0}'),
     };
     final lineData = items
@@ -1791,7 +1798,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
         .toList();
     var payments =
         oldPayments.map((x) => Map<String, Object?>.from(x)).toList();
-    final saved = await showDialog<bool>(
+    final editRoute = DialogRoute<bool>(
         context: context,
         builder: (ctx) => StatefulBuilder(builder: (ctx, refresh) {
               final gross = lineData.fold<double>(
@@ -1829,9 +1836,16 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                             DropdownMenuItem(
                                 value: 'USD', child: Text('دولار أمريكي'))
                           ],
-                          onChanged: (x) =>
-                              refresh(() => settings['currency'] = x)),
-                      _input(settings['discount'] as TextEditingController,
+                          onChanged: (x) => refresh(() {
+                            settings['currency'] = x;
+                            settings['wallet'] = 'GENERAL_$x';
+                          })),
+                      if (isReturn) ...[
+                        _choice('طريقة التسوية', settings, 'mode', ['cash','account'], onChanged: (_) => refresh(() {})),
+                        if (settings['mode'] == 'cash') _choice('الصندوق', settings, 'wallet',
+                          _walletOptions('${settings['currency']}'), onChanged: (_) => refresh(() {})),
+                      ],
+                      if (!isReturn) _input(settings['discount'] as TextEditingController,
                           'الخصم',
                           numeric: true, onChanged: (_) => refresh(() {})),
                       for (var i = 0; i < lineData.length; i++)
@@ -1876,7 +1890,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                       _metric(
                           'الصافي بعد الخصم', '$total ${settings['currency']}'),
                       const SizedBox(height: 8),
-                      FilledButton.icon(
+                      if (!isReturn) FilledButton.icon(
                           icon: const Icon(Icons.payments_outlined),
                           label: Text('تسجيل دفعة • ${payments.length} حركة'),
                           onPressed: () async {
@@ -1899,6 +1913,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                 ],
               );
             }));
+    final saved = await Navigator.of(context, rootNavigator: true).push(editRoute);
+    await editRoute.completed;
     if (saved == true && lineData.isNotEmpty) {
       try {
         await db.updateInvoice(
@@ -1921,7 +1937,9 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                   })
               .toList(),
           payments: payments,
-          discount: double.tryParse(
+          settlementType: isReturn ? '${settings['mode']}' : null,
+          walletCode: isReturn ? '${settings['wallet']}' : null,
+          discount: isReturn ? 0 : double.tryParse(
                   (settings['discount'] as TextEditingController).text) ??
               0,
           warehouseStockAdjustments:
@@ -1944,14 +1962,15 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
 
   Future<void> _editAllowance(AppDatabase db, Map<String, Object?> invoice) async {
     final people = await db.rows('SELECT id,name,type FROM persons ORDER BY name');
+    final settlements = await db.rows("SELECT cashbox FROM cash_movements WHERE invoice_id=? AND source_type='invoice_settlement' LIMIT 1", [Variable(invoice['id'])]);
     if (!mounted) return;
     final amount = TextEditingController(text: '${invoice['total']}');
     final state = <String, Object?>{
       'person': invoice['person_id'], 'currency': invoice['currency'],
       'mode': invoice['settlement_type'] ?? 'account',
-      'wallet': 'GENERAL_${invoice['currency']}',
+      'wallet': settlements.isNotEmpty ? settlements.first['cashbox'] : 'GENERAL_${invoice['currency']}',
     };
-    final saved = await showDialog<bool>(context: context, builder: (context) =>
+    final allowanceRoute = DialogRoute<bool>(context: context, builder: (context) =>
       StatefulBuilder(builder: (context, refresh) => AlertDialog(
         title: Text('تعديل ${invoice['kind']}'),
         content: SizedBox(width: 400, child: Column(mainAxisSize: MainAxisSize.min, children: [
@@ -1970,6 +1989,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
           FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('حفظ')),
         ],
       )));
+    final saved = await Navigator.of(context, rootNavigator: true).push(allowanceRoute);
+    await allowanceRoute.completed;
     if (saved == true) {
       try {
         final value = num.tryParse(amount.text.trim().replaceAll(',', ''));
@@ -2670,7 +2691,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
         active == Module.sales ||
         (active == Module.returns &&
             ['مرتجع مبيعات', 'سماح مبيعات'].contains(state['returnKind']));
-    final result = await showDialog<bool>(
+    if (!mounted) return;
+    final dialogRoute = DialogRoute<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, refresh) => AlertDialog(
@@ -3015,6 +3037,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                         'سماح مشتريات'
                       ], onChanged: (_) {
                         state['person'] = null;
+                        discountCtrl.clear();
+                        state['invoicePayments'] = <Map<String, Object?>>[];
                         final p =
                             products.where((p) => p['id'] == state['product']);
                         if (p.isNotEmpty) {
@@ -3026,13 +3050,13 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                         refresh(() {});
                       }),
                     if (active == Module.returns)
-                      _choice('تسوية المرتجع', state, 'returnSettlement', ['cash', 'account'],
+                      _choice('طريقة التسوية', state, 'returnSettlement', ['cash', 'account'],
                           onChanged: (value) {
                             if (value == 'account') state['person'] = null;
                             refresh(() {});
                           }),
                     if (active == Module.returns && state['returnSettlement'] == 'cash')
-                      _choice('صندوق المحفظة عند التحويل', state, 'returnWallet',
+                      _choice('الصندوق', state, 'returnWallet',
                           _walletOptions('${state['currency']}'), onChanged: (_) => refresh(() {})),
                     _choice('عملة الفاتورة', state, 'currency', ['SYP', 'USD'],
                         onChanged: (_) {
@@ -3050,7 +3074,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                     if (standaloneAllowance())
                       _input(amountCtrl, 'قيمة السمح', numeric: true),
                     if (!standaloneAllowance()) ...[
-                    _input(discountCtrl,
+                    if (active != Module.returns) _input(discountCtrl,
                         active == Module.sales ? 'خصم ممنوح' : 'خصم مكتسب',
                         numeric: true, onChanged: (_) => refresh(() {})),
                     const Divider(),
@@ -3211,7 +3235,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                     Text('عدد الأصناف: ${invoiceItems.length}'),
                     if (invoiceItems.isNotEmpty)
                       Text(
-                          'الإجمالي: ${invoiceItems.fold<double>(0, (a, x) => a + (_homeNum(x['quantity']) ?? 0).toDouble() * (_homeNum(x['price']) ?? 0).toDouble())} • الصافي بعد الخصم: ${invoiceItems.fold<double>(0, (a, x) => a + (_homeNum(x['quantity']) ?? 0).toDouble() * (_homeNum(x['price']) ?? 0).toDouble()) - (double.tryParse(discountCtrl.text) ?? 0)}'),
+                          'الإجمالي: ${invoiceItems.fold<double>(0, (a, x) => a + (_homeNum(x['quantity']) ?? 0).toDouble() * (_homeNum(x['price']) ?? 0).toDouble())} • الصافي بعد الخصم: ${invoiceItems.fold<double>(0, (a, x) => a + (_homeNum(x['quantity']) ?? 0).toDouble() * (_homeNum(x['price']) ?? 0).toDouble()) - (active == Module.returns ? 0 : (num.tryParse(discountCtrl.text.trim()) ?? 0))}'),
                     if (active != Module.returns || !['مرتجع مبيعات', 'مرتجع مشتريات'].contains(state['returnKind'])) FilledButton.icon(
                       icon: const Icon(Icons.payments_outlined),
                       label: Text(
@@ -3437,7 +3461,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                         payments: state['invoicePayments']
                             as List<Map<String, Object?>>,
                         items: invoiceItems,
-                        discount: double.tryParse(discountCtrl.text) ?? 0,
+                        discount: active == Module.returns ? 0 : (num.tryParse(discountCtrl.text.trim())?.toDouble() ?? 0),
                         warehouseStockAdjustments:
                             ref.read(warehouseLiveStockProvider).remoteAdjustments,
                       );
@@ -3464,6 +3488,10 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
         ),
       ),
     );
+    final result = await Navigator.of(context, rootNavigator: true).push(dialogRoute);
+    // The pop result arrives before the exit animation removes the dialog.
+    // Keep its text controllers alive until the route has been disposed.
+    await dialogRoute.completed;
     if (result == true && mounted) setState(() {});
     for (final c in [
       titleCtrl,
@@ -3547,7 +3575,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                     'SHAM_CASH' => 'شام كاش',
                     'SYP' => 'ليرة سورية',
                     'USD' => 'دولار أمريكي',
-                    'cash' => 'نقدي / عبر المحفظة',
+                    'cash' => 'صرف / قبض نقدي من الصندوق',
                     'account' => 'تسوية حساب',
                     _ => _walletLabel(x)
                   })))
@@ -3563,6 +3591,11 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
       Padding(
           padding: const EdgeInsets.symmetric(vertical: 5),
           child: Autocomplete<List<Object?>>(
+              key: ValueKey('$key:$label:${options.map((o) => o[0]).join(',')}'),
+              initialValue: TextEditingValue(text: options
+                  .where((o) => o[0] == state[key])
+                  .map((o) => '${o[1]}')
+                  .firstOrNull ?? ''),
               displayStringForOption: (o) => '${o[1]}',
               optionsBuilder: (v) => options.where((o) =>
                   '${o[1]}'.toLowerCase().contains(v.text.toLowerCase())),
@@ -3571,10 +3604,6 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                 onSelection?.call();
               },
               fieldViewBuilder: (context, controller, focus, onSubmit) {
-                if (controller.text.isEmpty && state[key] != null) {
-                  final match = options.where((x) => x[0] == state[key]);
-                  if (match.isNotEmpty) controller.text = '${match.first[1]}';
-                }
                 return TextField(
                     controller: controller,
                     focusNode: focus,

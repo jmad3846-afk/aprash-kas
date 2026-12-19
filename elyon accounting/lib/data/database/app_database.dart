@@ -14,7 +14,7 @@ num? _databaseNum(Object? value) {
 class AppDatabase extends _$AppDatabase {
   AppDatabase() : super(driftDatabase(name: 'elyon_accounting'));
   @override
-  int get schemaVersion => 42;
+  int get schemaVersion => 44;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -102,6 +102,8 @@ class AppDatabase extends _$AppDatabase {
           }
           await _createIncomeValueStorage();
           await _createAllowanceStorage();
+          await _createSettlementStorage();
+          await _createReportMetadata();
         },
         onUpgrade: (m, from, to) async {
           Future<void> addColumnIfMissing(
@@ -622,8 +624,45 @@ class AppDatabase extends _$AppDatabase {
             await _createIncomeValueStorage();
           }
           if (from < 42) await _createAllowanceStorage();
+          if (from < 43) await _createSettlementStorage();
+          if (from < 44) await _createReportMetadata();
         },
       );
+
+  Future<void> _createReportMetadata() async {
+    final columns = await customSelect('PRAGMA table_info(sync_approved_movements)').get();
+    if (!columns.any((row) => row.data['name'] == 'effective_at')) {
+      await customStatement('ALTER TABLE sync_approved_movements ADD COLUMN effective_at TEXT');
+    }
+  }
+
+  Future<void> _createSettlementStorage() async {
+    final columns = await customSelect('PRAGMA table_info(cash_movements)').get();
+    for (final column in ['source_type', 'source_id', 'cashbox_id']) {
+      if (columns.any((row) => row.data['name'] == column)) continue;
+      final type = column == 'cashbox_id' ? 'INTEGER REFERENCES cashboxes(id)' : 'TEXT';
+      await customStatement('ALTER TABLE cash_movements ADD COLUMN $column $type');
+    }
+    await customStatement('''CREATE UNIQUE INDEX IF NOT EXISTS cash_settlement_source
+      ON cash_movements(source_type,source_id)
+      WHERE source_type IS NOT NULL AND source_id IS NOT NULL''');
+  }
+
+  Future<void> _postSettlementCash(int id, String kind, String currency,
+      String wallet, double amount) async {
+    _validateWallet(wallet, currency);
+    final boxes = await rows('SELECT id FROM cashboxes WHERE code=? AND currency=?',
+      [Variable(wallet), Variable(currency)]);
+    if (boxes.isEmpty) throw Exception('الصندوق المحدد غير موجود');
+    final sign = ['مرتجع مبيعات','سماح مبيعات'].contains(kind) ? -1 : 1;
+    await exec('''INSERT INTO cash_movements
+      (kind,amount,currency,cashbox,invoice_id,source_type,source_id,cashbox_id,memo)
+      VALUES(?,?,?,?,?,'invoice_settlement',?,?,?)''', [
+      Variable('تسوية $kind'), Variable(amount * sign), Variable(currency),
+      Variable(wallet), Variable(id), Variable('$id'), Variable(boxes.first['id']),
+      Variable('تسوية فاتورة $id'),
+    ]);
+  }
 
   Future<void> _createAllowanceStorage() async {
     await customStatement('''CREATE TABLE IF NOT EXISTS allowances(
@@ -1380,6 +1419,8 @@ class AppDatabase extends _$AppDatabase {
         var paidTotal = 0.0;
         final effectivePayments = isReturn && settlementType == 'account'
             ? <Map<String, Object?>>[]
+            : isReturn && settlementType == 'cash' && walletCode != null
+                ? <Map<String, Object?>>[{'wallet': walletCode, 'amount': total}]
             : (isReturn || isAllowance) && settlementType == 'cash' && payments.isEmpty
                 ? <Map<String, Object?>>[{'wallet': walletCode ?? 'GENERAL_$currency', 'amount': total}]
                 : payments;
@@ -1409,7 +1450,7 @@ class AppDatabase extends _$AppDatabase {
         }
         if (paidTotal - total > 0.000001)
           throw Exception('إجمالي الدفعة يتجاوز صافي الفاتورة');
-        if (isReturn && settlementType == 'cash' && (paidTotal - total).abs() > 0.000001) {
+        if ((isReturn || isAllowance) && settlementType == 'cash' && (paidTotal - total).abs() > 0.000001) {
           throw Exception('يجب أن تساوي دفعات المرتجع النقدي صافي المرتجع');
         }
         final outstanding = (total - paidTotal).clamp(0.0, total).toDouble();
@@ -1449,19 +1490,6 @@ class AppDatabase extends _$AppDatabase {
             Variable(settlementType == 'account' && kind == 'مرتجع مبيعات' ? person : null),
             Variable(settlementType == 'account' && kind == 'مرتجع توريد' ? person : null), Variable(id),
           ]);
-          if (settlementType == 'cash') {
-            for (var index = 0; index < preparedPayments.length; index++) {
-              final payment = preparedPayments[index];
-              final wallet = '${payment['wallet']}';
-              await exec('INSERT INTO worker_wallet_ledger(uuid,worker_name,cashbox_code,currency,amount,kind,occurred_at,approval_status,shift_id) VALUES(?,?,?,?,?,?,?,?,?)', [
-                Variable('return-invoice-$id-$index'), Variable(walletId ?? 'desktop'), Variable(wallet),
-                Variable(wallet.endsWith('_USD') ? 'USD' : 'SYP'),
-                Variable((_databaseNum(payment['amount']) ?? 0) * (kind == 'مرتجع مبيعات' ? -1 : 1)),
-                const Variable('return'), Variable(createdAt ?? DateTime.now().toIso8601String()), const Variable('approved'),
-                Variable(walletShiftId),
-              ]);
-            }
-          }
         }
         for (final i in items) {
           final q = _databaseNum(i['quantity'])?.toDouble() ?? 0;
@@ -1568,7 +1596,12 @@ class AppDatabase extends _$AppDatabase {
                 Variable(p['invoice_amount']),
                 Variable(p['exchange_rate'])
               ]);
-          if (postPaymentsToCashbox && !(isReturn && settlementType != null))
+          if ((isReturn || isAllowance) && settlementType == 'cash') {
+            if (preparedPayments.length != 1 || paidCurrency != currency) {
+              throw Exception('اختر صندوقاً واحداً بعملة التسوية');
+            }
+            await _postSettlementCash(id, kind, currency, wallet, (_databaseNum(p['amount']) ?? 0).toDouble());
+          } else if (postPaymentsToCashbox && !(isReturn && settlementType != null))
             await exec(
               'INSERT INTO cash_movements(kind,amount,currency,cashbox,memo,invoice_id,source_account) VALUES(?,?,?,?,?,?,?)',
               [
@@ -1622,7 +1655,8 @@ class AppDatabase extends _$AppDatabase {
     Map<int, double> warehouseStockAdjustments = const {},
   }) async {
     if (invoice['settlement_type'] != null &&
-        !['سماح مبيعات','سماح مشتريات'].contains(invoice['kind'])) {
+        (await rows("SELECT id FROM worker_wallet_ledger WHERE uuid LIKE ? LIMIT 1",
+          [Variable('return-invoice-$id-%')])).isNotEmpty) {
       throw Exception('لا يمكن تعديل أو حذف مرتجع مرتبط بتسوية محفظة أو حساب بعد ترحيله.');
     }
     final oldCurrency = '${invoice['currency']}';
@@ -1723,6 +1757,7 @@ class AppDatabase extends _$AppDatabase {
     final col = invoice['currency'] == 'USD' ? 'balance_usd' : 'balance_syp';
     await exec('UPDATE persons SET $col=$col-? WHERE id=?',
         [Variable(due * receivableSign), Variable(invoice['person_id'])]);
+    await exec("DELETE FROM cash_movements WHERE invoice_id=? AND source_type='invoice_settlement'", [Variable(id)]);
     final movements = await rows(
         'SELECT cashbox,currency,SUM(amount) AS amount FROM cash_movements WHERE invoice_id=? GROUP BY cashbox,currency',
         [Variable(id)]);
@@ -1791,6 +1826,13 @@ class AppDatabase extends _$AppDatabase {
             Variable(p['invoice_amount']),
             Variable(p['exchange_rate'])
           ]);
+      if (['مرتجع مبيعات','مرتجع توريد','سماح مبيعات','سماح مشتريات'].contains(kind)) {
+        if (prepared.length != 1 || paidCurrency != currency) {
+          throw Exception('اختر صندوقاً واحداً بعملة التسوية');
+        }
+        await _postSettlementCash(id, kind, currency, wallet, (_databaseNum(p['amount']) ?? 0).toDouble());
+        continue;
+      }
       await exec(
           'INSERT INTO cash_movements(kind,amount,currency,cashbox,memo,invoice_id) VALUES(?,?,?,?,?,?)',
           [
@@ -1856,6 +1898,8 @@ class AppDatabase extends _$AppDatabase {
           required String currency,
           required List<Map<String, Object?>> items,
           required List<Map<String, Object?>> payments,
+          String? settlementType,
+          String? walletCode,
           double discount = 0,
           Map<int, double> warehouseStockAdjustments = const {}}) async =>
       transaction(() async {
@@ -1904,6 +1948,15 @@ class AppDatabase extends _$AppDatabase {
         if (!discount.isFinite || discount < 0 || discount > gross)
           throw Exception('قيمة الخصم غير صالحة');
         final total = gross - discount;
+        final isReturn = ['مرتجع مبيعات','مرتجع توريد'].contains(kind);
+        final mode = isReturn ? (settlementType ?? 'account') : null;
+        if (isReturn && !['account','cash'].contains(mode)) {
+          throw Exception('طريقة التسوية غير صحيحة');
+        }
+        if (isReturn && mode == 'cash') _validateWallet(walletCode ?? '', currency);
+        final effectivePayments = !isReturn ? payments : mode == 'cash'
+            ? <Map<String, Object?>>[{'wallet': walletCode, 'amount': total}]
+            : <Map<String, Object?>>[];
         final idCol = currency == 'USD' ? 'balance_usd' : 'balance_syp';
         await exec(
             'UPDATE invoices SET kind=?,person_id=?,currency=?,payment=?,total=?,discount=?,first_payment=0,cashbox=? WHERE id=?',
@@ -1918,6 +1971,13 @@ class AppDatabase extends _$AppDatabase {
               Variable(id)
             ]);
 
+        if (isReturn) {
+          await exec('UPDATE invoices SET settlement_type=?,wallet_id=?,customer_id=?,supplier_id=? WHERE id=?', [
+            Variable(mode), Variable(mode == 'cash' ? 'desktop' : null),
+            Variable(mode == 'account' && kind == 'مرتجع مبيعات' ? person : null),
+            Variable(mode == 'account' && kind == 'مرتجع توريد' ? person : null), Variable(id),
+          ]);
+        }
         await _saveAllowance(id, kind, person, currency, discount, 'account');
         await exec(
             'DELETE FROM invoice_items WHERE invoice_id=?', [Variable(id)]);
@@ -2006,7 +2066,7 @@ class AppDatabase extends _$AppDatabase {
                   ]);
           }
         }
-        final paid = payments.fold<double>(0, (sum, p) {
+        final paid = effectivePayments.fold<double>(0, (sum, p) {
           final amount = _databaseNum(p['amount'])?.toDouble() ?? 0;
           final wallet = '${p['wallet'] ?? ''}';
           final walletCurrency = wallet.endsWith('_USD') ? 'USD' : 'SYP';
@@ -2032,7 +2092,7 @@ class AppDatabase extends _$AppDatabase {
               (outstanding <= 0.000001 ? 0 : outstanding) * receivableSign),
           Variable(person)
         ]);
-        await _postInvoicePayments(id, kind, currency, total, payments);
+        await _postInvoicePayments(id, kind, currency, total, effectivePayments);
         await exec('UPDATE invoices SET payment=?,first_payment=? WHERE id=?', [
           Variable(outstanding <= 0.000001 ? 'نقدي' : 'آجل'),
           Variable(paid.clamp(0.0, total)),
@@ -2789,13 +2849,14 @@ class AppDatabase extends _$AppDatabase {
               ]);
         }
         await exec(
-            'INSERT INTO cash_movements(kind,amount,currency,cashbox,memo) VALUES(?,?,?,?,?)',
+            'INSERT INTO cash_movements(kind,amount,currency,cashbox,memo,created_at) VALUES(?,?,?,?,?,?)',
             [
               Variable(revenue ? 'إيراد MTN' : 'مصروف MTN'),
               Variable(revenue ? amount : -amount),
               Variable(currency),
               Variable(cashbox),
-              Variable(memo)
+              Variable(memo),
+              Variable(stamp)
             ]);
       });
 
@@ -2936,13 +2997,14 @@ class AppDatabase extends _$AppDatabase {
         final revenueId =
             (await rows('SELECT last_insert_rowid() id')).first['id'];
         await exec(
-            'INSERT INTO cash_movements(kind,amount,currency,cashbox,memo) VALUES(?,?,?,?,?)',
+            'INSERT INTO cash_movements(kind,amount,currency,cashbox,memo,created_at) VALUES(?,?,?,?,?,?)',
             [
               const Variable('إيراد MTN'),
               Variable(amount),
               Variable(currency),
               Variable(cashbox),
-              Variable(memo)
+              Variable(memo),
+              Variable(stamp)
             ]);
         await exec(
             'INSERT INTO revenues(amount,currency,memo,created_at,category_id,income_channel) VALUES(?,?,?,?,?,\'mtn_regular\')',
@@ -3028,8 +3090,9 @@ class AppDatabase extends _$AppDatabase {
     String? localKind,
     int? localId,
     String? notes,
-  }) async =>
-      exec(
+    int? cashSinceId,
+  }) async {
+      await exec(
         'INSERT OR IGNORE INTO sync_approved_movements(server_type,server_id,local_kind,local_id,notes) VALUES(?,?,?,?,?)',
         [
           Variable(serverType),
@@ -3039,6 +3102,12 @@ class AppDatabase extends _$AppDatabase {
           Variable(notes),
         ],
       );
+      if (cashSinceId != null) {
+        await exec("UPDATE cash_movements SET source_type='sync_cash',source_id=? || ':' || id WHERE id>? AND source_type IS NULL", [
+          Variable('$serverType:$serverId'), Variable(cashSinceId),
+        ]);
+      }
+  }
 
   /// Replace both sides of a transfer as one logical delta. This also repairs
   /// stale destination IDs when the server's warehouse mapping has changed.
@@ -3114,7 +3183,7 @@ class AppDatabase extends _$AppDatabase {
   }) async {
     await customStatement(
       'INSERT INTO daily_reports(report_date,snapshot_json,updated_at) VALUES(?,?,CURRENT_TIMESTAMP) ON CONFLICT(report_date) DO UPDATE SET snapshot_json=excluded.snapshot_json,updated_at=CURRENT_TIMESTAMP',
-      [Variable(reportDate), Variable(snapshotJson)],
+      [reportDate, snapshotJson],
     );
   }
 

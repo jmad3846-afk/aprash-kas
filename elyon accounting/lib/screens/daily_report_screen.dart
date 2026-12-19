@@ -1,14 +1,10 @@
-import 'dart:convert';
-
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../data/database/app_database.dart';
 import '../providers/database_provider.dart';
 import '../services/daily_report_service.dart';
 import '../services/pdf_service.dart';
-import '../services/sync_api_service.dart';
-import '../services/sync_service.dart';
+import '../services/report_date.dart';
 
 class DailyReportScreen extends ConsumerStatefulWidget {
   const DailyReportScreen({super.key});
@@ -21,9 +17,10 @@ class _DailyReportScreenState extends ConsumerState<DailyReportScreen> {
   DateTime _date = DateTime.now();
   Map<String, Object?>? _snapshot;
   bool _loading = false;
+  int _request = 0;
+  String? _error;
 
-  String get _dateKey =>
-      '${_date.year.toString().padLeft(4, '0')}-${_date.month.toString().padLeft(2, '0')}-${_date.day.toString().padLeft(2, '0')}';
+  String get _dateKey => ReportDate.key(_date);
 
   @override
   void initState() {
@@ -31,67 +28,47 @@ class _DailyReportScreenState extends ConsumerState<DailyReportScreen> {
     Future.microtask(_open);
   }
 
-  Future<void> _open({bool refresh = false}) async {
-    setState(() => _loading = true);
-    final db = ref.read(databaseProvider);
+  Future<void> _open() async {
+    if (!mounted) return;
+    final request = ++_request;
+    final date = _date;
+    setState(() {
+      _loading = true;
+      _snapshot = null;
+      _error = null;
+    });
     try {
-      if (refresh) {
-        await _refresh(db);
-      } else {
-        final saved = await db.getDailyReportSnapshot(_dateKey);
-        if (saved != null) {
-          try {
-            final decoded = jsonDecode('${saved['snapshot_json']}');
-            if (decoded is Map) {
-              setState(() => _snapshot =
-                  Map<String, Object?>.from(decoded));
-            }
-          } catch (_) {
-            await db.saveDailyReportSnapshot(
-              reportDate: _dateKey,
-              snapshotJson: '{}',
-            );
-          }
-        }
-        if (_snapshot == null) await _refresh(db);
+      final snapshot = await DailyReportService(db: ref.read(databaseProvider))
+          .refresh(date);
+      if (mounted && request == _request) {
+        setState(() => _snapshot = snapshot);
       }
+    } catch (error) {
+      if (mounted && request == _request) setState(() => _error = '$error');
     } finally {
-      if (mounted) setState(() => _loading = false);
+      if (mounted && request == _request) setState(() => _loading = false);
     }
-  }
-
-  Future<void> _refresh(AppDatabase db) async {
-    SyncApiService? api;
-    try {
-      final sync = SyncService(db: db, api: SyncApiService());
-      if (await sync.isConfigured()) {
-        api = SyncApiService(
-          baseUrl: await sync.serverUrl(),
-          token: await sync.token(),
-        );
-      }
-    } catch (_) {}
-    final snapshot = await DailyReportService(db: db, api: api).refresh(_date);
-    if (mounted) setState(() => _snapshot = snapshot);
   }
 
   Future<void> _pickDate() async {
     final selected = await showDatePicker(
       context: context,
       initialDate: _date,
-      firstDate: DateTime(2020),
-      lastDate: DateTime.now().add(const Duration(days: 365)),
+      firstDate: DateTime(1900),
+      lastDate: DateTime(9999, 12, 31),
       locale: const Locale('ar'),
     );
-    if (selected != null) {
+    if (selected != null && mounted) {
       setState(() => _date = selected);
       await _open();
     }
   }
 
   double _num(Object? value) {
-    if (value is num) return value.toDouble();
-    return double.tryParse('${value ?? ''}'.replaceAll(',', '').trim()) ?? 0;
+    final n = value is num
+        ? value
+        : num.tryParse('${value ?? ''}'.replaceAll(',', '').trim());
+    return n != null && n.isFinite ? n.toDouble() : 0;
   }
 
   String _timestamp(Object? value) {
@@ -109,8 +86,10 @@ class _DailyReportScreenState extends ConsumerState<DailyReportScreen> {
               (key, value) => MapEntry(
                 '$key',
                 (value is List)
-                    ? value.whereType<Map>().map((row) =>
-                        Map<String, Object?>.from(row)).toList()
+                    ? value
+                        .whereType<Map>()
+                        .map((row) => Map<String, Object?>.from(row))
+                        .toList()
                     : <Map<String, Object?>>[],
               ),
             ),
@@ -133,7 +112,7 @@ class _DailyReportScreenState extends ConsumerState<DailyReportScreen> {
               ),
               const SizedBox(width: 8),
               FilledButton.icon(
-                onPressed: _loading ? null : () => _open(refresh: true),
+                onPressed: _loading ? null : _open,
                 icon: const Icon(Icons.refresh),
                 label: const Text('تحديث التقرير'),
               ),
@@ -155,40 +134,43 @@ class _DailyReportScreenState extends ConsumerState<DailyReportScreen> {
         Expanded(
           child: _loading
               ? const Center(child: CircularProgressIndicator())
-              : ListView(
-                  padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
-                  children: [
-                    Card(
-                      child: Padding(
-                        padding: const EdgeInsets.all(16),
-                        child: Wrap(
-                          spacing: 12,
-                          runSpacing: 12,
-                          children: [
-                            _summaryChip(
-                              'عدد الحركات',
-                              '${summary['movementCount'] ?? 0}',
+              : _error != null
+                  ? Center(child: Text('تعذر تحديث التقرير: $_error'))
+                  : ListView(
+                      padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
+                      children: [
+                        Card(
+                          child: Padding(
+                            padding: const EdgeInsets.all(16),
+                            child: Wrap(
+                              spacing: 12,
+                              runSpacing: 12,
+                              children: [
+                                _summaryChip(
+                                  'عدد الحركات',
+                                  '${summary['movementCount'] ?? 0}',
+                                ),
+                                _summaryChip(
+                                  'إجمالي السجل',
+                                  '${_num(summary['totalSyp']).toStringAsFixed(2)} ل.س',
+                                ),
+                                _summaryChip(
+                                  'إجمالي الدولار',
+                                  '${_num(summary['totalUsd']).toStringAsFixed(2)} USD',
+                                ),
+                                _summaryChip(
+                                  'آخر تحديث',
+                                  _timestamp(_snapshot?['updatedAt']),
+                                ),
+                              ],
                             ),
-                            _summaryChip(
-                              'إجمالي السجل',
-                              '${_num(summary['totalSyp']).toStringAsFixed(2)} ل.س',
-                            ),
-                            _summaryChip(
-                              'إجمالي الدولار',
-                              '${_num(summary['totalUsd']).toStringAsFixed(2)} USD',
-                            ),
-                            _summaryChip(
-                              'آخر تحديث',
-                              _timestamp(_snapshot?['updatedAt']),
-                            ),
-                          ],
+                          ),
                         ),
-                      ),
+                        for (final entry in _sectionNames.entries)
+                          _sectionCard(
+                              entry.key, entry.value, sections[entry.key]),
+                      ],
                     ),
-                    for (final entry in _sectionNames.entries)
-                      _sectionCard(entry.key, entry.value, sections[entry.key]),
-                  ],
-                ),
         ),
       ],
     );
@@ -206,8 +188,7 @@ class _DailyReportScreenState extends ConsumerState<DailyReportScreen> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(title,
-                style: const TextStyle(
-                    color: Color(0xff526579), fontSize: 12)),
+                style: const TextStyle(color: Color(0xff526579), fontSize: 12)),
             const SizedBox(height: 4),
             Text(value,
                 style: const TextStyle(
@@ -222,18 +203,23 @@ class _DailyReportScreenState extends ConsumerState<DailyReportScreen> {
     List<Map<String, Object?>>? rows,
   ) {
     final data = rows ?? const [];
-    double total = 0;
-    for (final row in data) total += _num(row['amount']);
+    final totals = <String, double>{'SYP': 0, 'USD': 0};
+    for (final row in data) {
+      final currency = '${row['currency'] ?? ''}';
+      if (totals.containsKey(currency)) {
+        totals[currency] = totals[currency]! + _num(row['amount']);
+      }
+    }
     return Card(
       margin: const EdgeInsets.only(bottom: 10),
       child: Theme(
         data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
         child: ExpansionTile(
           initiallyExpanded: data.isNotEmpty,
-          title: Text(title,
-              style: const TextStyle(fontWeight: FontWeight.w800)),
+          title:
+              Text(title, style: const TextStyle(fontWeight: FontWeight.w800)),
           subtitle: Text(
-            '${data.length} حركة • الإجمالي: ${total.toStringAsFixed(2)}',
+            '${data.length} حركة • ${totals['SYP']!.toStringAsFixed(2)} ل.س • ${totals['USD']!.toStringAsFixed(2)} \$',
             style: const TextStyle(color: Color(0xff526579)),
           ),
           children: data.isEmpty
@@ -244,16 +230,16 @@ class _DailyReportScreenState extends ConsumerState<DailyReportScreen> {
                   )
                 ]
               : data.map((row) {
-                    final cashbox = switch ('${row['cashbox'] ?? ''}') {
-                      'GENERAL_SYP' || 'GENERAL_USD' => 'الصندوق العام',
-                      'SHAM_SYP' || 'SHAM_USD' || 'SHAM_CASH' => 'شام كاش',
-                      '' => '',
-                      final code => code,
-                    };
-                    final cashboxMeta = cashbox.isEmpty
-                        ? ''
-                        : ' • الصندوق: $cashbox (${row['cashbox']})';
-                    return ListTile(
+                  final cashbox = switch ('${row['cashbox'] ?? ''}') {
+                    'GENERAL_SYP' || 'GENERAL_USD' => 'الصندوق العام',
+                    'SHAM_SYP' || 'SHAM_USD' || 'SHAM_CASH' => 'شام كاش',
+                    '' => '',
+                    final code => code,
+                  };
+                  final cashboxMeta = cashbox.isEmpty
+                      ? ''
+                      : ' • الصندوق: $cashbox (${row['cashbox']})';
+                  return ListTile(
                     dense: true,
                     title: Text('${row['type'] ?? ''}'
                         '${row['party'] == null || '${row['party']}'.isEmpty ? '' : ' • ${row['party']}'}'),
@@ -275,12 +261,13 @@ class _DailyReportScreenState extends ConsumerState<DailyReportScreen> {
     'receipts': 'سندات القبض',
     'payments': 'سندات الدفع',
     'salesInvoices': 'فواتير البيع',
-    'generalInvoices': 'الفواتير العامة',
+    'purchases': 'فواتير الشراء',
+    'returns': 'المرتجعات',
+    'allowances': 'السمح الممنوح والمكتسب',
     'mtnInvoices': 'فواتير MTN',
     'mtnRegular': 'حركات MTN العادي',
     'mtnReturns': 'مرتجعات MTN',
     'mtnExpenses': 'مصاريف MTN',
-    'otherInvoices': 'سائر الفواتير والحركات',
     'expenses': 'المصاريف',
     'revenues': 'الإيرادات',
     'cashMovements': 'حركات الصندوق',
@@ -288,6 +275,5 @@ class _DailyReportScreenState extends ConsumerState<DailyReportScreen> {
     'warehouseTransfers': 'نقل المستودعات',
     'shifts': 'الورديات وحركاتها',
     'cashboxes': 'ملخص الصناديق',
-    'accounts': 'ملخص الحسابات',
   };
 }

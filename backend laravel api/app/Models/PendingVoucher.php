@@ -5,6 +5,7 @@ namespace App\Models;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Validation\ValidationException;
+use Ramsey\Uuid\Uuid;
 
 class PendingVoucher extends Model
 {
@@ -16,6 +17,28 @@ class PendingVoucher extends Model
     public const STATUS_PENDING = 'pending';
     public const STATUS_APPROVED = 'approved';
     public const STATUS_REJECTED = 'rejected';
+
+    /** Post cash allowances only after approval, using the same source UUID on retries. */
+    public function postAllowanceWallet(): void
+    {
+        if (! in_array($this->type, ['allowance_granted', 'allowance_received'], true)) return;
+        $uuid = Uuid::uuid5(Uuid::NAMESPACE_URL, $this->uuid . ':wallet:' . $this->account_id . ':' . ($this->shift_id ?? 'none'))->toString();
+        if ($this->approval_status !== self::STATUS_APPROVED || $this->settlement_mode !== 'cash') {
+            WorkerWalletEntry::where('uuid', $uuid)->delete();
+            return;
+        }
+        if (! in_array($this->cashbox, ['GENERAL_SYP','GENERAL_USD','SHAM_SYP','SHAM_USD'], true)
+            || ! str_ends_with($this->cashbox, '_' . $this->currency)) {
+            throw ValidationException::withMessages(['cashbox' => 'اختر صندوقاً بعملة السمح.']);
+        }
+        WorkerWalletEntry::updateOrCreate(['uuid' => $uuid], [
+            'account_id' => $this->account_id, 'shift_id' => $this->shift_id,
+            'cashbox_code' => $this->cashbox, 'currency' => $this->currency,
+            'amount' => abs((float) $this->amount) * ($this->type === 'allowance_received' ? 1 : -1),
+            'kind' => 'voucher_' . $this->type, 'reference' => $this->uuid,
+            'memo' => $this->notes, 'occurred_at' => $this->voucher_date ?? now(),
+        ]);
+    }
 
     protected $fillable = [
         'uuid',

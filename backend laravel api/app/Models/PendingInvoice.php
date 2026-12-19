@@ -81,23 +81,20 @@ class PendingInvoice extends Model
         if ($this->shift_id && Shift::find($this->shift_id)?->settlement_status === 'settled') {
             throw ValidationException::withMessages(['shift' => 'تم تحويل محفظة الوردية مسبقاً.']);
         }
-        $payments = $this->payments;
-        if ($payments->isEmpty()) {
-            $payments = collect([(object) [
-                'cashbox_code' => $this->cashbox ?: 'GENERAL_' . $this->currency,
-                'currency' => $this->currency, 'amount' => $this->total_amount,
-            ]]);
+        $box = $this->cashbox ?: 'GENERAL_' . $this->currency;
+        if (! in_array($box, ['GENERAL_SYP', 'GENERAL_USD', 'SHAM_SYP', 'SHAM_USD'], true)
+            || ! str_ends_with($box, '_' . $this->currency)
+            || $this->payments->contains(fn ($p) => $p->cashbox_code !== $box || $p->currency !== $this->currency)) {
+            throw ValidationException::withMessages(['cashbox' => 'اختر صندوقاً واحداً بعملة المرتجع.']);
         }
-        foreach ($payments as $index => $payment) {
-            $uuid = Uuid::uuid5(Uuid::NAMESPACE_URL, $this->uuid . ':pay:' . $index . ':' . $this->account_id . ':' . ($this->shift_id ?? 'none'))->toString();
-            WorkerWalletEntry::firstOrCreate(['uuid' => $uuid], [
+        $uuid = Uuid::uuid5(Uuid::NAMESPACE_URL, $this->uuid . ':pay:0:' . $this->account_id . ':' . ($this->shift_id ?? 'none'))->toString();
+        WorkerWalletEntry::updateOrCreate(['uuid' => $uuid], [
                 'account_id' => $this->account_id, 'shift_id' => $this->shift_id,
-                'cashbox_code' => $payment->cashbox_code, 'currency' => $payment->currency,
-                'amount' => (float) $payment->amount * ($this->type === self::TYPE_SALE_RETURN ? -1 : 1),
+                'cashbox_code' => $box, 'currency' => $this->currency,
+                'amount' => (float) $this->total_amount * ($this->type === self::TYPE_SALE_RETURN ? -1 : 1),
                 'kind' => 'invoice_' . $this->type, 'reference' => $this->uuid,
                 'memo' => 'تسوية مرتجع', 'occurred_at' => $this->invoice_date ?? now(),
-            ]);
-        }
+        ]);
     }
 
     protected function casts(): array

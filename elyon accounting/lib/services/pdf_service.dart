@@ -2279,12 +2279,13 @@ class PdfService {
       'receipts': 'سندات القبض',
       'payments': 'سندات الدفع',
       'salesInvoices': 'فواتير البيع',
-      'generalInvoices': 'الفواتير العامة',
+      'purchases': 'فواتير الشراء',
+      'returns': 'المرتجعات',
+      'allowances': 'السمح الممنوح والمكتسب',
       'mtnInvoices': 'فواتير MTN',
       'mtnRegular': 'حركات MTN العادي',
       'mtnReturns': 'مرتجعات MTN',
       'mtnExpenses': 'مصاريف MTN',
-      'otherInvoices': 'سائر الفواتير والحركات',
       'expenses': 'المصاريف',
       'revenues': 'الإيرادات',
       'cashMovements': 'حركات الصندوق',
@@ -2292,12 +2293,14 @@ class PdfService {
       'warehouseTransfers': 'نقل المستودعات',
       'shifts': 'الورديات وحركاتها',
       'cashboxes': 'ملخص الصناديق',
-      'accounts': 'ملخص الحسابات',
     };
 
-    double safeNum(Object? value) => value is num
-        ? value.toDouble()
-        : double.tryParse('${value ?? ''}'.replaceAll(',', '').trim()) ?? 0;
+    double safeNum(Object? value) {
+      final n = value is num
+          ? value
+          : num.tryParse('${value ?? ''}'.replaceAll(',', '').trim());
+      return n != null && n.isFinite ? n.toDouble() : 0;
+    }
 
     pw.Widget tableFor(List<Map<String, Object?>> rows) {
       final tableRows = <pw.TableRow>[
@@ -2435,8 +2438,13 @@ class PdfService {
               .map((row) => Map<String, Object?>.from(row))
               .toList()
           : <Map<String, Object?>>[];
-      double total = 0;
-      for (final row in rows) total += safeNum(row['amount']);
+      final totals = <String, double>{'SYP': 0, 'USD': 0};
+      for (final row in rows) {
+        final currency = '${row['currency'] ?? ''}';
+        if (totals.containsKey(currency)) {
+          totals[currency] = totals[currency]! + safeNum(row['amount']);
+        }
+      }
       widgets.add(pw.Directionality(
         textDirection: pw.TextDirection.rtl,
         child: pw.Column(
@@ -2453,7 +2461,7 @@ class PdfService {
                   pw.Text(entry.value,
                       style: _ts(font, size: 11.5, color: _navy, bold: true)),
                   pw.Text(
-                    '${rows.length} حركة • ${total.toStringAsFixed(2)}',
+                    '${rows.length} حركة • ${totals['SYP']!.toStringAsFixed(2)} ل.س • ${totals['USD']!.toStringAsFixed(2)} USD',
                     style: _ts(font, size: 8.5, color: _muted, bold: true),
                   ),
                 ],

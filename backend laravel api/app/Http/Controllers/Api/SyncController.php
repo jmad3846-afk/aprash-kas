@@ -905,7 +905,7 @@ class SyncController extends Controller
                             abs((float) $voucher->amount) * $voucherSign, $voucher->voucher_date ?? now(), $sourceCreatedAt,
                         );
                     }
-                    if (($user->isWorker() || $user->isStation()) && $voucher->cashbox &&
+                    if (! $allowance && ($user->isWorker() || $user->isStation()) && $voucher->cashbox &&
                         ! in_array($voucher->expense_mode, ['inventory', 'mtn_balance'], true)) {
                         $walletDirection = in_array($voucher->type, ['income', 'receipt', 'allowance_received'], true) ? 1.0 : -1.0;
                         $ledgerUuid = Uuid::uuid5(Uuid::NAMESPACE_URL, $voucher->uuid . ':wallet:' . $accountId . ':' . ($voucher->shift_id ?? 'none'))->toString();

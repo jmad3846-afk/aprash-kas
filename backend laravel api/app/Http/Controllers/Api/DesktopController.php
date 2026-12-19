@@ -758,7 +758,8 @@ class DesktopController extends Controller
                             $settled = WorkerWalletEntry::where('uuid', $settlementUuid)->first();
                             if (! $settled) {
                                 $balance = (float) WorkerWalletEntry::where('account_id', $shift->account_id)
-                                    ->where('shift_id', $shift->id)->where('cashbox_code', $code)->where('currency', $currency)->sum('amount');
+                                    ->where('shift_id', $shift->id)->where('cashbox_code', $code)->where('currency', $currency)
+                                    ->whereNotIn('kind', ['invoice_sale_return','invoice_purchase_return','voucher_allowance_granted','voucher_allowance_received','shift_settlement'])->sum('amount');
                                 $settled = WorkerWalletEntry::create([
                                     'uuid' => $settlementUuid, 'account_id' => $shift->account_id, 'shift_id' => $shift->id,
                                     'cashbox_code' => $code, 'currency' => $currency, 'amount' => -$balance,
@@ -844,6 +845,7 @@ class DesktopController extends Controller
                     'approved_at' => now(),
                 ]));
                 AllowanceValues::record($voucher);
+                $voucher->postAllowanceWallet();
             }
             return $voucher->fresh(['party', 'account', 'approver']);
         });
@@ -897,6 +899,7 @@ class DesktopController extends Controller
                             ? $row->inventoryApprovalValues() : [];
                         $row->update(array_merge($values, ['approval_status' => $status, 'approved_by' => $approverId, 'approved_at' => now()]));
                         AllowanceValues::record($row);
+                        if ($type === 'voucher') $row->postAllowanceWallet();
                     }
                     continue;
                 }
@@ -928,7 +931,7 @@ class DesktopController extends Controller
                                 $uuid = Uuid::uuid5(Uuid::NAMESPACE_URL, $row->uuid . ':settle:' . $code . ':' . $row->account_id)->toString();
                                 $balance = (float) WorkerWalletEntry::where('account_id', $row->account_id)
                                     ->where('shift_id', $row->id)->where('cashbox_code', $code)->where('currency', $currency)
-                                    ->where('kind', '!=', 'shift_settlement')->sum('amount');
+                                    ->whereNotIn('kind', ['invoice_sale_return','invoice_purchase_return','voucher_allowance_granted','voucher_allowance_received','shift_settlement'])->sum('amount');
                                 WorkerWalletEntry::firstOrCreate(['uuid' => $uuid], [
                                     'account_id' => $row->account_id, 'shift_id' => $row->id,
                                     'cashbox_code' => $code, 'currency' => $currency, 'amount' => -$balance,
