@@ -140,8 +140,6 @@ class _OnlineSyncScreenState extends ConsumerState<OnlineSyncScreen> {
         .map((row) => '${row['uuid'] ?? ''}'.trim())
         .where((uuid) => uuid.isNotEmpty)
         .toSet();
-    if (archivedIds.isEmpty && archivedUuids.isEmpty) return accounts;
-
     return accounts.map((rawAccount) {
       final account = Map<String, dynamic>.from(rawAccount);
       final allShifts = (account['shifts'] as List? ?? const [])
@@ -153,7 +151,45 @@ class _OnlineSyncScreenState extends ConsumerState<OnlineSyncScreen> {
         if (uuid.isNotEmpty) return archivedUuids.contains(uuid);
         return archivedIds.contains(_asInt(shift['id']));
       }
+      final archived = allShifts.where(isArchived).toList();
+      final archivedUuidsForAccount = <String>{
+        ...archived.map((shift) => '${shift['shift_uuid'] ?? shift['client_uuid'] ?? shift['uuid'] ?? ''}'.trim()),
+        ...archivedUuids,
+      }
+          .where((uuid) => uuid.isNotEmpty)
+          .toSet();
+      final archivedServerIdsForAccount = <int>{
+        ...archived.map((shift) => _asInt(shift['id'])).whereType<int>(),
+        ...archivedIds,
+      }
+          .whereType<int>()
+          .toSet();
+      // Archived shift movements are kept in the API response for audit and
+      // archive details, but no longer belong in the approval queue.
+      bool belongsToArchivedShift(Map<String, dynamic> row) {
+        final shiftUuid = '${row['shift_uuid'] ?? ''}'.trim();
+        if (shiftUuid.isNotEmpty) {
+          return archivedUuidsForAccount.contains(shiftUuid);
+        }
+        final shiftId = _asInt(row['shift_id']);
+        return shiftId != null && archivedServerIdsForAccount.contains(shiftId);
+      }
       account['shifts'] = allShifts.where((shift) => !isArchived(shift)).toList();
+      account['invoices'] = (account['invoices'] as List? ?? const [])
+          .whereType<Map>()
+          .map((row) => Map<String, dynamic>.from(row))
+          .where((row) => !belongsToArchivedShift(row))
+          .toList();
+      account['vouchers'] = (account['vouchers'] as List? ?? const [])
+          .whereType<Map>()
+          .map((row) => Map<String, dynamic>.from(row))
+          .where((row) => !belongsToArchivedShift(row))
+          .toList();
+      account['transfers'] = (account['transfers'] as List? ?? const [])
+          .whereType<Map>()
+          .map((row) => Map<String, dynamic>.from(row))
+          .where((row) => !belongsToArchivedShift(row))
+          .toList();
       return account;
     }).toList();
   }
@@ -343,6 +379,7 @@ class _OnlineSyncScreenState extends ConsumerState<OnlineSyncScreen> {
     final id = _asInt(shift['id']) ?? 0;
     final key = _shiftBusyKey(shift);
     final isStartRequest = _shiftRequestType(shift) == 'start';
+    final archivedShiftUuid = '${shift['shift_uuid'] ?? shift['client_uuid'] ?? shift['uuid'] ?? ''}'.trim();
     final confirmed = await _confirm(
       title: isStartRequest
           ? 'موافقة على بدء الوردية'
@@ -407,6 +444,22 @@ class _OnlineSyncScreenState extends ConsumerState<OnlineSyncScreen> {
         msg = await _sync.approveShift(shift);
       }
       if (!mounted) return;
+      if (!isStartRequest && msg.contains('أرشفتها')) {
+        setState(() {
+          for (final account in _accounts) {
+            account['shifts'] = (account['shifts'] as List? ?? const [])
+                .whereType<Map>()
+                .where((row) => '${row['shift_uuid'] ?? row['client_uuid'] ?? row['uuid'] ?? ''}'.trim() != archivedShiftUuid)
+                .toList();
+            for (final key in ['invoices', 'vouchers', 'transfers']) {
+              account[key] = (account[key] as List? ?? const [])
+                  .whereType<Map>()
+                  .where((row) => '${row['shift_uuid'] ?? ''}'.trim() != archivedShiftUuid && _asInt(row['shift_id']) != id)
+                  .toList();
+            }
+          }
+        });
+      }
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
       await _loadPending();
     } on SyncApiException catch (e) {
