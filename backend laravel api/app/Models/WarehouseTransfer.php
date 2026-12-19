@@ -8,9 +8,14 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 class WarehouseTransfer extends Model
 {
     protected $fillable = [
-        'uuid', 'account_id', 'shift_id', 'from_warehouse_id',
+        'uuid', 'client_uuid', 'account_id', 'shift_id', 'from_warehouse_id',
         'to_warehouse_id', 'quantity', 'approval_status', 'occurred_at', 'notes',
     ];
+
+    protected static function booted(): void
+    {
+        static::creating(fn (WarehouseTransfer $transfer) => $transfer->client_uuid = $transfer->uuid);
+    }
 
     protected function casts(): array
     {

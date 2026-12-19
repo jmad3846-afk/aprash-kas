@@ -17,6 +17,7 @@ class Shift extends Model
 
     protected $fillable = [
         'uuid',
+        'client_uuid',
         'account_id',
         'vehicle_id',
         'vehicle_name',
@@ -44,6 +45,11 @@ class Shift extends Model
         'approved_by',
         'approved_at',
     ];
+
+    protected static function booted(): void
+    {
+        static::creating(fn (Shift $shift) => $shift->client_uuid = $shift->uuid);
+    }
 
     protected function casts(): array
     {

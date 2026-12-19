@@ -17,7 +17,7 @@ num? _databaseNum(Object? value) {
 class AppDatabase extends _$AppDatabase {
   AppDatabase() : super(driftDatabase(name: 'elyon_accounting'));
   @override
-  int get schemaVersion => 47;
+  int get schemaVersion => 48;
   late final WarehouseRepository warehouses = WarehouseRepository(this);
 
   @override
@@ -76,6 +76,7 @@ class AppDatabase extends _$AppDatabase {
               "INSERT OR IGNORE INTO mtn_revenue_categories(name) VALUES('إيراد مخزون')");
           await customStatement(
               'CREATE TABLE IF NOT EXISTS sync_approved_movements(id INTEGER PRIMARY KEY AUTOINCREMENT,server_type TEXT NOT NULL,server_id INTEGER NOT NULL,local_kind TEXT,local_id INTEGER,confirmed INTEGER NOT NULL DEFAULT 0,notes TEXT,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,UNIQUE(server_type,server_id))');
+          await customStatement('ALTER TABLE sync_approved_movements ADD COLUMN client_uuid TEXT');
           await customStatement(
               'CREATE TABLE IF NOT EXISTS warehouse_product_prices(warehouse_id INTEGER NOT NULL REFERENCES warehouses(id),product_id INTEGER NOT NULL REFERENCES products(id),sale_syp REAL NOT NULL DEFAULT 0,sale_usd REAL NOT NULL DEFAULT 0,cost_syp REAL NOT NULL DEFAULT 0,cost_usd REAL NOT NULL DEFAULT 0,PRIMARY KEY(warehouse_id,product_id))');
           await customStatement(
@@ -111,6 +112,7 @@ class AppDatabase extends _$AppDatabase {
           await _createWarehouseJournal();
           await _createSyncIdentity();
           await _createInvoiceIdentity();
+          await _createSourceIdentity();
         },
         onUpgrade: (m, from, to) async {
           Future<void> addColumnIfMissing(
@@ -313,6 +315,7 @@ class AppDatabase extends _$AppDatabase {
           if (from < 15) {
             await customStatement(
                 'CREATE TABLE IF NOT EXISTS sync_approved_movements(id INTEGER PRIMARY KEY AUTOINCREMENT,server_type TEXT NOT NULL,server_id INTEGER NOT NULL,local_kind TEXT,local_id INTEGER,confirmed INTEGER NOT NULL DEFAULT 0,notes TEXT,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,UNIQUE(server_type,server_id))');
+            await addColumnIfMissing('sync_approved_movements', 'client_uuid', 'TEXT');
           }
           if (from < 16) {
             await customStatement(
@@ -636,6 +639,7 @@ class AppDatabase extends _$AppDatabase {
           if (from < 45) await _createWarehouseJournal();
           if (from < 46) await _createSyncIdentity();
           if (from < 47) await _createInvoiceIdentity();
+          if (from < 48) await _createSourceIdentity();
         },
       );
 
@@ -677,6 +681,18 @@ class AppDatabase extends _$AppDatabase {
       '-4'||substr(lower(hex(randomblob(2))),2)||'-'||substr('89ab',abs(random()%4)+1,1)||
       substr(lower(hex(randomblob(2))),2)||'-'||lower(hex(randomblob(6))) WHERE id=NEW.id;
       END''');
+  }
+
+  Future<void> _createSourceIdentity() async {
+    for (final table in ['vouchers', 'expenses', 'revenues', 'cash_movements']) {
+      await customStatement('ALTER TABLE $table ADD COLUMN client_uuid TEXT');
+      final records = await rows('SELECT id FROM $table WHERE client_uuid IS NULL');
+      for (final record in records) {
+        await customStatement('UPDATE $table SET client_uuid=? WHERE id=?',
+            [WarehouseRepository.newUuid(), record['id']]);
+      }
+      await customStatement('CREATE UNIQUE INDEX ${table}_client_uuid ON $table(client_uuid)');
+    }
   }
 
   Future<void> _createReportMetadata() async {
@@ -3113,10 +3129,8 @@ class AppDatabase extends _$AppDatabase {
           [Variable(serverType), Variable(clientUuid)]);
       return result.isNotEmpty;
     }
-    final result = await rows(
-      'SELECT id FROM sync_approved_movements WHERE server_type=? AND server_id=?',
-      [Variable(serverType), Variable(serverId)],
-    );
+    final result = await rows('SELECT id FROM sync_approved_movements WHERE server_type=? AND client_uuid=?',
+      [Variable(serverType), Variable('legacy:$serverId')]);
     return result.isNotEmpty;
   }
 
@@ -3187,9 +3201,9 @@ class AppDatabase extends _$AppDatabase {
         [Variable(serverId), Variable(status)],
       );
 
-  Future<void> markSyncConfirmed(String serverType, int serverId) async => exec(
-        'UPDATE sync_approved_movements SET confirmed=1 WHERE server_type=? AND server_id=?',
-        [Variable(serverType), Variable(serverId)],
+  Future<void> markSyncConfirmed(String serverType, int serverId, {String? clientUuid}) async => exec(
+        'UPDATE sync_approved_movements SET confirmed=1 WHERE server_type=? AND ${clientUuid == null ? 'server_id' : 'client_uuid'}=?',
+        [Variable(serverType), if (clientUuid == null) Variable(serverId) else Variable(clientUuid)],
       );
 
   Future<List<Map<String, Object?>>> unconfirmedSyncRecords() => rows(

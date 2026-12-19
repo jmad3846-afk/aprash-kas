@@ -9,10 +9,13 @@ return new class extends Migration {
     public function up(): void
     {
         Schema::table('pending_invoices', function (Blueprint $table) {
-            $table->uuid('client_uuid')->nullable()->unique();
+            $table->uuid('client_uuid')->nullable();
             $table->boolean('stock_deducted')->default(false);
         });
-        DB::table('pending_invoices')->update(['client_uuid' => DB::raw('uuid')]);
+        DB::table('pending_invoices')->whereNull('client_uuid')->update(['client_uuid' => DB::raw('uuid')]);
+        Schema::table('pending_invoices', function (Blueprint $table) {
+            $table->unique('client_uuid');
+        });
         DB::table('pending_invoices')->where('approval_status', '!=', 'rejected')
             ->whereIn('type', ['sale', 'mtn_sale', 'purchase_return'])
             ->update(['stock_deducted' => true]);

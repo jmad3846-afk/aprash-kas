@@ -42,6 +42,7 @@ class PendingVoucher extends Model
 
     protected $fillable = [
         'uuid',
+        'client_uuid',
         'type',
         'expense_mode',
         'account_id',
@@ -63,6 +64,11 @@ class PendingVoucher extends Model
         'approved_by',
         'approved_at',
     ];
+
+    protected static function booted(): void
+    {
+        static::creating(fn (PendingVoucher $voucher) => $voucher->client_uuid = $voucher->uuid);
+    }
 
     protected function casts(): array
     {

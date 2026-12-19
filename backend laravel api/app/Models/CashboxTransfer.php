@@ -16,6 +16,7 @@ class CashboxTransfer extends Model
 
     protected $fillable = [
         'uuid',
+        'client_uuid',
         'account_id',
         'shift_id',
         'transfer_type',
@@ -28,6 +29,11 @@ class CashboxTransfer extends Model
         'approved_by',
         'approved_at',
     ];
+
+    protected static function booted(): void
+    {
+        static::creating(fn (CashboxTransfer $transfer) => $transfer->client_uuid = $transfer->uuid);
+    }
 
     protected function casts(): array
     {

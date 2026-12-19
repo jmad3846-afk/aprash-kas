@@ -359,7 +359,7 @@ class SyncService {
           await db.exec('UPDATE sync_approved_movements SET confirmed=1 WHERE server_type=? AND client_uuid=?',
               [Variable(type), Variable(uuid!)]);
         } else {
-          await db.markSyncConfirmed(type, id);
+          await db.markSyncConfirmed(type, id, clientUuid: uuid);
         }
         if (type == 'shift') {
           await db.exec(
@@ -396,7 +396,7 @@ class SyncService {
         await _storeApprovedValue(serverType, serverId, invoice['total_amount'], invoice['currency'], source: invoice);
       }
       await db.clearPendingServerEdit(serverType, serverId);
-      return 'الفاتورة مُدخلة مسبقاً — تم تأكيد السيرفر.';
+      return 'تمت مطابقة الفاتورة بمعرفها الثابت وتأكيدها.';
     }
     final approved = await _ensureRemoteApproved(serverType, serverId, invoice['approval_status'], clientUuid: clientUuid);
     invoice = {...invoice, ...approved};
@@ -663,16 +663,18 @@ class SyncService {
     final serverId = _integer(voucher['id']);
     if (serverId == null) throw SyncApiException('معرّف السند غير صالح.');
     final serverType = 'voucher';
+    final clientUuid = (voucher['client_uuid'] ?? voucher['uuid'])?.toString();
+    if (clientUuid == null || clientUuid.isEmpty) throw SyncApiException('معرّف السند غير متاح.');
 
-    if (await db.syncRecordExists(serverType, serverId)) {
-      await _confirmWithServer(serverType, serverId);
+    if (await db.syncRecordExists(serverType, serverId, clientUuid: clientUuid)) {
+      await _confirmWithServer(serverType, serverId, clientUuid: clientUuid);
       if (voucher['approval_status'] == 'approved') {
         await _storeApprovedValue(serverType, serverId, voucher['amount'], voucher['currency'], source: voucher);
       }
       await db.clearPendingServerEdit(serverType, serverId);
-      return 'السند مُدخل مسبقاً — تم تأكيد السيرفر.';
+      return 'تمت مطابقة السند بمعرفه الثابت وتأكيده.';
     }
-    final approved = await _ensureRemoteApproved(serverType, serverId, voucher['approval_status']);
+    final approved = await _ensureRemoteApproved(serverType, serverId, voucher['approval_status'], clientUuid: clientUuid);
     voucher = {...voucher, ...approved};
     final type = '${voucher['type']}';
     final accountInfo = voucher['account'] is Map
@@ -946,13 +948,15 @@ class SyncService {
     final serverId = _integer(shift['id']);
     if (serverId == null) throw SyncApiException('معرّف الوردية غير صالح.');
     final serverType = 'shift';
+    final clientUuid = (shift['client_uuid'] ?? shift['uuid'])?.toString();
+    if (clientUuid == null || clientUuid.isEmpty) throw SyncApiException('معرّف الوردية غير متاح.');
     await _importAutoApprovedWarehouseTransfers([
       {
         'shifts': [shift]
       },
     ]);
-    if (await db.syncRecordExists(serverType, serverId)) {
-      await _confirmWithServer(serverType, serverId);
+    if (await db.syncRecordExists(serverType, serverId, clientUuid: clientUuid)) {
+      await _confirmWithServer(serverType, serverId, clientUuid: clientUuid);
       await db.exec(
         "UPDATE shift_archives SET approval_status='approved', settlement_status='settled' WHERE server_id=?",
         [Variable(serverId)],
@@ -960,7 +964,7 @@ class SyncService {
       return 'الوردية مُدخلة مسبقاً — تم تأكيد السيرفر.';
     }
     final approvalResponse =
-        await api.approve(type: serverType, id: serverId, status: 'approved');
+        await api.approve(type: serverType, id: serverId, status: 'approved', clientUuid: clientUuid);
     final walletSettlement =
         (approvalResponse['wallet_settlement'] as List? ?? [])
             .whereType<Map>()
@@ -1111,6 +1115,7 @@ class SyncService {
       await db.recordSyncApproval(
         serverType: serverType,
         serverId: serverId,
+        clientUuid: clientUuid,
         localKind: 'shift_archive',
         localId: localId,
         notes: notes,
@@ -1284,8 +1289,10 @@ class SyncService {
     final serverId = _integer(transfer['id']);
     if (serverId == null) throw SyncApiException('معرّف المناقلة غير صالح.');
     final serverType = 'transfer';
-    if (await db.syncRecordExists(serverType, serverId)) {
-      await _confirmWithServer(serverType, serverId);
+    final clientUuid = (transfer['client_uuid'] ?? transfer['uuid'])?.toString();
+    if (clientUuid == null || clientUuid.isEmpty) throw SyncApiException('معرّف المناقلة غير متاح.');
+    if (await db.syncRecordExists(serverType, serverId, clientUuid: clientUuid)) {
+      await _confirmWithServer(serverType, serverId, clientUuid: clientUuid);
       return 'المناقلة مُدخلة مسبقاً — تم تأكيد السيرفر.';
     }
     final from = '${transfer['from_cashbox_code']}';
@@ -1334,6 +1341,7 @@ class SyncService {
       await db.recordSyncApproval(
         serverType: serverType,
         serverId: serverId,
+        clientUuid: clientUuid,
         localKind: 'transfer',
         localId: null,
         notes: notes,
@@ -1399,7 +1407,7 @@ class SyncService {
         await db.exec('UPDATE sync_approved_movements SET confirmed=1 WHERE server_type=? AND client_uuid=?',
             [Variable(type), Variable(clientUuid)]);
       } else {
-        await db.markSyncConfirmed(type, id);
+        await db.markSyncConfirmed(type, id, clientUuid: clientUuid);
       }
     } catch (e) {
       // الإدخال المحلي تم — التأكيد سيُعاد عند المزامنة التالية
