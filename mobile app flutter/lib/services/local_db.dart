@@ -1,4 +1,6 @@
 import 'dart:convert';
+import 'dart:async';
+import 'warehouse_repository.dart';
 
 import 'package:hive_ce_flutter/hive_ce_flutter.dart';
 
@@ -186,7 +188,10 @@ class LocalDb {
             : previous;
       }
     }
-    await _movements.put(movement.uuid, movement.toJson());
+    await _movements.put(movement.uuid, {
+      ...movement.toJson(),
+      'warehouse_movements': WarehouseRepository.journal(movement),
+    });
   }
 
   static Future<void> claimUnownedRecords(int accountId) async {
@@ -271,31 +276,43 @@ class LocalDb {
     return list;
   }
 
-  static Future<void> saveWarehouses(List<Warehouse> warehouses) async {
+  static Future<void> saveWarehouses(List<Warehouse> warehouses,
+      {List<String>? appliedUuids}) async {
     final box = Hive.box(warehousesBox);
-    final current = getWarehouses();
-    bool sameSnapshot() {
-      if (current.length != warehouses.length) return false;
-      final currentByKey = {
-        for (final warehouse in current)
-          warehouse.uniqueKey: jsonEncode(warehouse.toJson()),
-      };
-      for (final warehouse in warehouses) {
-        if (currentByKey[warehouse.uniqueKey] !=
-            jsonEncode(warehouse.toJson())) {
-          return false;
-        }
+    final next = <String, dynamic>{
+      for (final w in warehouses) w.id.toString(): {
+        ...w.toJson(),
+        if (appliedUuids != null) '_applied_uuids': appliedUuids,
+      },
+    };
+    final changed = <String, dynamic>{};
+    for (final entry in next.entries) {
+      if (jsonEncode(box.get(entry.key)) != jsonEncode(entry.value)) {
+        changed[entry.key] = entry.value;
       }
-      return true;
     }
-
-    if (sameSnapshot()) return;
-    await box.clear();
-    for (final w in warehouses) {
-      await box.put(w.id.toString(), w.toJson());
-    }
+    if (changed.isNotEmpty) await box.putAll(changed);
+    final removed = box.keys.where((key) => !next.containsKey(key)).toList();
+    if (removed.isNotEmpty) await box.deleteAll(removed);
   }
 
+  static Set<String>? warehouseAppliedUuids(Warehouse warehouse) {
+    final raw = Hive.box(warehousesBox).get(warehouse.id.toString());
+    if (raw is! Map || raw['_applied_uuids'] is! List) return null;
+    return (raw['_applied_uuids'] as List).whereType<String>().toSet();
+  }
+
+  static Stream<void> get warehouseChanges => Stream<void>.multi((controller) {
+    final subscriptions = [
+      for (final name in [warehousesBox, movementsBox, warehouseTransfersBox])
+        Hive.box(name).watch().listen((_) => controller.add(null)),
+    ];
+    controller.onCancel = () async {
+      for (final subscription in subscriptions) {
+        await subscription.cancel();
+      }
+    };
+  });
   static List<WarehouseTransfer> getWarehouseTransfers() =>
       Hive.box(warehouseTransfersBox).values
           .map(
@@ -307,7 +324,10 @@ class LocalDb {
         ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
 
   static Future<void> saveWarehouseTransfer(WarehouseTransfer transfer) =>
-      Hive.box(warehouseTransfersBox).put(transfer.uuid, transfer.toJson());
+      Hive.box(warehouseTransfersBox).put(transfer.uuid, {
+        ...transfer.toJson(),
+        'warehouse_movements': WarehouseRepository.transferJournal(transfer),
+      });
 
   static Future<void> removeWarehouseTransfer(String uuid) =>
       Hive.box(warehouseTransfersBox).delete(uuid);
@@ -358,63 +378,9 @@ class LocalDb {
 
   /// المتاح محلياً = أحدث كمية محسوبة من الخادم (وتشمل الحركات المرفوعة
   /// غير المعتمدة) + تأثير الحركات المحلية التي لم تصل إلى الخادم بعد.
-  static double availableWarehouseQuantity(
-    Warehouse warehouse, {
-    String? excludingMovementUuid,
-  }) {
-    final cached = getWarehouses().where(
-      (row) => row.uniqueKey == warehouse.uniqueKey,
-    );
-    var quantity = cached.isEmpty ? warehouse.quantity : cached.first.quantity;
-    if (!quantity.isFinite) quantity = 0;
-    bool belongsToWarehouse(Object? rawId) {
-      final key = rawId?.toString().trim();
-      if (key == null || key.isEmpty) return false;
-      return key == warehouse.id.toString() ||
-          key == warehouse.uniqueKey ||
-          key == warehouse.externalId;
-    }
-
-    for (final movement in getMovements()) {
-      if (movement.uuid == excludingMovementUuid ||
-          movement.syncStatus != Movement.statusPending ||
-          !movement.quantity.isFinite)
-        continue;
-      if (movement.type == 'expense' && movement.expenseMode == 'inventory') {
-        if (belongsToWarehouse(movement.warehouseId)) {
-          quantity -= movement.quantity;
-        }
-        continue;
-      }
-      if (!movement.isInvoice) continue;
-      final direction = switch (movement.type) {
-        'sale' || 'mtn_sale' || 'purchase_return' => -1.0,
-        'purchase' || 'sale_return' || 'mtn_return' => 1.0,
-        _ => 0.0,
-      };
-      if (direction == 0) continue;
-      for (final item in movement.items) {
-        final itemWarehouseId =
-            item.warehouseExternalId ?? movement.warehouseId;
-        if (belongsToWarehouse(itemWarehouseId) && item.quantity.isFinite) {
-          quantity += direction * item.quantity;
-        }
-      }
-    }
-    for (final transfer in getWarehouseTransfers().where(
-      (row) => row.syncStatus == WarehouseTransfer.statusPending,
-    )) {
-      if (!transfer.quantity.isFinite || transfer.quantity <= 0) continue;
-      if (belongsToWarehouse(transfer.fromWarehouseId)) {
-        quantity -= transfer.quantity;
-      }
-      if (belongsToWarehouse(transfer.toWarehouseId)) {
-        quantity += transfer.quantity;
-      }
-    }
-    return quantity.isFinite ? quantity : 0;
-  }
-
+  static double availableWarehouseQuantity(Warehouse warehouse,
+      {String? excludingMovementUuid}) =>
+      WarehouseRepository.available(warehouse, excludingMovementUuid: excludingMovementUuid);
   // ---------- Cashboxes ----------
 
   static List<Cashbox> getCashboxes() {

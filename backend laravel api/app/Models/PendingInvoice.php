@@ -24,6 +24,8 @@ class PendingInvoice extends Model
 
     protected $fillable = [
         'uuid',
+        'client_uuid',
+        'stock_deducted',
         'type',
         'payment_type',
         'settlement_type',
@@ -47,6 +49,14 @@ class PendingInvoice extends Model
         'approved_by',
         'approved_at',
     ];
+
+    protected static function booted(): void
+    {
+        static::creating(function (PendingInvoice $invoice) {
+            $invoice->client_uuid = $invoice->uuid;
+            $invoice->stock_deducted = in_array($invoice->type, ['sale', 'mtn_sale', 'purchase_return'], true);
+        });
+    }
 
     public static function returnSettlement(array $data, string $type, int $accountId): array
     {

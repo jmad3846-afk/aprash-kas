@@ -42,7 +42,8 @@ class SyncController extends Controller
         // Serve the shared live warehouse quantity: opening stock, the Desktop
         // snapshot, and all non-rejected server movements. The unified service
         // excludes records already represented by Desktop's applied IDs.
-        $unifiedWarehouses = collect($balances->calculate(includeUnapproved: true)['warehouses'] ?? [])
+        $liveBalances = $balances->calculate(includeUnapproved: true);
+        $unifiedWarehouses = collect($liveBalances['warehouses'] ?? [])
             ->keyBy(fn ($row) => (string) ($row['external_id'] ?? ''));
         $warehouses = Warehouse::where('is_active', true)
             ->with(['prices' => function ($query) {
@@ -88,6 +89,7 @@ class SyncController extends Controller
                 'sale_price', 'purchase_price', 'sale_price_usd', 'purchase_price_usd',
             ]),
             'warehouses' => $warehouses,
+            'warehouse_applied_uuids' => $liveBalances['warehouse_applied_uuids'] ?? [],
             'cashboxes' => Cashbox::where('is_active', true)->orderBy('name')->get([
                 'id', 'external_id', 'code', 'name', 'currency', 'owner_type',
             ]),
@@ -106,7 +108,8 @@ class SyncController extends Controller
      */
     public function pullWarehouses(Request $request, UnifiedBalanceService $balances)
     {
-        $unifiedWarehouses = collect($balances->calculate(includeUnapproved: true)['warehouses'] ?? [])
+        $liveBalances = $balances->calculate(includeUnapproved: true);
+        $unifiedWarehouses = collect($liveBalances['warehouses'] ?? [])
             ->keyBy(fn ($row) => (string) ($row['external_id'] ?? ''));
         $warehouses = Warehouse::where('is_active', true)
             ->with(['prices' => function ($query) {
@@ -131,6 +134,7 @@ class SyncController extends Controller
 
         return response()->json([
             'warehouses' => $warehouses,
+            'warehouse_applied_uuids' => $liveBalances['warehouse_applied_uuids'] ?? [],
             'assigned_warehouse_ids' => $request->user()?->assigned_warehouse_ids ?? [],
             'synced_at' => now()->toIso8601String(),
         ]);
@@ -245,7 +249,7 @@ class SyncController extends Controller
                     'name' => $row['name'],
                     'type' => $row['type'] ?? ($warehouse?->type ?? 'مازوت'),
                     'is_active' => true,
-                    'quantity' => $row['quantity'] ?? ($warehouse?->quantity ?? 0),
+                    'quantity' => $warehouse ? $warehouse->quantity : ($row['quantity'] ?? 0),
                     'sale_price_syp' => $row['sale_price_syp'] ?? ($warehouse?->sale_price_syp ?? 0),
                     'sale_price_usd' => $row['sale_price_usd'] ?? ($warehouse?->sale_price_usd ?? 0),
                     'purchase_price_syp' => $row['purchase_price_syp'] ?? ($warehouse?->purchase_price_syp ?? 0),

@@ -12,9 +12,41 @@ class UnifiedBalanceService
         return $row ? json_decode($row->payload, true) : null;
     }
 
-    public function publishSnapshot(array $payload, int $userId): void
+    public function publishSnapshot(array $payload, int $userId): array
     {
-        DB::table('desktop_balance_snapshots')->updateOrInsert(
+        return DB::transaction(function () use ($payload, $userId) {
+            $existing = DB::table('desktop_balance_snapshots')
+                ->where('source_key', 'elyon-desktop-main')->lockForUpdate()->first();
+            $previous = $existing ? json_decode($existing->payload, true) : null;
+            if (! empty($previous['captured_at']) && ! empty($payload['captured_at']) &&
+                \Illuminate\Support\Carbon::parse($payload['captured_at'])->lte(
+                    \Illuminate\Support\Carbon::parse($previous['captured_at'])
+                )) return [];
+            $movements = $payload['warehouse_movements'] ?? [];
+            unset($payload['warehouse_movements']);
+            foreach ($movements as $movement) {
+                $existingMovement = DB::table('warehouse_movement_receipts')
+                    ->where('client_uuid', $movement['client_uuid'])->first();
+                if ($existingMovement) {
+                    foreach (['source_type', 'source_id', 'warehouse_external_id', 'product_external_id'] as $field) {
+                        if ($existingMovement->{$field} !== $movement[$field]) {
+                            throw \Illuminate\Validation\ValidationException::withMessages([
+                                'warehouse_movements' => 'معرف حركة المستودع مستخدم لحركة مختلفة.',
+                            ]);
+                        }
+                    }
+                    if ((float) $existingMovement->quantity_delta !== (float) $movement['quantity_delta']) {
+                        throw \Illuminate\Validation\ValidationException::withMessages([
+                            'warehouse_movements' => 'كمية حركة المستودع المرسلة سابقاً مختلفة.',
+                        ]);
+                    }
+                    continue;
+                }
+                DB::table('warehouse_movement_receipts')->insertOrIgnore($movement + [
+                    'created_at' => now(), 'updated_at' => now(),
+                ]);
+            }
+            DB::table('desktop_balance_snapshots')->updateOrInsert(
             ['source_key' => 'elyon-desktop-main'],
             [
                 'submitted_by' => $userId,
@@ -22,14 +54,17 @@ class UnifiedBalanceService
                 'updated_at' => now(),
                 'created_at' => now(),
             ]
-        );
+            );
+            return array_column($movements, 'client_uuid');
+        });
     }
 
     public function calculate(bool $includeUnapproved = false): array
     {
         $snapshot = $this->snapshotPayload() ?? [];
         $applied = collect($snapshot['applied_movement_ids'] ?? [])
-            ->mapWithKeys(fn ($row) => [($row['type'] ?? '') . ':' . ($row['id'] ?? '') => true]);
+            ->mapWithKeys(fn ($row) => [($row['type'] ?? '') . ':' .
+                (($row['type'] ?? '') === 'invoice' ? ($row['client_uuid'] ?? 'legacy:' . ($row['id'] ?? '')) : ($row['id'] ?? '')) => true]);
 
         // Desktop totals already include movements imported through its ledger.
         // The applied-ID set prevents adding those records again, whether the
@@ -66,7 +101,7 @@ class UnifiedBalanceService
             if (in_array($invoice->type, ['sale_return', 'purchase_return', 'mtn_sale', 'mtn_return'], true)) continue;
             // Mobile worker/station receipts stay in their account wallet until the shift settles.
             if (in_array($invoice->account_role, ['worker', 'distribution_driver', 'station'], true)) continue;
-            if ($applied->has('invoice:' . $invoice->id)) continue;
+            if ($applied->has('invoice:' . $invoice->client_uuid)) continue;
             $sign = match ($invoice->type) {
                 'sale', 'purchase_return' => 1.0,
                 'purchase', 'sale_return' => -1.0,
@@ -179,13 +214,13 @@ class UnifiedBalanceService
             ->leftJoin('items as it', 'it.id', '=', 'ii.item_id')
             ->where('pi.approval_status', '!=', 'rejected')
             ->when(! $includeUnapproved, fn ($query) => $query->where('pi.approval_status', 'approved'))
-            ->select('pi.id as invoice_id', 'pi.type', 'ii.quantity', 'ii.item_name', 'ii.item_id', 'ii.warehouse_external_id',
+            ->select('pi.id as invoice_id', 'pi.client_uuid', 'pi.type', 'ii.quantity', 'ii.item_name', 'ii.item_id', 'ii.warehouse_external_id',
                 'w.id as warehouse_id', 'w.external_id as warehouse_external', 'w.name as warehouse_name',
                 'it.external_id as item_external', 'it.name as reference_item_name', 'it.unit as reference_unit',
                 'it.purchase_price', 'it.purchase_price_usd', 'it.sale_price', 'it.sale_price_usd')
             ->get();
         foreach ($mobileItems as $line) {
-            if ($applied->has('invoice:' . $line->invoice_id)) continue;
+            if ($applied->has('invoice:' . $line->client_uuid)) continue;
             $warehouseKey = $line->warehouse_external ?: ($line->warehouse_id ? (string) $line->warehouse_id : (string) ($line->warehouse_external_id ?? ''));
             if ($warehouseKey === '') continue;
             $warehouses[$warehouseKey] ??= ['external_id' => $warehouseKey, 'name' => $line->warehouse_name ?: 'مستودع ' . $warehouseKey, 'type' => 'مازوت', 'items' => [], 'legacy_quantity' => 0.0, 'legacy_cost_syp' => 0.0, 'legacy_cost_usd' => 0.0, 'legacy_sale_syp' => 0.0, 'legacy_sale_usd' => 0.0, 'desktop_item_count' => 0, 'opening_stock_approved' => false];
@@ -323,6 +358,16 @@ class UnifiedBalanceService
             'cashboxes' => $cashRows,
             'cashbox_totals' => $cashTotals,
             'warehouses' => $warehouseRows,
+            'warehouse_applied_uuids' => array_values(array_unique(array_merge(
+                DB::table('pending_invoices')->where('approval_status', '!=', 'rejected')
+                    ->when(! $includeUnapproved, fn ($q) => $q->where('approval_status', 'approved'))->pluck('uuid')->all(),
+                DB::table('pending_vouchers')->where('type', 'expense')->where('expense_mode', 'inventory')
+                    ->where('approval_status', '!=', 'rejected')
+                    ->when(! $includeUnapproved, fn ($q) => $q->where('approval_status', 'approved'))->pluck('uuid')->all(),
+                DB::table('warehouse_transfers')
+                    ->whereIn('approval_status', ['auto-approved', 'approved'])
+                    ->pluck('uuid')->all(),
+            ))),
             'warehouse_totals' => $warehouseTotals,
             'fuel_totals' => $fuelTotals,
             'pending_mobile' => [

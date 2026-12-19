@@ -679,6 +679,7 @@ class DesktopController extends Controller
         $data = $request->validate([
             'type' => ['required', Rule::in(['invoice', 'voucher', 'shift', 'shift_start', 'transfer'])],
             'id' => ['required', 'integer'],
+            'client_uuid' => ['required_if:type,invoice', 'nullable', 'uuid'],
             'status' => ['required', Rule::in(['approved', 'rejected'])],
         ]);
 
@@ -686,7 +687,7 @@ class DesktopController extends Controller
 
         if ($data['type'] === 'invoice') {
             $invoice = DB::transaction(function () use ($data, $approverId) {
-                $invoice = PendingInvoice::whereKey($data['id'])->lockForUpdate()->firstOrFail();
+                $invoice = PendingInvoice::where('client_uuid', $data['client_uuid'])->lockForUpdate()->firstOrFail();
                 if ($invoice->approval_status !== PendingInvoice::STATUS_PENDING
                     && $invoice->approval_status !== $data['status']) {
                     abort(422, 'تمت معالجة الفاتورة بحالة مختلفة. حدّث القائمة قبل المحاولة.');
@@ -698,6 +699,7 @@ class DesktopController extends Controller
                     }
                     $invoice->update([
                         'approval_status' => $data['status'],
+                        'stock_deducted' => $data['status'] === 'approved' && $invoice->stock_deducted,
                         'approved_by' => $approverId,
                         'approved_at' => now(),
                     ]);
@@ -867,6 +869,8 @@ class DesktopController extends Controller
             'type' => ['required', Rule::in(['invoice', 'voucher', 'shift', 'shift_start', 'transfer'])],
             'ids' => ['required', 'array', 'min:1'],
             'ids.*' => ['integer'],
+            'client_uuids' => ['required_if:type,invoice', 'array'],
+            'client_uuids.*' => ['uuid', 'distinct'],
             'status' => ['required', Rule::in(['approved', 'rejected'])],
         ]);
 
@@ -876,12 +880,13 @@ class DesktopController extends Controller
             $type = $data['type'];
             $status = $data['status'];
             $rows = match ($type) {
-                'invoice' => PendingInvoice::whereIn('id', $ids)->lockForUpdate()->get(),
+                'invoice' => PendingInvoice::whereIn('client_uuid', $data['client_uuids'])->lockForUpdate()->get(),
                 'voucher' => PendingVoucher::whereIn('id', $ids)->lockForUpdate()->get(),
                 'shift', 'shift_start' => Shift::whereIn('id', $ids)->lockForUpdate()->get(),
                 default => CashboxTransfer::whereIn('id', $ids)->lockForUpdate()->get(),
             };
-            if ($rows->count() !== $ids->count()) {
+            $expected = $type === 'invoice' ? count($data['client_uuids']) : $ids->count();
+            if ($rows->count() !== $expected) {
                 abort(422, 'لم يتم العثور على كل الحركات المحددة. حدّث القائمة ثم أعد المحاولة.');
             }
 
@@ -897,6 +902,7 @@ class DesktopController extends Controller
                         }
                         $values = $type === 'voucher' && $status === 'approved'
                             ? $row->inventoryApprovalValues() : [];
+                        if ($type === 'invoice') $values['stock_deducted'] = $status === 'approved' && $row->stock_deducted;
                         $row->update(array_merge($values, ['approval_status' => $status, 'approved_by' => $approverId, 'approved_at' => now()]));
                         AllowanceValues::record($row);
                         if ($type === 'voucher') $row->postAllowanceWallet();

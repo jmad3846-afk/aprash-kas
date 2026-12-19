@@ -159,9 +159,10 @@ class SyncApiService {
     required String type, // invoice | voucher
     required int id,
     required String status, // approved | rejected
+    String? clientUuid,
   }) =>
       _request('POST', '/desktop/approve',
-          body: {'type': type, 'id': id, 'status': status});
+          body: {'type': type, 'id': id, 'status': status, if (clientUuid != null) 'client_uuid': clientUuid});
 
   Future<Map<String, dynamic>> updatePendingInvoice(
           int id, Map<String, dynamic> body) =>

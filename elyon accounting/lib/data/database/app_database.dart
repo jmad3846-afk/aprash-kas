@@ -1,5 +1,8 @@
+import 'dart:async';
+
 import 'package:drift/drift.dart';
 import 'package:drift_flutter/drift_flutter.dart';
+import 'warehouse_repository.dart';
 
 part 'app_database.g.dart';
 
@@ -14,7 +17,8 @@ num? _databaseNum(Object? value) {
 class AppDatabase extends _$AppDatabase {
   AppDatabase() : super(driftDatabase(name: 'elyon_accounting'));
   @override
-  int get schemaVersion => 44;
+  int get schemaVersion => 47;
+  late final WarehouseRepository warehouses = WarehouseRepository(this);
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -104,6 +108,9 @@ class AppDatabase extends _$AppDatabase {
           await _createAllowanceStorage();
           await _createSettlementStorage();
           await _createReportMetadata();
+          await _createWarehouseJournal();
+          await _createSyncIdentity();
+          await _createInvoiceIdentity();
         },
         onUpgrade: (m, from, to) async {
           Future<void> addColumnIfMissing(
@@ -626,8 +633,51 @@ class AppDatabase extends _$AppDatabase {
           if (from < 42) await _createAllowanceStorage();
           if (from < 43) await _createSettlementStorage();
           if (from < 44) await _createReportMetadata();
+          if (from < 45) await _createWarehouseJournal();
+          if (from < 46) await _createSyncIdentity();
+          if (from < 47) await _createInvoiceIdentity();
         },
       );
+
+  Future<void> _createWarehouseJournal() async {
+    await customStatement('''CREATE TABLE IF NOT EXISTS warehouse_movements(
+      id INTEGER PRIMARY KEY AUTOINCREMENT, client_uuid TEXT NOT NULL UNIQUE,
+      source_type TEXT NOT NULL, source_id TEXT NOT NULL,
+      warehouse_id INTEGER NOT NULL REFERENCES warehouses(id),
+      product_id INTEGER NOT NULL REFERENCES products(id),
+      quantity_delta REAL NOT NULL, sync_status TEXT NOT NULL DEFAULT 'pending',
+      UNIQUE(source_type,source_id))''');
+  }
+
+  Future<void> _createSyncIdentity() async {
+    await customStatement('ALTER TABLE sync_approved_movements RENAME TO old_sync_movements');
+    await customStatement('''CREATE TABLE sync_approved_movements(
+      id INTEGER PRIMARY KEY AUTOINCREMENT, server_type TEXT NOT NULL,
+      server_id INTEGER NOT NULL, client_uuid TEXT NOT NULL, local_kind TEXT,
+      local_id INTEGER, confirmed INTEGER NOT NULL DEFAULT 0, notes TEXT,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, effective_at TEXT,
+      approved_value REAL, approved_currency TEXT, UNIQUE(server_type,client_uuid))''');
+    await customStatement('''INSERT INTO sync_approved_movements
+      (id,server_type,server_id,client_uuid,local_kind,local_id,confirmed,notes,created_at,effective_at,approved_value,approved_currency)
+      SELECT id,server_type,server_id,'legacy:' || server_id,local_kind,local_id,confirmed,notes,created_at,effective_at,approved_value,approved_currency FROM old_sync_movements''');
+    await customStatement('DROP TABLE old_sync_movements');
+  }
+
+  Future<void> _createInvoiceIdentity() async {
+    await customStatement('ALTER TABLE invoices ADD COLUMN client_uuid TEXT');
+    final existing = await rows('SELECT id FROM invoices WHERE client_uuid IS NULL');
+    for (final row in existing) {
+      await customStatement('UPDATE invoices SET client_uuid=? WHERE id=?',
+          [WarehouseRepository.newUuid(), row['id']]);
+    }
+    await customStatement('CREATE UNIQUE INDEX invoice_client_uuid ON invoices(client_uuid)');
+    await customStatement('''CREATE TRIGGER invoice_assign_uuid AFTER INSERT ON invoices
+      WHEN NEW.client_uuid IS NULL BEGIN
+      UPDATE invoices SET client_uuid=lower(hex(randomblob(4)))||'-'||lower(hex(randomblob(2)))||
+      '-4'||substr(lower(hex(randomblob(2))),2)||'-'||substr('89ab',abs(random()%4)+1,1)||
+      substr(lower(hex(randomblob(2))),2)||'-'||lower(hex(randomblob(6))) WHERE id=NEW.id;
+      END''');
+  }
 
   Future<void> _createReportMetadata() async {
     final columns = await customSelect('PRAGMA table_info(sync_approved_movements)').get();
@@ -817,8 +867,16 @@ class AppDatabase extends _$AppDatabase {
       ).get())
           .map((r) => r.data)
           .toList();
-  Future<void> exec(String sql, [List<Variable<Object>> vars = const []]) =>
-      customStatement(sql, vars.map((variable) => variable.value).toList());
+  final _warehouseChanges = StreamController<void>.broadcast();
+  Stream<void> get warehouseChanges => _warehouseChanges.stream;
+
+  Future<void> exec(String sql, [List<Variable<Object>> vars = const []]) async {
+    await customStatement(sql, vars.map((variable) => variable.value).toList());
+    if (RegExp(r'^\s*(INSERT|UPDATE|DELETE)\s+(INTO\s+|FROM\s+)?(warehouse_product_stock|warehouse_transfer_deltas|warehouses)\b',
+        caseSensitive: false).hasMatch(sql) && !_warehouseChanges.isClosed) {
+      _warehouseChanges.add(null);
+    }
+  }
 
   Future<void> addPerson(
     String name,
@@ -1212,10 +1270,11 @@ class AppDatabase extends _$AppDatabase {
           ],
         );
         final productId =
-            (await rows('SELECT last_insert_rowid() AS id')).first['id'];
-        await exec(
-            'INSERT INTO warehouse_product_stock(warehouse_id,product_id,quantity) VALUES((SELECT id FROM warehouses ORDER BY id LIMIT 1),?,?) ON CONFLICT(warehouse_id,product_id) DO UPDATE SET quantity=excluded.quantity',
-            [Variable(productId), Variable(quantity)]);
+            ((await rows('SELECT last_insert_rowid() AS id')).first['id'] as num).toInt();
+        if (quantity != 0) {
+          await warehouses.change(warehouseId: await warehouses.resolveWarehouse(productId, null),
+              productId: productId, delta: quantity, sourceType: 'product_opening', sourceId: '$productId');
+        }
       });
   Future<void> updateProduct(
           {required int id,
@@ -1262,9 +1321,11 @@ class AppDatabase extends _$AppDatabase {
         if (openingQuantity != null) {
           final delta = openingQuantity -
               (_databaseNum(old.first['quantity'])!.toDouble());
-          await exec(
-              'INSERT INTO warehouse_product_stock(warehouse_id,product_id,quantity) VALUES((SELECT id FROM warehouses ORDER BY id LIMIT 1),?,?) ON CONFLICT(warehouse_id,product_id) DO UPDATE SET quantity=quantity+excluded.quantity',
-              [Variable(id), Variable(delta)]);
+          if (delta != 0) {
+            await warehouses.change(warehouseId: await warehouses.resolveWarehouse(id, null),
+                productId: id, delta: delta, sourceType: 'product_opening_adjustment',
+                sourceId: WarehouseRepository.newUuid());
+          }
         }
       });
   String _walletName(String wallet) => switch (wallet) {
@@ -1527,20 +1588,11 @@ class AppDatabase extends _$AppDatabase {
               'UPDATE products SET quantity=quantity ${stockDirection < 0 ? '-' : '+'} ? WHERE id=?',
               [Variable(q), Variable(productId)],
             );
-            final warehouseId = _databaseNum(i['warehouse'])?.toInt();
-            if (warehouseId != null) {
-              await exec(
-                  'INSERT INTO warehouse_product_stock(warehouse_id,product_id,quantity) VALUES(?,?,?) ON CONFLICT(warehouse_id,product_id) DO UPDATE SET quantity=quantity+excluded.quantity',
-                  [
-                    Variable(warehouseId),
-                    Variable(productId),
-                    Variable(q * stockDirection)
-                  ]);
-            } else {
-              await exec(
-                  'INSERT INTO warehouse_product_stock(warehouse_id,product_id,quantity) VALUES((SELECT id FROM warehouses ORDER BY id LIMIT 1),?,?) ON CONFLICT(warehouse_id,product_id) DO UPDATE SET quantity=quantity+excluded.quantity',
-                  [Variable(productId), Variable(q * stockDirection)]);
-            }
+            final warehouseId = await warehouses.resolveWarehouse(
+                productId, _databaseNum(i['warehouse'])?.toInt());
+            final lineId = (await rows('SELECT last_insert_rowid() id')).first['id'];
+            await warehouses.change(warehouseId: warehouseId, productId: productId,
+                delta: q * stockDirection, sourceType: 'invoice_line', sourceId: '$lineId');
           }
           if (kind == 'توريد') {
             await exec(
@@ -1698,19 +1750,9 @@ class AppDatabase extends _$AppDatabase {
             'UPDATE products SET quantity=quantity ${oldDirection < 0 ? '+' : '-'} ? WHERE id=?',
             [Variable(qty), Variable(item['product_id'])]);
         final delta = qty * (oldDirection < 0 ? 1 : -1);
-        if (warehouseId != null) {
-          await exec(
-              'INSERT INTO warehouse_product_stock(warehouse_id,product_id,quantity) VALUES(?,?,?) ON CONFLICT(warehouse_id,product_id) DO UPDATE SET quantity=quantity+excluded.quantity',
-              [
-                Variable(warehouseId),
-                Variable(item['product_id']),
-                Variable(delta)
-              ]);
-        } else {
-          await exec(
-              'INSERT INTO warehouse_product_stock(warehouse_id,product_id,quantity) VALUES((SELECT id FROM warehouses ORDER BY id LIMIT 1),?,?) ON CONFLICT(warehouse_id,product_id) DO UPDATE SET quantity=quantity+excluded.quantity',
-              [Variable(item['product_id']), Variable(delta)]);
-        }
+        final productId = (item['product_id'] as num).toInt();
+        await warehouses.change(warehouseId: await warehouses.resolveWarehouse(productId, warehouseId),
+            productId: productId, delta: delta, sourceType: 'invoice_reversal', sourceId: WarehouseRepository.newUuid());
       }
       if (invoice['kind'] == 'توريد' &&
           item['previous_cost_price'] != null &&
@@ -2021,19 +2063,11 @@ class AppDatabase extends _$AppDatabase {
                     _databaseNum(linkedWarehouse.first['id'])!.toInt();
               }
             }
-            if (warehouseId != null) {
-              await exec(
-                  'INSERT INTO warehouse_product_stock(warehouse_id,product_id,quantity) VALUES(?,?,?) ON CONFLICT(warehouse_id,product_id) DO UPDATE SET quantity=quantity+excluded.quantity',
-                  [
-                    Variable(warehouseId),
-                    Variable(item['product']),
-                    Variable(qty * stockDirection)
-                  ]);
-            } else {
-              await exec(
-                  'INSERT INTO warehouse_product_stock(warehouse_id,product_id,quantity) VALUES((SELECT id FROM warehouses ORDER BY id LIMIT 1),?,?) ON CONFLICT(warehouse_id,product_id) DO UPDATE SET quantity=quantity+excluded.quantity',
-                  [Variable(item['product']), Variable(qty * stockDirection)]);
-            }
+            final productId = (_databaseNum(item['product'])!).toInt();
+            final lineId = (await rows('SELECT last_insert_rowid() id')).first['id'];
+            await warehouses.change(warehouseId: await warehouses.resolveWarehouse(productId, warehouseId),
+                productId: productId, delta: qty * stockDirection,
+                sourceType: 'invoice_line', sourceId: '$lineId');
           }
           if (kind == 'توريد') {
             await exec(
@@ -2341,10 +2375,8 @@ class AppDatabase extends _$AppDatabase {
           [Variable(expenseId), Variable(warehouseId), Variable(quantity), Variable(unitCost)],
         );
         if (vehicleId != null) await _linkVehicleExpense(expenseId, vehicleId);
-        await exec(
-          'INSERT INTO warehouse_product_stock(warehouse_id,product_id,quantity) VALUES(?,?,?) ON CONFLICT(warehouse_id,product_id) DO UPDATE SET quantity=quantity+excluded.quantity',
-          [Variable(warehouseId), Variable(productId), Variable(-quantity)],
-        );
+        await warehouses.change(warehouseId: warehouseId, productId: productId,
+            delta: -quantity, sourceType: 'inventory_expense', sourceId: '$expenseId');
         await exec(
           'UPDATE products SET quantity=quantity-? WHERE id=?',
           [Variable(quantity), Variable(productId)],
@@ -2937,9 +2969,8 @@ class AppDatabase extends _$AppDatabase {
         final stamp = date.toIso8601String();
         await exec('UPDATE products SET quantity=quantity+? WHERE id=?',
             [Variable(quantity), Variable(productId)]);
-        await exec(
-            'INSERT INTO warehouse_product_stock(warehouse_id,product_id,quantity) VALUES(?,?,?) ON CONFLICT(warehouse_id,product_id) DO UPDATE SET quantity=quantity+excluded.quantity',
-            [Variable(warehouseId), Variable(productId), Variable(quantity)]);
+        await warehouses.change(warehouseId: warehouseId, productId: productId,
+            delta: quantity, sourceType: 'mtn_inventory', sourceId: WarehouseRepository.newUuid());
         final cleanMemo = memo.trim();
         await exec(
             "INSERT INTO mtn_revenues(category_id,amount,currency,memo,created_at,movement_type,product_id,warehouse_id,quantity,vehicle_id,job_id) VALUES(?,0,'SYP',?,?,'مخزون',?,?,?,?,?)",
@@ -3076,7 +3107,12 @@ class AppDatabase extends _$AppDatabase {
 
   // ===== Online Sync helpers (لا تمس منطق المحاسبة الأساسي) =====
 
-  Future<bool> syncRecordExists(String serverType, int serverId) async {
+  Future<bool> syncRecordExists(String serverType, int serverId, {String? clientUuid}) async {
+    if (clientUuid != null) {
+      final result = await rows('SELECT id FROM sync_approved_movements WHERE server_type=? AND client_uuid=?',
+          [Variable(serverType), Variable(clientUuid)]);
+      return result.isNotEmpty;
+    }
     final result = await rows(
       'SELECT id FROM sync_approved_movements WHERE server_type=? AND server_id=?',
       [Variable(serverType), Variable(serverId)],
@@ -3091,17 +3127,30 @@ class AppDatabase extends _$AppDatabase {
     int? localId,
     String? notes,
     int? cashSinceId,
+    String? clientUuid,
   }) async {
       await exec(
-        'INSERT OR IGNORE INTO sync_approved_movements(server_type,server_id,local_kind,local_id,notes) VALUES(?,?,?,?,?)',
+        'INSERT OR IGNORE INTO sync_approved_movements(server_type,server_id,local_kind,local_id,notes,client_uuid) VALUES(?,?,?,?,?,?)',
         [
           Variable(serverType),
           Variable(serverId),
           Variable(localKind),
           Variable(localId),
           Variable(notes),
+          Variable(clientUuid ?? 'legacy:$serverId'),
         ],
       );
+      if (localId != null && localKind == 'invoice') {
+        if (clientUuid != null) {
+          await exec('UPDATE invoices SET client_uuid=? WHERE id=?', [Variable(clientUuid), Variable(localId)]);
+        }
+        await exec("UPDATE warehouse_movements SET sync_status='synced' "
+          "WHERE source_type='invoice_line' AND source_id IN "
+          "(SELECT CAST(id AS TEXT) FROM invoice_items WHERE invoice_id=?)", [Variable(localId)]);
+      } else if (localId != null && localKind == 'inventory_expense') {
+        await exec("UPDATE warehouse_movements SET sync_status='synced' WHERE source_type='inventory_expense' AND source_id=?",
+            [Variable('$localId')]);
+      }
       if (cashSinceId != null) {
         await exec("UPDATE cash_movements SET source_type='sync_cash',source_id=? || ':' || id WHERE id>? AND source_type IS NULL", [
           Variable('$serverType:$serverId'), Variable(cashSinceId),
@@ -3122,17 +3171,7 @@ class AppDatabase extends _$AppDatabase {
         quantity <= 0) {
       throw ArgumentError('مستودعات أو كمية النقل غير صحيحة.');
     }
-    await exec('DELETE FROM warehouse_transfer_deltas WHERE server_id=?', [
-      Variable(serverId),
-    ]);
-    await exec(
-      'INSERT INTO warehouse_transfer_deltas(server_id,warehouse_id,quantity_delta) VALUES(?,?,?)',
-      [Variable(serverId), Variable(fromWarehouseId), Variable(-quantity)],
-    );
-    await exec(
-      'INSERT INTO warehouse_transfer_deltas(server_id,warehouse_id,quantity_delta) VALUES(?,?,?)',
-      [Variable(serverId), Variable(toWarehouseId), Variable(quantity)],
-    );
+    await warehouses.replaceTransfer(serverId, fromWarehouseId, toWarehouseId, quantity);
   }
 
   Future<String?> warehouseTransferStatus(int serverId) async {

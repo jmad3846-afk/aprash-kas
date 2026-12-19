@@ -72,9 +72,6 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
     try {
       final data = await context.read<AppController>().api.overview();
       final unified = data['unified_balances'] as Map<String, dynamic>? ?? {};
-      await LocalDb.saveWarehouseSnapshot(
-        (unified['warehouses'] as List? ?? []).whereType<Map>().toList(),
-      );
       if (!mounted) return;
       setState(() {
         _data = unified;

@@ -208,6 +208,16 @@ class _OnlineSyncScreenState extends ConsumerState<OnlineSyncScreen> {
     try {
       final msg = await _sync.approveInvoice(invoice);
       if (!mounted) return;
+      setState(() {
+        for (final account in _accounts) {
+          for (final row in (account['invoices'] as List? ?? const []).whereType<Map>()) {
+            if (row['uuid'] == invoice['uuid'] && invoice['uuid'] != null ||
+                row['client_uuid'] != null && row['client_uuid'] == invoice['client_uuid']) {
+              row['approval_status'] = 'approved';
+            }
+          }
+        }
+      });
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
       await _loadPending();
     } on SyncApiException catch (e) {
@@ -541,14 +551,14 @@ class _OnlineSyncScreenState extends ConsumerState<OnlineSyncScreen> {
     }
   }
 
-  Future<void> _reject(String type, int id, String label) async {
+  Future<void> _reject(String type, int id, String label, {String? clientUuid}) async {
     final confirmed = await _confirm(
       title: 'رفض $label',
       content: 'سيتم رفض الحركة على السيرفر دون إدخالها محلياً.',
     );
     if (confirmed != true) return;
     try {
-      await _sync.rejectMovement(type, id);
+      await _sync.rejectMovement(type, id, clientUuid: clientUuid);
       if (type == 'invoice' || type == 'voucher') {
         await ref.read(databaseProvider).clearPendingServerEdit(type, id);
       }
@@ -991,7 +1001,7 @@ class _AccountPendingView extends StatelessWidget {
   final Future<void> Function(Map<String, dynamic>) onApproveTransfer;
   final Future<void> Function(Map<String, dynamic>) onEditWarehouseTransfer;
   final Future<void> Function(Map<String, dynamic>) onRejectWarehouseTransfer;
-  final Future<void> Function(String, int, String) onReject;
+  final Future<void> Function(String, int, String, {String? clientUuid}) onReject;
   final VoidCallback onApproveAll;
 
   const _AccountPendingView({
@@ -1079,7 +1089,8 @@ class _AccountPendingView extends StatelessWidget {
                   busy: busy.contains('invoice-${inv['id']}'),
                   onApprove: () => onApproveInvoice(inv),
                   onReject: () =>
-                      onReject('invoice', _asInt(inv['id']) ?? 0, 'الفاتورة'),
+                      onReject('invoice', _asInt(inv['id']) ?? 0, 'الفاتورة',
+                          clientUuid: (inv['client_uuid'] ?? inv['uuid'])?.toString()),
                   onEdit: () => onEditInvoice(inv),
                 ),
             ],

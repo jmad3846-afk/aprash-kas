@@ -84,7 +84,8 @@ class SyncService {
       }
     }
     // حفظ المستودعات أولاً لضمان ظهورها حتى لو فشل حفظ غيرها
-    await LocalDb.saveWarehouses(warehouses);
+    await LocalDb.saveWarehouses(warehouses,
+        appliedUuids: (ref['warehouse_applied_uuids'] as List?)?.whereType<String>().toList());
     await LocalDb.saveParties(parties);
     await LocalDb.saveItems(items);
     await LocalDb.saveCashboxes(cashboxes);
@@ -274,7 +275,8 @@ class SyncService {
         print('Failed to refresh warehouse: $e');
       }
     }
-    await LocalDb.saveWarehouses(refreshedWarehouses);
+    await LocalDb.saveWarehouses(refreshedWarehouses,
+        appliedUuids: (refreshedReference['warehouse_applied_uuids'] as List?)?.whereType<String>().toList());
 
     await LocalDb.setLastSyncAt(DateTime.now().toIso8601String());
 

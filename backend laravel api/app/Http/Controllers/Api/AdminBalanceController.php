@@ -44,6 +44,14 @@ class AdminBalanceController extends Controller
             'applied_movement_ids' => ['present', 'array', 'max:100000'],
             'applied_movement_ids.*.type' => ['required', 'string', 'max:30'],
             'applied_movement_ids.*.id' => ['required', 'integer'],
+            'applied_movement_ids.*.client_uuid' => ['nullable', 'string', 'max:100'],
+            'warehouse_movements' => ['sometimes', 'array', 'max:100000'],
+            'warehouse_movements.*.client_uuid' => ['required', 'uuid', 'distinct'],
+            'warehouse_movements.*.source_type' => ['required', 'string', 'max:64'],
+            'warehouse_movements.*.source_id' => ['required', 'string', 'max:100'],
+            'warehouse_movements.*.warehouse_external_id' => ['required', 'string', 'max:64'],
+            'warehouse_movements.*.product_external_id' => ['required', 'string', 'max:100'],
+            'warehouse_movements.*.quantity_delta' => ['required', 'numeric'],
         ]);
 
         foreach ($data['warehouses'] as &$warehouse) {
@@ -54,11 +62,12 @@ class AdminBalanceController extends Controller
         }
         unset($warehouse);
 
-        $balances->publishSnapshot($data, (int) $request->user()->id);
+        $acknowledged = $balances->publishSnapshot($data, (int) $request->user()->id);
 
         return response()->json([
             'message' => 'تم تحديث أرصدة الديسكتوب على السيرفر.',
             'synced_at' => now()->toIso8601String(),
+            'warehouse_movement_uuids' => $acknowledged,
         ]);
     }
 }

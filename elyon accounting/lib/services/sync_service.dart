@@ -350,9 +350,17 @@ class SyncService {
       final id = _integer(r['server_id']);
       if (id == null) continue;
       try {
-        final response = await api.approve(type: type, id: id, status: 'approved');
+        final uuid = r['client_uuid']?.toString();
+        if (type == 'invoice' && (uuid == null || uuid.startsWith('legacy:'))) continue;
+        final response = await api.approve(type: type, id: id, status: 'approved',
+            clientUuid: type == 'invoice' ? uuid : null);
         await _saveEffectiveDate(type, id, response[type]);
-        await db.markSyncConfirmed(type, id);
+        if (type == 'invoice') {
+          await db.exec('UPDATE sync_approved_movements SET confirmed=1 WHERE server_type=? AND client_uuid=?',
+              [Variable(type), Variable(uuid!)]);
+        } else {
+          await db.markSyncConfirmed(type, id);
+        }
         if (type == 'shift') {
           await db.exec(
             "UPDATE shift_archives SET approval_status='approved', settlement_status='settled' WHERE server_id=?",
@@ -375,17 +383,22 @@ class SyncService {
       throw SyncApiException(
           'معرّف الفاتورة غير صالح؛ حدّث قائمة الحركات وأعد المحاولة.');
     final serverType = 'invoice';
+    final clientUuid = (invoice['client_uuid'] ?? invoice['uuid'])?.toString();
+    if (clientUuid == null || clientUuid.isEmpty) {
+      throw SyncApiException('معرّف الفاتورة غير متاح؛ حدّث القائمة.');
+    }
+
 
     // Idempotency: إن كانت مُدخلة محلياً سابقاً، نؤكد السيرفر فقط
-    if (await db.syncRecordExists(serverType, serverId)) {
-      await _confirmWithServer(serverType, serverId);
+    if (await db.syncRecordExists(serverType, serverId, clientUuid: clientUuid)) {
+      await _confirmWithServer(serverType, serverId, clientUuid: clientUuid);
       if (invoice['approval_status'] == 'approved') {
         await _storeApprovedValue(serverType, serverId, invoice['total_amount'], invoice['currency'], source: invoice);
       }
       await db.clearPendingServerEdit(serverType, serverId);
       return 'الفاتورة مُدخلة مسبقاً — تم تأكيد السيرفر.';
     }
-    final approved = await _ensureRemoteApproved(serverType, serverId, invoice['approval_status']);
+    final approved = await _ensureRemoteApproved(serverType, serverId, invoice['approval_status'], clientUuid: clientUuid);
     invoice = {...invoice, ...approved};
     final approvedTotal = _number(invoice['total_amount']);
     if (approvedTotal == null || approvedTotal < 0) {
@@ -442,7 +455,7 @@ class SyncService {
       final notes = _movementNotes(invoice);
       int? localId;
       await db.transaction(() async {
-        if (await db.syncRecordExists(serverType, serverId)) return;
+        if (await db.syncRecordExists(serverType, serverId, clientUuid: clientUuid)) return;
         localId = await db.saveInvoice(
           kind: kind,
           person: personId,
@@ -461,6 +474,7 @@ class SyncService {
         await db.recordSyncApproval(
           serverType: serverType,
           serverId: serverId,
+          clientUuid: clientUuid,
           localKind: 'invoice',
           localId: localId,
           notes: notes,
@@ -581,7 +595,7 @@ class SyncService {
 
     int? localId;
     await db.transaction(() async {
-      if (await db.syncRecordExists(serverType, serverId)) return;
+      if (await db.syncRecordExists(serverType, serverId, clientUuid: clientUuid)) return;
       localId = await db.saveInvoice(
         kind: kind,
         person: personId,
@@ -605,6 +619,7 @@ class SyncService {
       await db.recordSyncApproval(
         serverType: serverType,
         serverId: serverId,
+      clientUuid: clientUuid,
         localKind: 'invoice',
         localId: localId,
         notes: notes,
@@ -1330,17 +1345,17 @@ class SyncService {
   }
 
   /// يرفض حركة على السيرفر فقط (لا إدخال محلي).
-  Future<void> rejectMovement(String type, int id) async {
-    await api.approve(type: type, id: id, status: 'rejected');
+  Future<void> rejectMovement(String type, int id, {String? clientUuid}) async {
+    await api.approve(type: type, id: id, status: 'rejected', clientUuid: clientUuid);
   }
 
   /// Return the server's approved snapshot before importing local values.
-  Future<Map<String, dynamic>> _ensureRemoteApproved(String type, int id, Object? status) async {
+  Future<Map<String, dynamic>> _ensureRemoteApproved(String type, int id, Object? status, {String? clientUuid}) async {
     if (status == 'approved') return {};
     if (status != 'pending') {
       throw SyncApiException('لا يمكن تهجير حركة غير معتمدة.');
     }
-    final response = await api.approve(type: type, id: id, status: 'approved');
+    final response = await api.approve(type: type, id: id, status: 'approved', clientUuid: clientUuid);
     final row = response[type];
     if (row is! Map) throw SyncApiException('تعذر قراءة الحركة المعتمدة.');
     return Map<String, dynamic>.from(row);
@@ -1352,9 +1367,10 @@ class SyncService {
     if (amount == null || amount < 0 || !['SYP', 'USD'].contains(currency)) {
       throw SyncApiException('القيمة المعتمدة أو العملة غير صحيحة.');
     }
+    final uuid = type == 'invoice' ? (source?['client_uuid'] ?? source?['uuid'])?.toString() : null;
     await db.exec(
-      'UPDATE sync_approved_movements SET confirmed=1,approved_value=?,approved_currency=?,effective_at=COALESCE(?,effective_at) WHERE server_type=? AND server_id=?',
-      [Variable(amount), Variable(currency as String), Variable(source == null ? null : ReportDate.effective(source)), Variable(type), Variable(id)],
+      'UPDATE sync_approved_movements SET confirmed=1,approved_value=?,approved_currency=?,effective_at=COALESCE(?,effective_at) WHERE server_type=? AND ${uuid == null ? 'server_id' : 'client_uuid'}=?',
+      [Variable(amount), Variable(currency as String), Variable(source == null ? null : ReportDate.effective(source)), Variable(type), if (uuid == null) Variable(id) else Variable(uuid)],
     );
   }
 
@@ -1362,23 +1378,29 @@ class SyncService {
     if (row is! Map) return;
     final effective = ReportDate.effective(Map<String, dynamic>.from(row));
     if (effective == null) return;
+    final uuid = type == 'invoice' ? (row['client_uuid'] ?? row['uuid'])?.toString() : null;
     await db.exec(
-      'UPDATE sync_approved_movements SET effective_at=? WHERE server_type=? AND server_id=?',
-      [Variable(effective), Variable(type), Variable(id)],
+      'UPDATE sync_approved_movements SET effective_at=? WHERE server_type=? AND ${uuid == null ? 'server_id' : 'client_uuid'}=?',
+      [Variable(effective), Variable(type), if (uuid == null) Variable(id) else Variable(uuid)],
     );
   }
 
   /// يؤكد السيرفر بحالة approved، وعند الفشل يبقي السجل غير مؤكد لإعادة المحاولة.
-  Future<void> _confirmWithServer(String type, int id) async {
+  Future<void> _confirmWithServer(String type, int id, {String? clientUuid}) async {
     final links = await db.rows(
-      'SELECT confirmed FROM sync_approved_movements WHERE server_type=? AND server_id=?',
-      [Variable(type), Variable(id)],
+      'SELECT confirmed FROM sync_approved_movements WHERE server_type=? AND ${clientUuid == null ? 'server_id' : 'client_uuid'}=?',
+      [Variable(type), if (clientUuid == null) Variable(id) else Variable(clientUuid)],
     );
     if (links.isNotEmpty && links.first['confirmed'] == 1) return;
     try {
-      final response = await api.approve(type: type, id: id, status: 'approved');
+      final response = await api.approve(type: type, id: id, status: 'approved', clientUuid: clientUuid);
       await _saveEffectiveDate(type, id, response[type]);
-      await db.markSyncConfirmed(type, id);
+      if (clientUuid != null) {
+        await db.exec('UPDATE sync_approved_movements SET confirmed=1 WHERE server_type=? AND client_uuid=?',
+            [Variable(type), Variable(clientUuid)]);
+      } else {
+        await db.markSyncConfirmed(type, id);
+      }
     } catch (e) {
       // الإدخال المحلي تم — التأكيد سيُعاد عند المزامنة التالية
       throw SyncApiException(
@@ -1885,6 +1907,10 @@ class SyncService {
   /// Publishes a current desktop ledger snapshot so the server can combine it
   /// with approved mobile activity without importing an approved movement twice.
   Future<Map<String, dynamic>> syncUnifiedBalances() async {
+    final capturedAt = DateTime.now().toUtc().toIso8601String();
+    // Capture the outbox before reading balances: every included delta is
+    // already committed to the local stock projection.
+    final warehouseOutbox = await db.warehouses.pending();
     final url = await serverUrl();
     final authToken = await token();
     if (authToken == null || authToken.isEmpty) {
@@ -1975,30 +2001,37 @@ class SyncService {
     }
 
     final appliedRows = await db.rows(
-      'SELECT server_type,server_id FROM sync_approved_movements ORDER BY id',
+      'SELECT server_type,server_id,client_uuid FROM sync_approved_movements ORDER BY id',
     );
     final snapshot = <String, dynamic>{
-      'captured_at': DateTime.now().toUtc().toIso8601String(),
+      'captured_at': capturedAt,
+      'warehouse_movements': warehouseOutbox.map((row) => {
+        'client_uuid': row['client_uuid'],
+        'source_type': row['source_type'],
+        'source_id': row['source_id'],
+        'warehouse_external_id': 'desktop_warehouse_${row['warehouse_id']}',
+        'product_external_id': 'desktop_item_${row['product_id']}',
+        'quantity_delta': row['quantity_delta'],
+      }).toList(),
       'cashboxes': cashTotals.values.toList(),
       'warehouses': warehouses.values.toList(),
       'applied_movement_ids': appliedRows
           .map((row) => {
                 'type': '${row['server_type']}',
                 'id': _integer(row['server_id'])!,
+                'client_uuid': row['client_uuid'],
               })
           .toList(),
     };
-    await api.publishDesktopBalances(snapshot);
+    final published = await api.publishDesktopBalances(snapshot);
+    final acknowledged = (published['warehouse_movement_uuids'] as List? ?? const [])
+        .whereType<String>();
+    await db.warehouses.acknowledge(acknowledged);
     final unified = await api.fetchUnifiedBalances();
-    final localStockRows = await db.rows(
-      'SELECT w.id,w.quantity+'
-      'COALESCE((SELECT SUM(s.quantity) FROM warehouse_product_stock s WHERE s.warehouse_id=w.id),0)+'
-      'COALESCE((SELECT SUM(t.quantity_delta) FROM warehouse_transfer_deltas t WHERE t.warehouse_id=w.id),0) AS quantity '
-      'FROM warehouses w ORDER BY w.id',
-    );
+    final localStockRows = await db.warehouses.list();
     unified['_desktop_local_warehouse_stock'] = {
       for (final row in localStockRows)
-        _integer(row['id'])!.toString(): _number(row['quantity']) ?? 0,
+        _integer(row['id'])!.toString(): _number(row['available_quantity']) ?? 0,
     };
     return unified;
   }

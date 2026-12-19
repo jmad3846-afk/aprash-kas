@@ -37,6 +37,7 @@ class AppController extends ChangeNotifier {
   Timer? _autoSyncTimer;
   Timer? _warehouseRefreshTimer;
   Timer? _autoSyncDebounce;
+  StreamSubscription<void>? _warehouseSubscription;
   bool _refreshingSharedWarehouses = false;
   int _warehouseRefreshEpoch = 0;
   String? error;
@@ -50,6 +51,7 @@ class AppController extends ChangeNotifier {
 
   AppController() {
     _syncService = SyncService(_api);
+    _warehouseSubscription = LocalDb.warehouseChanges.listen((_) => notifyListeners());
     _init();
     _autoSyncTimer = Timer.periodic(const Duration(seconds: 15), (_) {
       if (user != null && pendingCount > 0 && !syncing) {
@@ -69,6 +71,7 @@ class AppController extends ChangeNotifier {
 
   @override
   void dispose() {
+    _warehouseSubscription?.cancel();
     _autoSyncTimer?.cancel();
     _warehouseRefreshTimer?.cancel();
     _autoSyncDebounce?.cancel();
@@ -107,8 +110,9 @@ class AppController extends ChangeNotifier {
       final warehouseDataChanged =
           warehouses.isNotEmpty &&
           beforeWarehouses != _warehouseSignature(warehouses);
-      if (warehouseDataChanged) {
-        await LocalDb.saveWarehouses(warehouses);
+      if (warehouses.isNotEmpty) {
+        await LocalDb.saveWarehouses(warehouses,
+            appliedUuids: (reference['warehouse_applied_uuids'] as List?)?.whereType<String>().toList());
       }
       final assigned = reference['assigned_warehouse_ids'];
       var assignedWarehousesChanged = false;

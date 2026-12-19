@@ -24,12 +24,18 @@ class _WarehousesScreenState extends ConsumerState<WarehousesScreen> {
   bool _loadInProgress = false;
   List<Map<String, Object?>> _warehouses = [];
   Timer? _refreshTimer;
+  StreamSubscription<void>? _warehouseSubscription;
+  bool _reloadRequested = false;
   final Map<int, Map<String, TextEditingController>> _ctrls = {};
 
   @override
   void initState() {
     super.initState();
     unawaited(_load());
+    _warehouseSubscription = ref.read(databaseProvider).warehouseChanges.listen((_) {
+      _reloadRequested = true;
+      unawaited(_load());
+    });
     // An incoming transfer changes the local ledger while this screen may
     // stay open. Refresh quietly; identical snapshots do not trigger rebuilds.
     _refreshTimer = Timer.periodic(const Duration(seconds: 5), (_) {
@@ -40,14 +46,10 @@ class _WarehousesScreenState extends ConsumerState<WarehousesScreen> {
   Future<void> _load() async {
     if (_loadInProgress) return;
     _loadInProgress = true;
+    _reloadRequested = false;
     try {
       final db = ref.read(databaseProvider);
-      final wh = await db.rows(
-        'SELECT w.*,w.quantity+'
-        'COALESCE((SELECT SUM(s.quantity) FROM warehouse_product_stock s WHERE s.warehouse_id=w.id),0)+'
-        'COALESCE((SELECT SUM(t.quantity_delta) FROM warehouse_transfer_deltas t WHERE t.warehouse_id=w.id),0) '
-        'AS available_quantity FROM warehouses w ORDER BY w.name',
-      );
+      final wh = await db.warehouses.list();
       if (!mounted) return;
       if (!_loading && jsonEncode(wh) == jsonEncode(_warehouses)) return;
       setState(() {
@@ -57,6 +59,7 @@ class _WarehousesScreenState extends ConsumerState<WarehousesScreen> {
       _ensureControllers();
     } finally {
       _loadInProgress = false;
+      if (_reloadRequested && mounted) unawaited(_load());
     }
   }
 
@@ -80,6 +83,7 @@ class _WarehousesScreenState extends ConsumerState<WarehousesScreen> {
 
   @override
   void dispose() {
+    _warehouseSubscription?.cancel();
     _refreshTimer?.cancel();
     for (final fields in _ctrls.values) {
       for (final controller in fields.values) {
