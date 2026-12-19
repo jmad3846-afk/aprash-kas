@@ -260,21 +260,9 @@ class SavedRecordsScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     final controller = context.watch<AppController>();
     final user = controller.user;
-    final closedShiftUuids = controller.shifts
-        .where((shift) => shift.status == 'closed')
-        .map((shift) => shift.uuid)
-        .toSet();
-    final movements = controller.movements.where((movement) {
-      final belongs = movement.ownerAccountId == null ||
-          movement.ownerAccountId == user?.id;
-      final pending = movement.syncStatus == Movement.statusPending;
-      final notClosed = movement.shiftUuid == null ||
-          !closedShiftUuids.contains(movement.shiftUuid);
-      final roleAllows = user?.isWorker != true ||
-          movement.type == 'sale' ||
-          movement.type == 'expense';
-      return belongs && pending && notClosed && roleAllows;
-    }).toList();
+    final movements = controller.movements
+        .where((movement) => movement.syncStatus == Movement.statusPending)
+        .toList();
     final shifts = controller.shifts.where((shift) {
       final belongs = shift.ownerAccountId == null ||
           shift.ownerAccountId == user?.id;
@@ -284,11 +272,6 @@ class SavedRecordsScreen extends StatelessWidget {
         (shift.ownerAccountId == null || shift.ownerAccountId == user?.id) && shift.status == 'closed').toList();
     final transfers = LocalDb.getPendingWalletTransfers()
         .where((transfer) => transfer['account_id'] == user?.id)
-        .where((transfer) {
-          final entries = transfer['entries'] as List? ?? const [];
-          return !entries.any((entry) => entry is Map &&
-              closedShiftUuids.contains('${entry['shift_uuid'] ?? ''}'));
-        })
         .toList();
     final warehouseTransfers = LocalDb.getWarehouseTransfers().where((row) =>
         row.ownerAccountId == null || row.ownerAccountId == user?.id).toList();
@@ -320,7 +303,7 @@ class SavedRecordsScreen extends StatelessWidget {
                 SizedBox(width: 9),
                 Expanded(
                   child: Text(
-                    'السجلات غير المرفوعة محفوظة على هذا الجهاز. يمكنك تعديلها قبل المزامنة، ويُحتسب رصيد المحفظة من أحدث نسخة. يبقى أثر المخزون والأطراف بانتظار اعتماد المحاسب.',
+                    'كل الحركات المحفوظة محلياً وغير المرفوعة تظهر هنا حتى تتم مزامنتها. يمكنك تعديلها قبل المزامنة.',
                     style: TextStyle(fontSize: 12),
                   ),
                 ),
@@ -357,7 +340,7 @@ class SavedRecordsScreen extends StatelessWidget {
                   Icon(Icons.folder_open_outlined,
                       size: 42, color: Colors.blueGrey.shade300),
                   const SizedBox(height: 8),
-                  const Text('لا توجد سجلات ظاهرة في المحفوظات.'),
+                  const Text('لا توجد حركات محلية بانتظار المزامنة.'),
                   const SizedBox(height: 4),
                   Text('بعد إغلاق الوردية تختفي سجلاتها من هذه القائمة فقط.',
                       style: TextStyle(color: Colors.blueGrey.shade600, fontSize: 12),
