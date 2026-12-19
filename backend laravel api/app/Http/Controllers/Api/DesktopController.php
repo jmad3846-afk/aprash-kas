@@ -296,7 +296,10 @@ class DesktopController extends Controller
     public function updatePendingVoucher(Request $request, int $voucher, UnifiedBalanceService $balances)
     {
         $data = $request->validate([
-            'type' => ['nullable', Rule::in(['receipt', 'payment'])],
+            'type' => ['nullable', Rule::in([
+                'expense', 'income', 'receipt', 'payment', 'mtn_expense',
+                'allowance_granted', 'allowance_received',
+            ])],
             'amount' => ['required', 'numeric', 'min:0'],
             'currency' => ['required', Rule::in(['SYP', 'USD'])],
             'cashbox' => ['nullable', 'string', Rule::in(['GENERAL_SYP','GENERAL_USD','SHAM_SYP','SHAM_USD'])],
