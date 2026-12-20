@@ -149,13 +149,13 @@ class AppController extends ChangeNotifier {
     return true;
   }
 
-  String get apiServerUrl => LocalDb.serverUrl ?? ApiConfig.defaultBaseUrl;
+  String get apiServerUrl => ApiConfig.defaultBaseUrl;
 
   Future<void> _init() async {
     await LocalDb.init();
-    final url = LocalDb.serverUrl ?? ApiConfig.defaultBaseUrl;
+    final url = ApiConfig.defaultBaseUrl;
     await LocalDb.setServerUrl(url);
-    _api.configure(url, LocalDb.token);
+    _api.configure(LocalDb.token);
 
     final userJson = LocalDb.userJson;
     if (userJson != null && userJson.isNotEmpty) {
@@ -177,15 +177,15 @@ class AppController extends ChangeNotifier {
 
   // ---------- Auth ----------
 
-  Future<bool> login(String username, String password, String serverUrl) async {
+  Future<bool> login(String username, String password) async {
     loading = true;
     error = null;
     accountBlocked = false;
     notifyListeners();
 
     try {
-      final normalized = ApiConfig.normalize(serverUrl);
-      _api.configure(normalized, null);
+      final normalized = ApiConfig.defaultBaseUrl;
+      _api.configure(null);
 
       final res = await _api.login(username, password, 'flutter-mobile');
       final token = res['token'] as String? ?? '';

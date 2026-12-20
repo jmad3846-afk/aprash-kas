@@ -1,5 +1,7 @@
 import 'package:dio/dio.dart';
 
+import '../core/api_config.dart';
+
 /// استثناء موحد لأخطاء الـ API مع رسالة عربية واضحة.
 class ApiException implements Exception {
   final int? statusCode;
@@ -20,11 +22,11 @@ class ApiService {
   late Dio _dio;
   String? _token;
 
-  void configure(String baseUrl, String? token) {
+  void configure(String? token) {
     _token = token;
     _dio = Dio(
       BaseOptions(
-        baseUrl: baseUrl,
+        baseUrl: ApiConfig.defaultBaseUrl,
         connectTimeout: const Duration(seconds: 10),
         receiveTimeout: const Duration(seconds: 20),
         sendTimeout: const Duration(seconds: 20),

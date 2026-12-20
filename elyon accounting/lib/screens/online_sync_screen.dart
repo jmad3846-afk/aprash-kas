@@ -47,7 +47,6 @@ class _OnlineSyncScreenState extends ConsumerState<OnlineSyncScreen> {
   final Set<String> _busy = {};
 
   // حقول تسجيل الدخول
-  final _serverCtrl = TextEditingController();
   final _userCtrl = TextEditingController();
   final _passCtrl = TextEditingController();
   bool _loggingIn = false;
@@ -62,19 +61,16 @@ class _OnlineSyncScreenState extends ConsumerState<OnlineSyncScreen> {
 
   @override
   void dispose() {
-    _serverCtrl.dispose();
     _userCtrl.dispose();
     _passCtrl.dispose();
     super.dispose();
   }
 
   Future<void> _init() async {
-    final url = await _sync.serverUrl();
     final token = await _sync.token();
-    _serverCtrl.text = url;
     _configured = token != null && token.isNotEmpty;
     if (_configured) {
-      _sync.api.updateConfig(baseUrl: url, token: token);
+      _sync.api.updateConfig(baseUrl: SyncService.defaultServerUrl, token: token);
       await _loadPending();
     } else {
       setState(() => _loading = false);
@@ -195,19 +191,17 @@ class _OnlineSyncScreenState extends ConsumerState<OnlineSyncScreen> {
   }
 
   Future<void> _login() async {
-    final url = _serverCtrl.text.trim();
     final user = _userCtrl.text.trim();
     final pass = _passCtrl.text;
-    if (url.isEmpty || user.isEmpty || pass.isEmpty) {
+    if (user.isEmpty || pass.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-            content: Text('أدخل رابط السيرفر واسم المستخدم وكلمة المرور')),
+            content: Text('أدخل اسم المستخدم وكلمة المرور')),
       );
       return;
     }
     setState(() => _loggingIn = true);
     try {
-      await _sync.saveServerUrl(url);
       await _sync.login(user, pass);
       if (!mounted) return;
       setState(() {
@@ -859,15 +853,6 @@ class _OnlineSyncScreenState extends ConsumerState<OnlineSyncScreen> {
                         textAlign: TextAlign.center),
                   ],
                   const SizedBox(height: 20),
-                  TextField(
-                    controller: _serverCtrl,
-                    decoration: const InputDecoration(
-                      labelText: 'رابط السيرفر',
-                      hintText: 'http://127.0.0.1:8000/api',
-                      prefixIcon: Icon(Icons.link),
-                    ),
-                  ),
-                  const SizedBox(height: 12),
                   TextField(
                     controller: _userCtrl,
                     decoration: const InputDecoration(
@@ -3225,7 +3210,6 @@ class _SyncSettingsDialog extends StatefulWidget {
 }
 
 class _SyncSettingsDialogState extends State<_SyncSettingsDialog> {
-  late final TextEditingController _urlCtrl;
   late final TextEditingController _userCtrl;
   late final TextEditingController _passCtrl;
   String _currency = SyncService.defaultCurrency;
@@ -3245,14 +3229,12 @@ class _SyncSettingsDialogState extends State<_SyncSettingsDialog> {
   @override
   void initState() {
     super.initState();
-    _urlCtrl = TextEditingController();
     _userCtrl = TextEditingController();
     _passCtrl = TextEditingController();
     _load();
   }
 
   Future<void> _load() async {
-    _urlCtrl.text = await widget.sync.serverUrl();
     _userCtrl.text = await widget.sync.username() ?? '';
     _currency = await widget.sync.currency();
     _cashbox = await widget.sync.cashbox();
@@ -3262,7 +3244,6 @@ class _SyncSettingsDialogState extends State<_SyncSettingsDialog> {
 
   @override
   void dispose() {
-    _urlCtrl.dispose();
     _userCtrl.dispose();
     _passCtrl.dispose();
     super.dispose();
@@ -3274,7 +3255,6 @@ class _SyncSettingsDialogState extends State<_SyncSettingsDialog> {
       _message = null;
     });
     try {
-      await widget.sync.saveServerUrl(_urlCtrl.text.trim());
       await widget.sync.saveCurrency(_currency);
       await widget.sync.saveCashbox(_cashbox);
       final user = _userCtrl.text.trim();
@@ -3346,15 +3326,6 @@ class _SyncSettingsDialogState extends State<_SyncSettingsDialog> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              TextField(
-                controller: _urlCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'رابط السيرفر',
-                  hintText: 'http://127.0.0.1:8000/api',
-                  prefixIcon: Icon(Icons.link),
-                ),
-              ),
-              const SizedBox(height: 12),
               TextField(
                 controller: _userCtrl,
                 decoration: const InputDecoration(

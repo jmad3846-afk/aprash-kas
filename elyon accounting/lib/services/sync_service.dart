@@ -58,15 +58,18 @@ class SyncService {
   static const String keyCurrency = 'sync_currency';
   static const String keyCashbox = 'sync_cashbox';
 
-  static const String defaultServerUrl = 'http://127.0.0.1:8000/api';
+  static const String defaultServerUrl = SyncApiService.productionBaseUrl;
   static const String defaultCurrency = 'SYP';
   static const String defaultCashbox = 'GENERAL_SYP';
   static const String defaultPersonName = 'حركة عامة (موبايل)';
   static const String mobileExpenseCategory = 'مصاريف موبايل';
   static const String mobileRevenueCategory = 'إيراد عام';
 
-  Future<String> serverUrl() async =>
-      await _setting(keyServerUrl) ?? defaultServerUrl;
+  Future<String> serverUrl() async {
+    final saved = await _setting(keyServerUrl);
+    if (saved != defaultServerUrl) await db.saveSetting(keyServerUrl, defaultServerUrl);
+    return defaultServerUrl;
+  }
 
   Future<String?> token() async => await _setting(keyToken);
 
@@ -125,7 +128,7 @@ class SyncService {
   }
 
   Future<void> saveServerUrl(String url) =>
-      db.saveSetting(keyServerUrl, SyncApiService.normalizeBaseUrl(url));
+      db.saveSetting(keyServerUrl, defaultServerUrl);
 
   Future<void> saveToken(String token) => db.saveSetting(keyToken, token);
 

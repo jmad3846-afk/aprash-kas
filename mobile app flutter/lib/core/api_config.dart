@@ -1,21 +1,13 @@
 /// إعدادات الاتصال بـ Laravel API.
 ///
-/// ملاحظة مهمة للتشغيل على أجهزة أخرى:
-/// - Chrome على نفس الجهاز: http://127.0.0.1:8000/api
-/// - محاكي Android: http://10.0.2.2:8000/api
-/// - جهاز Android حقيقي على نفس الشبكة: `http://IP-الجهاز:8000/api`
 class ApiConfig {
-  static const String defaultBaseUrl = 'http://127.0.0.1:8000/api';
+  static const String defaultBaseUrl = 'https://elyon-accounting.tech/api';
 
   /// تطبيع الرابط: إزالة /api المكررة إن وُجدت.
   static String normalize(String url) {
-    var u = url.trim();
-    while (u.endsWith('/')) {
-      u = u.substring(0, u.length - 1);
-    }
-    if (!u.endsWith('/api')) {
-      u = '$u/api';
-    }
-    return u;
+    final parsed = Uri.parse(url.trim().isEmpty ? defaultBaseUrl : url.trim());
+    final path = parsed.path.replaceAll(RegExp(r'/+$'), '');
+    final normalizedPath = path.endsWith('/api') ? path : '$path/api';
+    return parsed.replace(path: normalizedPath, query: null, fragment: null).toString();
   }
 }

@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
-import '../core/api_config.dart';
 import '../state/app_controller.dart';
 import 'home_screen.dart';
 
@@ -16,24 +15,17 @@ class _LoginScreenState extends State<LoginScreen> {
   final _formKey = GlobalKey<FormState>();
   final _usernameController = TextEditingController();
   final _passwordController = TextEditingController();
-  final _serverController = TextEditingController();
   bool _obscure = true;
 
   @override
   void initState() {
     super.initState();
-    // تعبئة عنوان السيرفر المحفوظ مسبقاً
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      final controller = context.read<AppController>();
-      _serverController.text = controller.apiServerUrl;
-    });
   }
 
   @override
   void dispose() {
     _usernameController.dispose();
     _passwordController.dispose();
-    _serverController.dispose();
     super.dispose();
   }
 
@@ -44,7 +36,6 @@ class _LoginScreenState extends State<LoginScreen> {
     final ok = await controller.login(
       _usernameController.text.trim(),
       _passwordController.text,
-      _serverController.text.trim(),
     );
 
     if (!mounted) return;
@@ -103,20 +94,6 @@ class _LoginScreenState extends State<LoginScreen> {
                     style: TextStyle(fontSize: 16, color: Colors.grey),
                   ),
                   const SizedBox(height: 32),
-
-                  // عنوان السيرفر
-                  TextFormField(
-                    controller: _serverController,
-                    decoration: const InputDecoration(
-                      labelText: 'عنوان السيرفر',
-                      hintText: ApiConfig.defaultBaseUrl,
-                      prefixIcon: Icon(Icons.dns_outlined),
-                    ),
-                    keyboardType: TextInputType.url,
-                    validator: (v) =>
-                        (v == null || v.trim().isEmpty) ? 'أدخل عنوان السيرفر' : null,
-                  ),
-                  const SizedBox(height: 16),
 
                   // اسم المستخدم
                   TextFormField(

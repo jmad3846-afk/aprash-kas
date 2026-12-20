@@ -20,11 +20,12 @@ class SyncApiException implements Exception {
 /// وهذا العميل لا يعرف شيئاً عن قاعدة البيانات — يستقبل القيم جاهزة.
 class SyncApiService {
   static const Duration _timeout = Duration(seconds: 20);
+  static const String productionBaseUrl = 'https://elyon-accounting.tech/api';
 
   String _baseUrl;
   String? _token;
 
-  SyncApiService({String baseUrl = 'http://127.0.0.1:8000/api', String? token})
+  SyncApiService({String baseUrl = productionBaseUrl, String? token})
       : _baseUrl = normalizeBaseUrl(baseUrl),
         _token = token;
 
@@ -62,7 +63,9 @@ class SyncApiService {
     Map<String, dynamic>? body,
     bool auth = true,
   }) async {
-    final uri = Uri.parse('$_baseUrl$path');
+    final base = Uri.parse(_baseUrl);
+    final suffix = path.replaceFirst(RegExp(r'^/+'), '');
+    final uri = base.replace(path: '${base.path.replaceAll(RegExp(r'/+$'), '')}/$suffix');
     http.Response response;
     try {
       switch (method) {
