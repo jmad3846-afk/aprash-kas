@@ -16,6 +16,7 @@ num? _databaseNum(Object? value) {
 @DriftDatabase(tables: [])
 class AppDatabase extends _$AppDatabase {
   AppDatabase() : super(driftDatabase(name: 'elyon_accounting'));
+  AppDatabase.forTesting(QueryExecutor executor) : super(executor);
   @override
   int get schemaVersion => 51;
   late final WarehouseRepository warehouses = WarehouseRepository(this);

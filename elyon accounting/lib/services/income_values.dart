@@ -13,8 +13,8 @@ extension IncomeValues on AppDatabase {
             INSERT INTO income_values
               (source_type,source_id,approval_state,category,amount,currency,occurred_at)
             SELECT CASE WHEN s.server_id IS NULL THEN '$kind$suffix'
-                        ELSE 'mobile_' || s.server_type || '$suffix' END,
-              CAST(COALESCE(s.server_id,q.id) AS TEXT),'approved',
+                        ELSE 'mobile_' || s.server_type END || '$suffix',
+              CAST(COALESCE(s.server_id,q.id) AS TEXT) || '$suffix','approved',
               q.category,
               (CASE WHEN '$suffix'='' THEN COALESCE(s.approved_value,q.amount)
                    ELSE q.amount END) +
@@ -32,6 +32,9 @@ extension IncomeValues on AppDatabase {
             ) s ON s.local_id=q.id
             WHERE (s.server_id IS NULL OR s.confirmed=1)
               AND q.currency IN ('SYP','USD') AND q.amount IS NOT NULL
+            ON CONFLICT(source_type,source_id,approval_state) DO UPDATE SET
+              category=excluded.category,amount=excluded.amount,
+              currency=excluded.currency,occurred_at=excluded.occurred_at
           ''');
         }
 
