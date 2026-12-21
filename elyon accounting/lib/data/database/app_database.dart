@@ -1198,7 +1198,8 @@ class AppDatabase extends _$AppDatabase {
               Variable(direction),
               Variable(person)
             ]);
-        final signed = direction == 'له' ? amount : -amount;
+        // Positive balances are shown on the debit (عليه) side in statements.
+        final signed = direction == 'عليه' ? amount : -amount;
         await exec(
             "INSERT INTO vouchers(kind,person_id,amount,currency,memo) VALUES('ديون قديمة',?,?,?,?)",
             [
@@ -1209,6 +1210,37 @@ class AppDatabase extends _$AppDatabase {
             ]);
         await exec('UPDATE persons SET $balance=$balance+? WHERE id=?',
             [Variable(signed), Variable(person)]);
+      });
+
+  Future<void> updateOldDebt(int person, double amount, String direction,
+          String currency) async =>
+      transaction(() async {
+        if (await settingEnabled('person_balances_approved')) {
+          final locked = await rows(
+              'SELECT opening_locked FROM persons WHERE id=?', [Variable(person)]);
+          if (locked.isNotEmpty && locked.first['opening_locked'] == 1) {
+            throw Exception('الأرصدة الافتتاحية معتمدة ولا يمكن تعديلها');
+          }
+        }
+        final existing = await rows('SELECT * FROM persons WHERE id=?', [Variable(person)]);
+        if (existing.isEmpty) throw Exception('الشخص غير موجود');
+        final row = existing.first;
+        final oldSyp = (_databaseNum(row['old_debt_syp']) ?? 0).toDouble();
+        final oldUsd = (_databaseNum(row['old_debt_usd']) ?? 0).toDouble();
+        final oldDirection = '${row['old_debt_direction'] ?? 'عليه'}';
+        final oldSigned = oldDirection == 'عليه' ? 1.0 : -1.0;
+        await exec('UPDATE persons SET balance_syp=balance_syp-?, balance_usd=balance_usd-?, old_debt_syp=0, old_debt_usd=0, old_debt=0 WHERE id=?', [
+          Variable(oldSyp * oldSigned), Variable(oldUsd * oldSigned), Variable(person)]);
+        await exec("DELETE FROM vouchers WHERE person_id=? AND kind='ديون قديمة'", [Variable(person)]);
+        final col = currency == 'USD' ? 'old_debt_usd' : 'old_debt_syp';
+        final balance = currency == 'USD' ? 'balance_usd' : 'balance_syp';
+        final signed = direction == 'عليه' ? amount : -amount;
+        await exec('UPDATE persons SET old_debt=?, $col=?, old_debt_direction=?, $balance=$balance+? WHERE id=?', [
+          Variable(amount), Variable(amount), Variable(direction), Variable(signed), Variable(person)]);
+        if (amount > 0) {
+          await exec("INSERT INTO vouchers(kind,person_id,amount,currency,memo) VALUES('ديون قديمة',?,?,?,?)", [
+            Variable(person), Variable(amount), Variable(currency), Variable('ديون قديمة • $direction')]);
+        }
       });
   Future<void> approveOpeningBalances() async => transaction(() async {
         await exec(

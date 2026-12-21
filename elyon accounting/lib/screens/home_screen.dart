@@ -2353,7 +2353,10 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     final phone = TextEditingController(text: '${person['phone'] ?? ''}');
     final address = TextEditingController(text: '${person['address'] ?? ''}');
     final notes = TextEditingController(text: '${person['notes'] ?? ''}');
+    final oldDebt = TextEditingController(text: '${person['old_debt'] ?? 0}');
     var type = '${person['type'] ?? 'كلاهما'}';
+    var direction = '${person['old_debt_direction'] ?? 'عليه'}';
+    var debtCurrency = ((_homeNum(person['old_debt_usd']) ?? 0) > 0) ? 'USD' : 'SYP';
     final saved = await showDialog<bool>(context: context, builder: (ctx) => StatefulBuilder(builder: (ctx, refresh) => AlertDialog(
       title: const Text('تعديل بيانات الشخص'),
       content: Column(mainAxisSize: MainAxisSize.min, children: [
@@ -2362,18 +2365,22 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
         TextField(controller: address, decoration: const InputDecoration(labelText: 'العنوان')),
         DropdownButtonFormField<String>(value: type, items: const ['عميل', 'مورد', 'كلاهما'].map((v) => DropdownMenuItem(value: v, child: Text(v))).toList(), onChanged: (v) => refresh(() => type = v ?? type)),
         TextField(controller: notes, decoration: const InputDecoration(labelText: 'ملاحظات')),
+        TextField(controller: oldDebt, keyboardType: const TextInputType.numberWithOptions(decimal: true), decoration: const InputDecoration(labelText: 'الذمة القديمة')),
+        DropdownButtonFormField<String>(value: direction, decoration: const InputDecoration(labelText: 'الرصيد القديم'), items: const ['عليه', 'له'].map((v) => DropdownMenuItem(value: v, child: Text(v))).toList(), onChanged: (v) => refresh(() => direction = v ?? direction)),
+        DropdownButtonFormField<String>(value: debtCurrency, decoration: const InputDecoration(labelText: 'عملة الذمة القديمة'), items: const ['SYP', 'USD'].map((v) => DropdownMenuItem(value: v, child: Text(v))).toList(), onChanged: (v) => refresh(() => debtCurrency = v ?? debtCurrency)),
       ]),
       actions: [TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('إلغاء')), FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('حفظ'))],
     )));
     if (saved == true) {
       try {
         await db.updatePerson(id: _homeNum(person['id'])!.toInt(), name: name.text, phone: phone.text, address: address.text, type: type, notes: notes.text);
+        await db.updateOldDebt(_homeNum(person['id'])!.toInt(), double.tryParse(oldDebt.text) ?? 0, direction, debtCurrency);
         if (mounted) setState(() {});
       } catch (e) {
         if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString().replaceFirst('Exception: ', ''))));
       }
     }
-    name.dispose(); phone.dispose(); address.dispose(); notes.dispose();
+    name.dispose(); phone.dispose(); address.dispose(); notes.dispose(); oldDebt.dispose();
   }
 
   Widget _personDetails(
@@ -2393,7 +2400,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
           final person = p.data!.first;
           return FutureBuilder<List<Map<String, Object?>>>(
             future: db.rows(
-              "SELECT i.id invoice_id,NULL voucher_id,i.kind,CASE WHEN i.payment='نقدي' THEN 0 ELSE i.total-i.first_payment END amount,i.currency,i.created_at,i.total invoice_total,i.first_payment invoice_paid,CASE WHEN i.payment='نقدي' THEN 0 ELSE i.total-i.first_payment END invoice_remaining,i.discount invoice_discount,(SELECT group_concat(ip.wallet || ' • ' || ip.amount || CASE WHEN ip.wallet LIKE '%_USD' THEN ' USD' ELSE ' SYP' END || ' • يعادل ' || ip.invoice_amount || ' ' || i.currency, char(10)) FROM invoice_payments ip WHERE ip.invoice_id=i.id) payment_details,NULL voucher_amount,NULL voucher_currency,NULL voucher_exchange_rate,NULL voucher_note,'فاتورة رقم ' || i.id || ' • إجمالي ' || i.total || ' • مسدد ' || i.first_payment || CASE WHEN i.discount>0 THEN ' • خصم/سمح ' || i.discount ELSE '' END memo,CASE WHEN i.kind IN ('بيع','مرتجع توريد','سماح مشتريات') THEN CASE WHEN i.payment='نقدي' THEN 0 ELSE i.total-i.first_payment END ELSE -CASE WHEN i.payment='نقدي' THEN 0 ELSE i.total-i.first_payment END END balance_delta FROM invoices i WHERE i.person_id=? UNION ALL SELECT NULL,v.id,v.kind,COALESCE(v.converted_amount,v.amount),CASE WHEN v.exchange_rate IS NOT NULL THEN v.converted_currency ELSE v.currency END,v.created_at,NULL,NULL,COALESCE(v.converted_amount,v.amount),0,NULL,v.amount,v.currency,v.exchange_rate,v.memo,'سند رقم ' || v.id || CASE WHEN COALESCE(v.memo,'')<>'' THEN ' • ' || v.memo ELSE '' END,CASE WHEN v.kind LIKE '%قبض%' THEN -COALESCE(v.converted_amount,v.amount) WHEN v.kind='ديون قديمة' AND v.memo LIKE '%له%' THEN COALESCE(v.converted_amount,v.amount) WHEN v.kind='ديون قديمة' THEN -COALESCE(v.converted_amount,v.amount) ELSE COALESCE(v.converted_amount,v.amount) END FROM vouchers v WHERE v.person_id=? UNION ALL SELECT a.invoice_id,NULL,CASE WHEN a.kind='granted' THEN 'سماح مبيعات' ELSE 'سماح مشتريات' END,0,a.currency,i.created_at,NULL,NULL,a.amount,a.amount,NULL,NULL,NULL,NULL,NULL,'سمح معتمد • ' || a.amount,CASE WHEN a.kind='granted' THEN -a.amount ELSE a.amount END FROM allowances a JOIN invoices i ON i.id=a.invoice_id AND i.kind IN ('بيع','توريد') WHERE a.person_id=? AND a.approval_state='approved' ORDER BY created_at ASC",
+              "SELECT i.id invoice_id,NULL voucher_id,i.kind,CASE WHEN i.payment='نقدي' THEN 0 ELSE i.total-i.first_payment END amount,i.currency,i.created_at,i.total invoice_total,i.first_payment invoice_paid,CASE WHEN i.payment='نقدي' THEN 0 ELSE i.total-i.first_payment END invoice_remaining,i.discount invoice_discount,(SELECT group_concat(ip.wallet || ' • ' || ip.amount || CASE WHEN ip.wallet LIKE '%_USD' THEN ' USD' ELSE ' SYP' END || ' • يعادل ' || ip.invoice_amount || ' ' || i.currency, char(10)) FROM invoice_payments ip WHERE ip.invoice_id=i.id) payment_details,NULL voucher_amount,NULL voucher_currency,NULL voucher_exchange_rate,NULL voucher_note,'فاتورة رقم ' || i.id || ' • إجمالي ' || i.total || ' • مسدد ' || i.first_payment || CASE WHEN i.discount>0 THEN ' • خصم/سمح ' || i.discount ELSE '' END memo,CASE WHEN i.kind IN ('بيع','مرتجع توريد','سماح مشتريات') THEN CASE WHEN i.payment='نقدي' THEN 0 ELSE i.total-i.first_payment END ELSE -CASE WHEN i.payment='نقدي' THEN 0 ELSE i.total-i.first_payment END END balance_delta FROM invoices i WHERE i.person_id=? UNION ALL SELECT NULL,v.id,v.kind,COALESCE(v.converted_amount,v.amount),CASE WHEN v.exchange_rate IS NOT NULL THEN v.converted_currency ELSE v.currency END,v.created_at,NULL,NULL,COALESCE(v.converted_amount,v.amount),0,NULL,v.amount,v.currency,v.exchange_rate,v.memo,'سند رقم ' || v.id || CASE WHEN COALESCE(v.memo,'')<>'' THEN ' • ' || v.memo ELSE '' END,CASE WHEN v.kind LIKE '%قبض%' THEN -COALESCE(v.converted_amount,v.amount) WHEN v.kind='ديون قديمة' AND v.memo LIKE '%عليه%' THEN COALESCE(v.converted_amount,v.amount) WHEN v.kind='ديون قديمة' THEN -COALESCE(v.converted_amount,v.amount) ELSE COALESCE(v.converted_amount,v.amount) END FROM vouchers v WHERE v.person_id=? UNION ALL SELECT a.invoice_id,NULL,CASE WHEN a.kind='granted' THEN 'سماح مبيعات' ELSE 'سماح مشتريات' END,0,a.currency,i.created_at,NULL,NULL,a.amount,a.amount,NULL,NULL,NULL,NULL,NULL,'سمح معتمد • ' || a.amount,CASE WHEN a.kind='granted' THEN -a.amount ELSE a.amount END FROM allowances a JOIN invoices i ON i.id=a.invoice_id AND i.kind IN ('بيع','توريد') WHERE a.person_id=? AND a.approval_state='approved' ORDER BY created_at ASC",
               [Variable(selectedPerson!), Variable(selectedPerson!), Variable(selectedPerson!)],
             ),
             builder: (c, s) {
