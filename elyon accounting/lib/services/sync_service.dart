@@ -786,6 +786,7 @@ class SyncService {
         vehicleId: localVehicleId,
         vehicleName: vehicleName,
         channelScope: invoice['channel']?.toString(),
+        notes: notes,
         approvedTotal: approvedTotal,
       );
       await db.recordSyncApproval(
@@ -1018,6 +1019,7 @@ class SyncService {
               amount: amount,
               currency: currencyCode,
               memo: notes,
+              notes: notes,
               cashbox: wallet,
               accountCurrency: type == 'receipt' ? currencyCode : null,
               sourceAccount: sourceAccount,
