@@ -93,10 +93,6 @@ class _PartyPickerDialogState extends State<PartyPickerDialog> {
                           subtitle: Text(
                             '${p.typeLabel}${p.phone != null && p.phone!.isNotEmpty ? ' • ${p.phone}' : ''}',
                           ),
-                          trailing: Text(
-                            'الرصيد: ${p.balance.toStringAsFixed(2)}',
-                            style: const TextStyle(fontSize: 12),
-                          ),
                           onTap: () => Navigator.of(context).pop(p),
                         );
                       },
