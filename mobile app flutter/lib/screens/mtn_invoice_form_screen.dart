@@ -30,7 +30,7 @@ class _MtnInvoiceFormScreenState extends State<MtnInvoiceFormScreen> {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final controller = context.read<AppController>();
-      if (controller.user?.role == 'worker') {
+      if (controller.user?.role == 'worker' || controller.user?.isStation == true) {
         controller.syncNow(silent: true);
       }
     });
@@ -54,7 +54,7 @@ class _MtnInvoiceFormScreenState extends State<MtnInvoiceFormScreen> {
     final now = DateTime.now();
     final day = '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
     final controller = context.read<AppController>();
-    final workerInvoice = controller.user?.role == 'worker';
+    final workerInvoice = controller.user?.role == 'worker' || controller.user?.isStation == true;
     final shift = controller.currentShift;
     final movement = Movement(
       uuid: const Uuid().v4(),
@@ -93,7 +93,7 @@ class _MtnInvoiceFormScreenState extends State<MtnInvoiceFormScreen> {
   @override
   Widget build(BuildContext context) {
     final controller = context.watch<AppController>();
-    final workerInvoice = controller.user?.role == 'worker';
+    final workerInvoice = controller.user?.role == 'worker' || controller.user?.isStation == true;
     final vehicles = LocalDb.getVehicles(channel: 'mtn_invoices');
     final assigned = controller.user?.assignedWarehouseIds ?? const <String>[];
     final allWarehouses = LocalDb.getWarehouses()

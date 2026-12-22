@@ -181,7 +181,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     color: AppColors.sale,
                     onTap: () => _onWorkerOperation(() => _openInvoice('sale')),
                   ),
-                  if (user?.role == 'worker')
+                  if (user?.role == 'worker' || user?.isStation == true)
                     _ActionButton(
                       label: 'فاتورة ام تي ان',
                       icon: Icons.sim_card_outlined,
@@ -270,7 +270,8 @@ class _HomeScreenState extends State<HomeScreen> {
                           ? _onWorkerOperation(() => _openVoucher('payment'))
                           : _onButtonTap(() => _openVoucher('payment')),
                     ),
-                  if (user?.isWorker == true && user?.isMtnDriver != true)
+                  if ((user?.isWorker == true && user?.isMtnDriver != true) ||
+                      user?.isStation == true)
                     _ActionButton(
                       label: 'نقل من مستودع لمستودع',
                       icon: Icons.swap_horiz_rounded,

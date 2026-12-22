@@ -37,6 +37,7 @@ class SyncController extends Controller
             'mtn_driver' => 'mtn_invoices',
             'distribution_driver' => 'distribution',
             'worker' => 'mtn_invoices',
+            'station' => 'mtn_invoices',
             default => null,
         };
         // Serve the shared live warehouse quantity: opening stock, the Desktop
@@ -458,8 +459,8 @@ class SyncController extends Controller
         foreach ($data['invoices'] as &$invoice) {
             $invoice = PendingInvoice::returnSettlement($invoice, $invoice['type'], $request->user()->id);
             $isMtn = in_array($invoice['type'], ['mtn_sale', 'mtn_return'], true);
-            if ($isMtn && ! in_array($request->user()->role, [User::ROLE_WORKER, User::ROLE_MTN_DRIVER], true)) {
-                throw ValidationException::withMessages(['invoices' => 'فواتير MTN متاحة للعامل وسائق MTN فقط.']);
+            if ($isMtn && ! in_array($request->user()->role, [User::ROLE_WORKER, User::ROLE_STATION, User::ROLE_MTN_DRIVER], true)) {
+                throw ValidationException::withMessages(['invoices' => 'فواتير MTN متاحة للعامل والمحطة وسائق MTN فقط.']);
             }
             if ($isMtn && ! empty($invoice['payments'])) {
                 throw ValidationException::withMessages(['invoices' => 'حركات MTN لا تسجل دفعات صندوق إضافية.']);
@@ -592,7 +593,7 @@ class SyncController extends Controller
                     }
                     $entry['shift_id'] = $shift->id;
                     $type = $entry['type'] ?? '';
-                    $workerMtnInvoice = $user->role === User::ROLE_WORKER
+                    $workerMtnInvoice = in_array($user->role, [User::ROLE_WORKER, User::ROLE_STATION], true)
                         && in_array($type, ['mtn_sale', 'mtn_return'], true);
                     if ($workerMtnInvoice) {
                         $vehicle = Vehicle::whereKey($entry['vehicle_id'] ?? 0)
@@ -1197,9 +1198,9 @@ class SyncController extends Controller
                         continue;
                     }
 
-                    if (! $user->isWorker()) {
+                    if (! $user->isWorker() && ! $user->isStation()) {
                         throw ValidationException::withMessages([
-                            'warehouse_transfers' => 'نقل المستودعات متاح لحساب العامل فقط.',
+                            'warehouse_transfers' => 'نقل المستودعات متاح لحساب العامل والمحطة فقط.',
                         ]);
                     }
                     $fromId = (int) $transferData['from_warehouse_id'];

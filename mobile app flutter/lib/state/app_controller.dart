@@ -359,7 +359,7 @@ class AppController extends ChangeNotifier {
         channelScope: shift.vehicleChannel,
       );
     }
-    if (user?.role == 'worker' && movement.isInvoice &&
+    if ((user?.role == 'worker' || user?.isStation == true) && movement.isInvoice &&
         (movement.type == 'mtn_sale' || movement.type == 'mtn_return')) {
       if (movement.channelScope != 'mtn_invoices' || movement.vehicleId == null) {
         return 'يرجى اختيار سيارة من قائمة سيارات MTN فواتير.';
@@ -374,8 +374,8 @@ class AppController extends ChangeNotifier {
     }
     if (movement.isInvoice &&
         movement.type.startsWith('mtn_') &&
-        (user?.role != 'worker' && !mtnDriver)) {
-      return 'فواتير MTN متاحة للعامل وسائق MTN فقط.';
+        (user?.role != 'worker' && user?.isStation != true && !mtnDriver)) {
+      return 'فواتير MTN متاحة للعامل والمحطة وسائق MTN.';
     }
     if (movement.expenseMode == 'inventory') {
       if (user?.isDistributionDriver != true || movement.type != 'expense') {
@@ -437,7 +437,8 @@ class AppController extends ChangeNotifier {
       movement = movement.copyWith(shiftUuid: shift.uuid);
     }
     final activeShift = currentShift;
-    final keepSelectedMtnVehicle = user?.role == 'worker' &&
+    final keepSelectedMtnVehicle =
+        (user?.role == 'worker' || user?.isStation == true) &&
         movement.isInvoice &&
         movement.type.startsWith('mtn_') &&
         movement.channelScope == 'mtn_invoices' &&
@@ -459,8 +460,8 @@ class AppController extends ChangeNotifier {
   }
 
   Future<String?> saveWarehouseTransfer(WarehouseTransfer transfer) async {
-    if (user?.isWorker != true) {
-      return 'نقل المستودعات متاح لحساب العامل فقط.';
+    if (user?.isWorker != true && user?.isStation != true) {
+      return 'نقل المستودعات متاح لحساب العامل والمحطة فقط.';
     }
     if (accountBlocked) return 'هذا الحساب معطّل. لا يمكن رفع حركات جديدة.';
     final shift = currentShift;
