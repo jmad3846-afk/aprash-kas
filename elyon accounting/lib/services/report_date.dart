@@ -1,6 +1,24 @@
 /// Calendar dates in the desktop's local timezone. Date-only values retain
 /// their calendar day; timestamps with offsets are converted to local time.
 class ReportDate {
+  static String cleanNoteTimestamps(Object? value) {
+    final text = '${value ?? ''}';
+    return text.replaceAllMapped(
+      RegExp(
+        r'\b(\d{4}-\d{2}-\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?\b',
+      ),
+      (match) {
+        final date = match.group(1)!;
+        final hour = match.group(2)!;
+        final minute = match.group(3)!;
+        final second = match.group(4) ?? '00';
+        return hour == '00' && minute == '00' && second == '00'
+            ? date
+            : '$date $hour:$minute';
+      },
+    );
+  }
+
   static String key(DateTime date) =>
       '${date.year.toString().padLeft(4, '0')}-${date.month.toString().padLeft(2, '0')}-${date.day.toString().padLeft(2, '0')}';
 

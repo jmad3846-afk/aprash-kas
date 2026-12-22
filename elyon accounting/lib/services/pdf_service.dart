@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 import 'package:printing/printing.dart';
+import 'report_date.dart';
 
 class PdfService {
   static const _navy = PdfColor.fromInt(0xff1B2E44);
@@ -1058,7 +1059,7 @@ class PdfService {
         : '${row['currency']}'.trim();
 
     if (row['invoice_id'] != null) {
-      final invoiceNote = '${row['notes'] ?? ''}'.trim();
+      final invoiceNote = ReportDate.cleanNoteTimestamps(row['notes']).trim();
       if (!isContinuation && invoiceNote.isNotEmpty) {
         children.add(pw.Text('ملاحظات: $invoiceNote', textAlign: pw.TextAlign.right,
             style: _ts(font, size: 8, color: _ink, lineSpacing: 1.4)));
@@ -1149,8 +1150,8 @@ class PdfService {
       }
     } else if (row['voucher_id'] != null) {
       final originalCurrency = '${row['voucher_currency'] ?? currency}'.trim();
-      final note = '${row['voucher_note'] ?? ''}'.trim();
-      final extraNotes = '${row['notes'] ?? ''}'.trim();
+      final note = ReportDate.cleanNoteTimestamps(row['voucher_note']).trim();
+      final extraNotes = ReportDate.cleanNoteTimestamps(row['notes']).trim();
       if (note.isNotEmpty) {
         children.add(
           pw.Text(
@@ -2558,12 +2559,12 @@ class PdfService {
                 fontFallback: _fallback),
           ),
           pw.SizedBox(height: 8),
-          if ('${invoice['notes'] ?? ''}'.trim().isNotEmpty) ...[
+          if (ReportDate.cleanNoteTimestamps(invoice['notes']).trim().isNotEmpty) ...[
             pw.Container(
               width: double.infinity,
               padding: const pw.EdgeInsets.all(8),
               decoration: pw.BoxDecoration(color: PdfColor.fromHex('#F5F7F9'), borderRadius: pw.BorderRadius.circular(4)),
-              child: pw.Text('ملاحظات: ${invoice['notes']}', textAlign: pw.TextAlign.right,
+              child: pw.Text('ملاحظات: ${ReportDate.cleanNoteTimestamps(invoice['notes'])}', textAlign: pw.TextAlign.right,
                   style: pw.TextStyle(font: font, fontSize: 10, fontFallback: _fallback)),
             ),
             pw.SizedBox(height: 8),

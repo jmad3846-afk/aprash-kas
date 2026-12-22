@@ -2059,7 +2059,7 @@ class SyncService {
     if (date != null) parts.add('تاريخ الإدخال: $date');
     final notes = '${movement['notes'] ?? ''}'.trim();
     if (notes.isNotEmpty) parts.add(notes);
-    return parts.join(' • ');
+    return ReportDate.cleanNoteTimestamps(parts.join(' • '));
   }
 
   Future<int> _latestId(String table) async {

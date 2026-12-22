@@ -7,6 +7,7 @@ import '../data/database/app_database.dart';
 import '../providers/database_provider.dart';
 import '../services/sync_api_service.dart';
 import '../services/sync_service.dart';
+import '../services/report_date.dart';
 import 'account_management_screen.dart';
 
 /// Helper: safely parse a num from num or String (handles null/empty)
@@ -2557,7 +2558,7 @@ class _InvoiceCard extends StatelessWidget {
     final date = '${invoice['invoice_date'] ?? invoice['created_at'] ?? ''}';
     final items =
         (invoice['items'] as List? ?? []).cast<Map<String, dynamic>>();
-    final notes = '${invoice['notes'] ?? ''}'.trim();
+    final notes = ReportDate.cleanNoteTimestamps(invoice['notes']).trim();
 
     final credit = paymentType == 'credit';
     return Card(
@@ -3081,7 +3082,7 @@ class _VoucherCard extends StatelessWidget {
     final partyName = party?['name'] as String? ?? '—';
     final amount = _asNum(voucher['amount'])?.toDouble() ?? 0;
     final date = '${voucher['voucher_date'] ?? voucher['created_at'] ?? ''}';
-    final notes = '${voucher['notes'] ?? ''}'.trim();
+    final notes = ReportDate.cleanNoteTimestamps(voucher['notes']).trim();
     final inventoryExpense = voucher['expense_mode'] == 'inventory';
 
     return Card(

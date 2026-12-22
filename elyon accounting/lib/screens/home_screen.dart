@@ -9,6 +9,7 @@ import '../data/database/warehouse_repository.dart';
 import '../providers/database_provider.dart';
 import '../providers/warehouse_stock_provider.dart';
 import '../services/pdf_service.dart';
+import '../services/report_date.dart';
 import '../services/sync_api_service.dart';
 import '../services/sync_service.dart';
 import 'account_management_screen.dart';
@@ -2558,7 +2559,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                       DataCell(Text('${r['kind'] ?? ''}')),
                       DataCell(SizedBox(
                           width: 220,
-                          child: Text(['${r['memo'] ?? ''}', if ('${r['notes'] ?? ''}'.trim().isNotEmpty) 'ملاحظات: ${r['notes']}'].join('\n'),
+                          child: Text(ReportDate.cleanNoteTimestamps(['${r['memo'] ?? ''}', if ('${r['notes'] ?? ''}'.trim().isNotEmpty) 'ملاحظات: ${r['notes']}'].join('\n')),
                               maxLines: 3, overflow: TextOverflow.ellipsis))),
                       DataCell(Text(delta > 0 ? '$delta $currency' : '')),
                       DataCell(Text(delta < 0 ? '${-delta} $currency' : '')),
