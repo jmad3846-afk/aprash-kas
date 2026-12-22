@@ -1519,11 +1519,12 @@ class AppDatabase extends _$AppDatabase {
     String notes = '',
     double? approvedTotal,
     Map<int, double> warehouseStockAdjustments = const {},
+    bool postWarehouseStock = true,
   }) async =>
       transaction(() async {
         if (!['SYP', 'USD'].contains(currency))
           throw Exception('عملة الفاتورة غير صحيحة');
-        final stockDirection = _stockDirection(kind);
+        final stockDirection = postWarehouseStock ? _stockDirection(kind) : 0;
         final remainingByWarehouse = <int, double>{};
         final remainingByProduct = <int, double>{};
         double gross = 0;

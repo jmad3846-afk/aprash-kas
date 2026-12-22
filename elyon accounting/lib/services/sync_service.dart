@@ -209,6 +209,7 @@ class SyncService {
     if (accounts is! List) return [];
     final normalized = accounts.cast<Map<String, dynamic>>();
     await _reconcileDesktopToAccountCashMovements(normalized);
+    await _applyIncomingMtnInvoiceStock(normalized);
     await _importAutoApprovedWarehouseTransfers(normalized);
     // Recover approvals made before a desktop crash or on another desktop.
     for (final account in normalized) {
@@ -230,6 +231,65 @@ class SyncService {
       }
     }
     return normalized;
+  }
+
+  Future<void> _applyIncomingMtnInvoiceStock(
+      List<Map<String, dynamic>> accounts) async {
+    for (final account in accounts) {
+      for (final raw in (account['invoices'] as List? ?? const [])
+          .whereType<Map>()) {
+        final invoice = Map<String, dynamic>.from(raw);
+        final type = '${invoice['type'] ?? ''}';
+        if (type != 'mtn_sale' && type != 'mtn_return') continue;
+        final serverId = _integer(invoice['id']);
+        final invoiceUuid =
+            (invoice['client_uuid'] ?? invoice['uuid'])?.toString();
+        if (serverId == null || invoiceUuid == null || invoiceUuid.isEmpty) {
+          throw SyncApiException('تعذر تطبيق مخزون فاتورة MTN: معرّف الفاتورة غير متاح.');
+        }
+        final rawItems = (invoice['items'] as List? ?? const [])
+            .whereType<Map>()
+            .map((item) => Map<String, dynamic>.from(item))
+            .toList();
+        final currency = '${invoice['currency'] ?? 'SYP'}' == 'USD'
+            ? 'USD'
+            : 'SYP';
+        final items = await _resolveMtnInvoiceItems(invoice, rawItems, currency);
+        final direction = type == 'mtn_sale' ? -1.0 : 1.0;
+        await db.transaction(() async {
+          for (var index = 0; index < items.length; index++) {
+            final item = items[index];
+            final warehouseId = _integer(item['warehouse']);
+            final productId = _integer(item['product']);
+            final quantity = _number(item['quantity']);
+            if (warehouseId == null || productId == null ||
+                quantity == null || quantity <= 0) {
+              throw SyncApiException('تعذر تطبيق مخزون فاتورة MTN: المستودع أو المادة أو الكمية غير صالحة.');
+            }
+            final clientUuid = 'mtn-arrival:$invoiceUuid:$index';
+            final sourceId = '$serverId:$index';
+            final alreadyApplied = await db.rows(
+              'SELECT id FROM warehouse_movements WHERE client_uuid=? '
+              'OR (source_type=? AND source_id=?) LIMIT 1',
+              [Variable(clientUuid), Variable('mtn_invoice_arrival'), Variable(sourceId)],
+            );
+            if (alreadyApplied.isNotEmpty) continue;
+            await db.warehouses.change(
+              warehouseId: warehouseId,
+              productId: productId,
+              delta: direction * quantity,
+              sourceType: 'mtn_invoice_arrival',
+              sourceId: sourceId,
+              clientUuid: clientUuid,
+            );
+            await db.exec(
+              'UPDATE products SET quantity=quantity+? WHERE id=?',
+              [Variable(direction * quantity), Variable(productId)],
+            );
+          }
+        });
+      }
+    }
   }
 
   Future<Map<String, dynamic>> createAccountCashboxTransfer(
@@ -579,6 +639,7 @@ class SyncService {
           vehicleName: vehicleName,
           channelScope: movementChannel,
           approvedTotal: approvedTotal,
+          postWarehouseStock: false,
         );
         await db.recordSyncApproval(
           serverType: serverType,
