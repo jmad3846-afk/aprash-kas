@@ -505,6 +505,23 @@ class _OnlineSyncScreenState extends ConsumerState<OnlineSyncScreen> {
     }
   }
 
+  Future<void> _editCashboxTransfer(Map<String, dynamic> transfer) async {
+    final id = _asInt(transfer['id']); if (id == null) return;
+    final amount = TextEditingController(text: '${transfer['amount'] ?? ''}');
+    final notes = TextEditingController(text: '${transfer['notes'] ?? ''}');
+    final result = await showDialog<Map<String, dynamic>>(context: context, builder: (ctx) => AlertDialog(
+      title: const Text('تعديل مناقلة الصندوق'), content: Column(mainAxisSize: MainAxisSize.min, children: [
+        TextField(controller: amount, keyboardType: const TextInputType.numberWithOptions(decimal: true), decoration: const InputDecoration(labelText: 'المبلغ')),
+        TextField(controller: notes, decoration: const InputDecoration(labelText: 'ملاحظات')),
+      ]), actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('إلغاء')),
+        FilledButton(onPressed: () { final value = double.tryParse(amount.text) ?? 0; if (value > 0) Navigator.pop(ctx, {'amount':value,'notes':notes.text}); }, child: const Text('حفظ'))],
+    ));
+    amount.dispose(); notes.dispose(); if (result == null) return;
+    final updated = await _sync.api.updateCashboxTransfer(id, result);
+    await _sync.api.approve(type: 'transfer', id: id, status: 'approved');
+    await _loadPending();
+  }
+
   Future<void> _editWarehouseTransfer(Map<String, dynamic> transfer) async {
     final id = _asInt(transfer['id']);
     if (id == null) return;
@@ -970,6 +987,7 @@ class _OnlineSyncScreenState extends ConsumerState<OnlineSyncScreen> {
                     onApproveVoucher: _approveVoucher,
                     onApproveShift: _approveShift,
                     onApproveTransfer: _approveTransfer,
+                    onEditCashboxTransfer: _editCashboxTransfer,
                     onEditWarehouseTransfer: _editWarehouseTransfer,
                     onRejectWarehouseTransfer: _rejectWarehouseTransfer,
                     onReject: _reject,
@@ -1047,6 +1065,7 @@ class _AccountPendingView extends StatelessWidget {
   final Future<void> Function(Map<String, dynamic>) onEditVoucher;
   final Future<void> Function(Map<String, dynamic>) onApproveShift;
   final Future<void> Function(Map<String, dynamic>) onApproveTransfer;
+  final Future<void> Function(Map<String, dynamic>) onEditCashboxTransfer;
   final Future<void> Function(Map<String, dynamic>) onEditWarehouseTransfer;
   final Future<void> Function(Map<String, dynamic>) onRejectWarehouseTransfer;
   final Future<void> Function(String, int, String, {String? clientUuid}) onReject;
@@ -1061,6 +1080,7 @@ class _AccountPendingView extends StatelessWidget {
     required this.onEditVoucher,
     required this.onApproveShift,
     required this.onApproveTransfer,
+    required this.onEditCashboxTransfer,
     required this.onEditWarehouseTransfer,
     required this.onRejectWarehouseTransfer,
     required this.onReject,
@@ -1208,6 +1228,7 @@ class _AccountPendingView extends StatelessWidget {
                         transfer: tr,
                         busy: busy.contains('transfer-${tr['id']}'),
                         onApprove: () => onApproveTransfer(tr),
+                        onEdit: () => onEditCashboxTransfer(tr),
                         onReject: () => onReject(
                             'transfer', _asInt(tr['id']) ?? 0, 'المناقلة'),
                       ),
@@ -1250,6 +1271,7 @@ class _AccountPendingView extends StatelessWidget {
                   transfer: tr,
                   busy: busy.contains('transfer-${tr['id']}'),
                   onApprove: () => onApproveTransfer(tr),
+                  onEdit: () => onEditCashboxTransfer(tr),
                   onReject: () =>
                       onReject('transfer', _asInt(tr['id']) ?? 0, 'المناقلة'),
                 ),
@@ -1779,10 +1801,12 @@ class _TransferCard extends StatelessWidget {
   final bool busy;
   final VoidCallback onApprove;
   final VoidCallback onReject;
+  final VoidCallback onEdit;
   const _TransferCard(
       {required this.transfer,
       required this.busy,
       required this.onApprove,
+      required this.onEdit,
       required this.onReject});
   @override
   Widget build(BuildContext context) {
@@ -1804,6 +1828,8 @@ class _TransferCard extends StatelessWidget {
             const SizedBox(height: 8),
             Row(
               children: [
+                OutlinedButton.icon(onPressed: busy ? null : onEdit, icon: const Icon(Icons.edit, size: 16), label: const Text('تعديل')),
+                const SizedBox(width: 8),
                 FilledButton.icon(
                     onPressed: busy || approved ? null : onApprove,
                     icon: const Icon(Icons.check, size: 16),

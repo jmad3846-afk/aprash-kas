@@ -28,6 +28,10 @@ class CashboxTransfer extends Model
         'notes',
         'approved_by',
         'approved_at',
+        'account_status',
+        'account_approved_at',
+        'proposed_amount',
+        'edit_status',
     ];
 
     protected static function booted(): void

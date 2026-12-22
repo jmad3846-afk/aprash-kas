@@ -208,6 +208,7 @@ class SyncService {
     final accounts = data['accounts'];
     if (accounts is! List) return [];
     final normalized = accounts.cast<Map<String, dynamic>>();
+    await _reconcileDesktopToAccountCashMovements(normalized);
     await _importAutoApprovedWarehouseTransfers(normalized);
     // Recover approvals made before a desktop crash or on another desktop.
     for (final account in normalized) {
@@ -229,6 +230,109 @@ class SyncService {
       }
     }
     return normalized;
+  }
+
+  Future<Map<String, dynamic>> createAccountCashboxTransfer(
+      Map<String, dynamic> payload) async {
+    final authToken = await token();
+    if (authToken == null || authToken.isEmpty) {
+      throw SyncApiException('سجّل دخول المدير إلى السيرفر من شاشة المزامنة أولاً.');
+    }
+    api.updateConfig(baseUrl: await serverUrl(), token: authToken);
+    final response = await api.createAccountCashboxTransfer(payload);
+    final transfer = Map<String, dynamic>.from(response['transfer'] as Map);
+    await _ensureDesktopToAccountOutflow(transfer);
+    return response;
+  }
+
+  Future<void> _reconcileDesktopToAccountCashMovements(
+      List<Map<String, dynamic>> accounts) async {
+    for (final account in accounts) {
+      for (final raw in (account['transfers'] as List? ?? const [])
+          .whereType<Map>()) {
+        final transfer = Map<String, dynamic>.from(raw);
+        if (transfer['transfer_type'] != 'desktop_to_account') continue;
+        if (transfer['account_status'] == 'rejected') {
+          final uuid = '${transfer['uuid']}';
+          final outflow = await db.rows(
+            "SELECT * FROM cash_movements WHERE source_type='desktop_to_account_transfer' AND source_id=? LIMIT 1",
+            [Variable('$uuid:out')],
+          );
+          if (outflow.isEmpty) continue;
+          final refundSource = '$uuid:refund';
+          final refundExists = await db.rows(
+            "SELECT id FROM cash_movements WHERE source_type='desktop_to_account_transfer' AND source_id=? LIMIT 1",
+            [Variable(refundSource)],
+          );
+          if (refundExists.isEmpty) {
+            await db.exec(
+              "INSERT INTO cash_movements(kind,amount,currency,cashbox,memo,source_account,source_type,source_id,cashbox_id,shift_id,created_at) VALUES(?,?,?,?,?,?,'desktop_to_account_transfer',?,?,?,?)",
+              [
+                const Variable('إرجاع تحويل مرفوض'),
+                Variable((_number(outflow.first['amount']) ?? 0).abs()),
+                Variable('${outflow.first['currency']}'),
+                Variable('${outflow.first['cashbox']}'),
+                Variable('إرجاع تحويل مرفوض إلى ${account['account'] is Map ? (account['account'] as Map)['name'] ?? '' : ''}'),
+                Variable('${outflow.first['source_account'] ?? 'Desktop'}'),
+                Variable(refundSource),
+                Variable(outflow.first['cashbox_id']),
+                Variable(outflow.first['shift_id']),
+                Variable(DateTime.now().toIso8601String()),
+              ],
+            );
+          }
+          continue;
+        }
+        await _ensureDesktopToAccountOutflow(transfer,
+            updateAmount: transfer['account_status'] == 'approved');
+      }
+    }
+  }
+
+  Future<void> _ensureDesktopToAccountOutflow(Map<String, dynamic> transfer,
+      {bool updateAmount = false}) async {
+    final uuid = '${transfer['uuid'] ?? ''}';
+    final cashbox = '${transfer['from_cashbox_code'] ?? transfer['cashbox_code'] ?? ''}';
+    final currency = '${transfer['currency'] ?? ''}';
+    final amount = _number(transfer['amount']);
+    if (uuid.isEmpty || amount == null || amount <= 0 ||
+        !['GENERAL_SYP', 'GENERAL_USD', 'SHAM_SYP', 'SHAM_USD'].contains(cashbox) ||
+        !cashbox.endsWith('_$currency')) {
+      throw SyncApiException('بيانات تحويل صندوق الحساب غير صالحة.');
+    }
+    final boxes = await db.rows(
+      'SELECT id FROM cashboxes WHERE code=? AND currency=? LIMIT 1',
+      [Variable(cashbox), Variable(currency)],
+    );
+    if (boxes.isEmpty) throw SyncApiException('الصندوق $cashbox غير موجود أو عملته غير مطابقة.');
+    final existing = await db.rows(
+      "SELECT id FROM cash_movements WHERE source_type='desktop_to_account_transfer' AND source_id=? LIMIT 1",
+      [Variable('$uuid:out')],
+    );
+    if (existing.isNotEmpty) {
+      if (updateAmount) {
+        await db.exec(
+          "UPDATE cash_movements SET amount=?,cashbox=?,currency=?,cashbox_id=?,shift_id=? WHERE source_type='desktop_to_account_transfer' AND source_id=?",
+          [Variable(-amount), Variable(cashbox), Variable(currency), Variable(boxes.first['id']), Variable(_integer(transfer['shift_id'])), Variable('$uuid:out')],
+        );
+      }
+      return;
+    }
+    await db.exec(
+      "INSERT INTO cash_movements(kind,amount,currency,cashbox,memo,source_account,source_type,source_id,cashbox_id,shift_id,created_at) VALUES(?,?,?,?,?,?,'desktop_to_account_transfer',?,?,?,?)",
+      [
+        const Variable('تحويل إلى حساب موبايل'),
+        Variable(-amount),
+        Variable(currency),
+        Variable(cashbox),
+        Variable('تحويل إلى حساب الموبايل ${transfer['account'] is Map ? (transfer['account'] as Map)['name'] ?? '' : ''}'),
+        Variable(transfer['account'] is Map ? '${(transfer['account'] as Map)['name'] ?? ''}' : 'Desktop'),
+        Variable('$uuid:out'),
+        Variable(boxes.first['id']),
+        Variable(_integer(transfer['shift_id'])),
+        Variable('${transfer['created_at'] ?? DateTime.now().toIso8601String()}'),
+      ],
+    );
   }
 
   /// Apply server auto-approved transfer deltas as soon as the incoming shift
@@ -1028,6 +1132,11 @@ class SyncService {
             .whereType<Map>()
             .map((row) => Map<String, dynamic>.from(row))
             .toList();
+    final cashboxTransfers = (shift['cashbox_transfers'] as List? ?? const [])
+        .whereType<Map>()
+        .map((row) => Map<String, dynamic>.from(row))
+        .where((row) => ['account_cashbox', 'desktop_to_account'].contains(row['transfer_type']))
+        .toList();
     final summaryJson = jsonEncode({
       'invoice_count': shift['invoice_count'] ?? 0,
       'sales_totals': shift['sales_totals'] ?? const {},
@@ -1037,6 +1146,7 @@ class SyncService {
       'wallet_balances': shift['wallet_balances'] ?? const {},
       'wallet_settlement': walletSettlement,
       'warehouse_transfers': warehouseTransfers,
+      'in_shift_cashbox_transfers': cashboxTransfers,
     });
 
     int localId;
@@ -1351,10 +1461,19 @@ class SyncService {
     final worker = (transfer['account'] is Map)
         ? '${(transfer['account'] as Map)['name'] ?? ''}'
         : '';
+    const parallel = <String, String>{'GENERAL_SYP':'GENERAL_SYP','GENERAL_USD':'GENERAL_USD','SHAM_SYP':'SHAM_SYP','SHAM_USD':'SHAM_USD'};
+    final transferType = '${transfer['transfer_type'] ?? 'transfer'}';
+    final inShift = transferType == 'account_cashbox' || transferType == 'desktop_to_account';
+    if (inShift && (parallel[from] != to || !parallel.containsKey(from) || !from.endsWith('_$currency'))) {
+      throw SyncApiException('يجب تطابق صندوق الحساب مع الصندوق الموازي وعملته على الديسكتوب.');
+    }
+    final shiftId = _integer(transfer['shift_id']);
+    final shiftUuid = transfer['shift_uuid']?.toString();
+    final resolvedShiftId = shiftId ?? (shiftUuid == null ? null : _integer((await db.rows('SELECT server_id FROM shift_archives WHERE uuid=? LIMIT 1', [Variable(shiftUuid)])).firstOrNull?['server_id']));
 
     await db.transaction(() async {
       await db.exec(
-        'INSERT INTO worker_wallet_ledger(uuid,worker_name,cashbox_code,currency,amount,kind,memo,occurred_at,approval_status) VALUES(?,?,?,?,?,?,?,?,?)',
+        'INSERT OR IGNORE INTO worker_wallet_ledger(uuid,worker_name,cashbox_code,currency,amount,kind,memo,occurred_at,approval_status,shift_id) VALUES(?,?,?,?,?,?,?,?,?,?)',
         [
           Variable('${transfer['uuid'] ?? ''}'),
           Variable(worker),
@@ -1366,10 +1485,11 @@ class SyncService {
           Variable(
               '${transfer['created_at'] ?? DateTime.now().toIso8601String()}'),
           const Variable('approved'),
+          Variable(resolvedShiftId),
         ],
       );
       await db.exec(
-        'INSERT INTO worker_wallet_ledger(uuid,worker_name,cashbox_code,currency,amount,kind,memo,occurred_at,approval_status) VALUES(?,?,?,?,?,?,?,?,?)',
+        'INSERT OR IGNORE INTO worker_wallet_ledger(uuid,worker_name,cashbox_code,currency,amount,kind,memo,occurred_at,approval_status,shift_id) VALUES(?,?,?,?,?,?,?,?,?,?)',
         [
           Variable('${transfer['uuid'] ?? ''}_in'),
           Variable(worker),
@@ -1381,8 +1501,28 @@ class SyncService {
           Variable(
               '${transfer['created_at'] ?? DateTime.now().toIso8601String()}'),
           const Variable('approved'),
+          Variable(resolvedShiftId),
         ],
       );
+      if (inShift) {
+        final desktopEntries = transferType == 'account_cashbox'
+            ? <Map<String, Object?>>[{'code': to, 'amount': amount, 'suffix': 'desktop-in'}]
+            : <Map<String, Object?>>[{'code': from, 'amount': -amount, 'suffix': 'desktop-out'}];
+        for (final entry in desktopEntries) {
+          final code = '${entry['code']}';
+          final cashboxRows = await db.rows('SELECT id FROM cashboxes WHERE code=? AND currency=?', [Variable(code), Variable(currency)]);
+          if (cashboxRows.isEmpty) throw SyncApiException('الصندوق $code غير موجود أو عملته غير مطابقة.');
+          final sourceId = '${clientUuid}:${entry['suffix']}';
+          final existingMovement = await db.rows(
+            "SELECT id FROM cash_movements WHERE source_type='account_cashbox_transfer' AND source_id=? LIMIT 1",
+            [Variable(sourceId)],
+          );
+          if (existingMovement.isEmpty) {
+            await db.exec("INSERT INTO cash_movements(kind,amount,currency,cashbox,memo,source_account,source_type,source_id,cashbox_id,created_at) VALUES(?,?,?,?,?,?,'account_cashbox_transfer',?,?,?)", [
+              Variable('تحويل محفظة حساب'), Variable(entry['amount']), Variable(currency), Variable(code), Variable('مناقلة $worker • $notes'), Variable(worker), Variable(sourceId), Variable(cashboxRows.first['id']), Variable('${transfer['created_at'] ?? DateTime.now().toIso8601String()}')]);
+          }
+        }
+      }
       await db.recordSyncApproval(
         serverType: serverType,
         serverId: serverId,

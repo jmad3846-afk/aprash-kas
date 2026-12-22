@@ -2219,6 +2219,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                         onPressed: () => _transferCash(db),
                         icon: const Icon(Icons.swap_horiz),
                         label: const Text('مناقلة بين الصناديق')),
+                    FilledButton.tonalIcon(onPressed: () => _transferToAccount(), icon: const Icon(Icons.send_to_mobile), label: const Text('تحويل إلى حساب موبايل')),
                   ],
                 ),
               ),
@@ -2335,6 +2336,35 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     }
     amount.dispose();
     rate.dispose();
+  }
+
+  Future<void> _transferToAccount() async {
+    try {
+    final api = SyncApiService();
+    final sync = SyncService(db: ref.read(databaseProvider), api: api);
+    final authToken = await sync.token();
+    if (authToken == null || authToken.isEmpty) {
+      throw SyncApiException('سجّل دخول المدير إلى السيرفر من شاشة المزامنة أولاً.');
+    }
+    api.updateConfig(baseUrl: await sync.serverUrl(), token: authToken);
+    final accountsResponse = await api.fetchAccounts();
+    final accounts = (accountsResponse['accounts'] as List? ?? const []).whereType<Map>().map((e) => Map<String,dynamic>.from(e)).toList();
+    if (accounts.isEmpty || !mounted) return;
+    final amount = TextEditingController(); String cashbox = 'GENERAL_SYP'; int accountId = accounts.first['id'] as int;
+    final result = await showDialog<Map<String,dynamic>>(context: context, builder: (ctx) => StatefulBuilder(builder: (ctx, refresh) => AlertDialog(
+      title: const Text('تحويل إلى حساب موبايل'), content: SizedBox(width: 420, child: Column(mainAxisSize: MainAxisSize.min, children: [
+        DropdownButtonFormField<int>(value: accountId, decoration: const InputDecoration(labelText: 'الحساب'), items: accounts.map((a) => DropdownMenuItem(value: a['id'] as int, child: Text('${a['name']}'))).toList(), onChanged: (v) => refresh(() => accountId = v ?? accountId)),
+        DropdownButtonFormField<String>(value: cashbox, decoration: const InputDecoration(labelText: 'الصندوق الموازي'), items: const ['GENERAL_SYP','GENERAL_USD','SHAM_SYP','SHAM_USD'].map((c) => DropdownMenuItem(value:c,child:Text(c))).toList(),onChanged:(v)=>refresh(()=>cashbox=v??cashbox)),
+        TextField(controller: amount, keyboardType: const TextInputType.numberWithOptions(decimal:true),decoration:const InputDecoration(labelText:'المبلغ')),
+      ])), actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('إلغاء')),FilledButton(onPressed:()=>Navigator.pop(ctx,{'account_id':accountId,'cashbox_code':cashbox,'amount':double.tryParse(amount.text)??0}),child:const Text('إرسال'))],
+    )));
+    amount.dispose(); if (result == null || (result['amount'] as double) <= 0) return;
+    await sync.createAccountCashboxTransfer(result);
+    if (mounted) setState(() {});
+    if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('أُرسل طلب التحويل إلى الحساب للموافقة.')));
+    } catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('تعذر إنشاء التحويل: ${e.toString().replaceFirst('Exception: ', '')}')));
+    }
   }
 
   Widget _metric(String label, Object? val) => Padding(

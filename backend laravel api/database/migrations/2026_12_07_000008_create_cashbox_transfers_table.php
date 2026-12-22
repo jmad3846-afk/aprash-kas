@@ -22,6 +22,10 @@ return new class extends Migration
             $table->text('notes')->nullable();
             $table->foreignId('approved_by')->nullable()->constrained('users')->nullOnDelete();
             $table->timestamp('approved_at')->nullable();
+            $table->string('account_status')->default('not_required');
+            $table->timestamp('account_approved_at')->nullable();
+            $table->decimal('proposed_amount', 15, 2)->nullable();
+            $table->string('edit_status')->default('none');
             $table->timestamps();
 
             $table->index(['status', 'account_id']);

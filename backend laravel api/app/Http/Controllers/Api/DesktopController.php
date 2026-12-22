@@ -484,6 +484,46 @@ class DesktopController extends Controller
         });
     }
 
+    public function updateCashboxTransfer(Request $request, int $transfer)
+    {
+        $data = $request->validate([
+            'amount' => ['required', 'numeric', 'gt:0'],
+            'notes' => ['nullable', 'string', 'max:2000'],
+        ]);
+        $row = CashboxTransfer::whereKey($transfer)->lockForUpdate()->firstOrFail();
+        if ($row->transfer_type === 'desktop_to_account' && $row->account_status === 'approved') abort(422, 'تم اعتماد التعديل من الحساب مسبقاً.');
+        if ($row->transfer_type === 'desktop_to_account') {
+            $row->update(['proposed_amount' => $data['amount'], 'edit_status' => 'pending_edit_confirmation', 'notes' => $data['notes'] ?? null]);
+        } else {
+            if ($row->status !== CashboxTransfer::STATUS_PENDING) abort(422, 'لا يمكن تعديل مناقلة تمت معالجتها.');
+            $row->update(['amount' => $data['amount'], 'notes' => $data['notes'] ?? null]);
+        }
+        return response()->json(['transfer' => $row->fresh(['account'])]);
+    }
+
+    public function createAccountCashboxTransfer(Request $request)
+    {
+        $data = $request->validate([
+            'account_id' => ['required','integer','exists:users,id'],
+            'cashbox_code' => ['required', Rule::in(['GENERAL_SYP','GENERAL_USD','SHAM_SYP','SHAM_USD'])],
+            'amount' => ['required','numeric','gt:0'], 'notes' => ['nullable','string','max:2000'],
+        ]);
+        $currency = str_ends_with($data['cashbox_code'], '_USD') ? 'USD' : 'SYP';
+        $shiftId = Shift::where('account_id', $data['account_id'])
+            ->where('status', Shift::STATUS_OPEN)
+            ->latest('created_at')
+            ->value('id');
+        $transfer = CashboxTransfer::create([
+            'uuid' => (string) Uuid::uuid4(), 'account_id' => $data['account_id'],
+            'shift_id' => $shiftId,
+            'transfer_type' => 'desktop_to_account', 'from_cashbox_code' => $data['cashbox_code'],
+            'to_cashbox_code' => $data['cashbox_code'], 'currency' => $currency,
+            'amount' => $data['amount'], 'status' => 'approved', 'account_status' => 'pending',
+            'approved_by' => $request->user()->id, 'approved_at' => now(), 'notes' => $data['notes'] ?? null,
+        ]);
+        return response()->json(['transfer' => $transfer], 201);
+    }
+
     public function rejectWarehouseTransfer(int $transfer)
     {
         $model = DB::transaction(function () use ($transfer) {
@@ -608,6 +648,10 @@ class DesktopController extends Controller
             $shift->setAttribute('sold_benzine', $fuelTotals['بنزين']);
             $shift->setAttribute('sales_by_cashbox', $salesByCashbox);
             $shift->setAttribute('wallet_balances', $walletSummary);
+            $shift->setAttribute('cashbox_transfers', CashboxTransfer::where('shift_id', $shift->id)
+                ->whereIn('transfer_type', ['account_cashbox', 'desktop_to_account'])
+                ->where(function ($q) { $q->where('status', 'approved')->orWhere('account_status', 'approved'); })
+                ->orderBy('created_at')->get(['uuid','transfer_type','from_cashbox_code','to_cashbox_code','amount','currency','notes','created_at','account_status']));
         }
 
         $transfers = CashboxTransfer::with(['account'])
@@ -846,12 +890,45 @@ class DesktopController extends Controller
         }
 
         if ($data['type'] === 'transfer') {
-            $transfer = CashboxTransfer::findOrFail($data['id']);
-            $transfer->update([
-                'status' => $data['status'],
-                'approved_by' => $approverId,
-                'approved_at' => now(),
-            ]);
+            $transfer = DB::transaction(function () use ($data, $approverId) {
+                $transfer = CashboxTransfer::whereKey($data['id'])->lockForUpdate()->firstOrFail();
+                if ($transfer->status !== CashboxTransfer::STATUS_PENDING) {
+                    if ($transfer->status === $data['status']) return $transfer->fresh(['account', 'approver']);
+                    abort(422, 'تمت معالجة المناقلة مسبقاً.');
+                }
+
+                if ($data['status'] === CashboxTransfer::STATUS_APPROVED
+                    && $transfer->transfer_type === 'account_cashbox') {
+                    $mapping = [
+                        'GENERAL_SYP' => 'SYP', 'GENERAL_USD' => 'USD',
+                        'SHAM_SYP' => 'SYP', 'SHAM_USD' => 'USD',
+                    ];
+                    $code = (string) $transfer->from_cashbox_code;
+                    if (! isset($mapping[$code])
+                        || $transfer->to_cashbox_code !== $code
+                        || $mapping[$code] !== strtoupper((string) $transfer->currency)) {
+                        abort(422, 'يجب اختيار الصندوق الموازي المطابق تماماً.');
+                    }
+
+                    // The mobile balance is the sum of signed ledger rows. Debit
+                    // exactly once when desktop approval succeeds; transfer sync
+                    // retries cannot recreate this UUID or charge the wallet twice.
+                    WorkerWalletEntry::firstOrCreate(['uuid' => $transfer->uuid . ':desktop-approval-out'], [
+                        'account_id' => $transfer->account_id,
+                        'shift_id' => $transfer->shift_id,
+                        'cashbox_code' => $code,
+                        'currency' => strtoupper((string) $transfer->currency),
+                        'amount' => -abs((float) $transfer->amount),
+                        'kind' => 'account_transfer_out',
+                        'reference' => $transfer->uuid,
+                        'memo' => 'تحويل معتمد إلى صندوق الديسكتوب',
+                        'occurred_at' => $transfer->created_at ?? now(),
+                    ]);
+                }
+
+                $transfer->update(['status'=>$data['status'], 'approved_by'=>$approverId, 'approved_at'=>now()]);
+                return $transfer->fresh(['account','approver']);
+            });
 
             return response()->json([
                 'message' => 'تم تحديث حالة المناقلة بنجاح.',

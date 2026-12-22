@@ -419,7 +419,7 @@ class SyncController extends Controller
 
             'transfers' => ['nullable', 'array'],
             'transfers.*.uuid' => ['required', 'string', 'max:64'],
-            'transfers.*.transfer_type' => ['nullable', Rule::in(['transfer', 'handover'])],
+            'transfers.*.transfer_type' => ['nullable', Rule::in(['transfer', 'handover', 'account_cashbox'])],
             'transfers.*.shift_id' => ['nullable', 'integer'],
             'transfers.*.shift_uuid' => ['nullable', 'string', 'max:64'],
             'transfers.*.from_cashbox_code' => ['required', 'string', 'max:50'],
@@ -1121,6 +1121,12 @@ class SyncController extends Controller
                     $transferData['transfer_type'] = $transferData['transfer_type'] ?? CashboxTransfer::TYPE_TRANSFER;
                     $transferData['currency'] = $transferData['currency'] ?? 'SYP';
                     $transferData['status'] = CashboxTransfer::STATUS_PENDING;
+                    if ($transferData['transfer_type'] === 'account_cashbox') {
+                        $cashboxes = ['GENERAL_SYP', 'GENERAL_USD', 'SHAM_SYP', 'SHAM_USD'];
+                        if (!in_array($transferData['from_cashbox_code'], $cashboxes, true) || $transferData['to_cashbox_code'] !== $transferData['from_cashbox_code'] || !str_ends_with($transferData['from_cashbox_code'], '_'.$transferData['currency'])) {
+                            throw ValidationException::withMessages(['transfers' => 'يجب اختيار الصندوق الموازي المطابق تماماً.']);
+                        }
+                    }
 
                     $transfer = CashboxTransfer::create($transferData);
                     $activityService->record(
@@ -1285,7 +1291,8 @@ class SyncController extends Controller
         });
 
         $transfers = CashboxTransfer::where('account_id', $accountId)
-            ->get(['uuid', 'transfer_type', 'status', 'approved_at']);
+            ->get(['uuid', 'transfer_type', 'status', 'approved_at', 'account_status', 'account_approved_at', 'from_cashbox_code', 'amount', 'currency', 'notes']);
+        $incomingTransfers = CashboxTransfer::where('account_id', $accountId)->where('transfer_type', 'desktop_to_account')->where('status', 'approved')->where('account_status', 'pending')->get();
         $warehouseTransfers = WarehouseTransfer::with(['fromWarehouse', 'toWarehouse'])
             ->where('account_id', $accountId)
             ->get([
@@ -1298,9 +1305,36 @@ class SyncController extends Controller
             'vouchers' => $vouchers,
             'shifts' => $shifts,
             'transfers' => $transfers,
+            'incoming_transfers' => $incomingTransfers,
             'warehouse_transfers' => $warehouseTransfers,
             'synced_at' => now()->toIso8601String(),
         ]);
+    }
+
+    public function decideCashboxTransfer(Request $request, string $uuid)
+    {
+        $data = $request->validate(['decision' => ['required', Rule::in(['approved', 'rejected'])], 'amount' => ['nullable','numeric','gt:0']]);
+        $transfer = DB::transaction(function () use ($request, $uuid, $data) {
+            $row = CashboxTransfer::where('uuid', $uuid)->where('account_id', $request->user()->id)->lockForUpdate()->firstOrFail();
+            if ($row->transfer_type !== 'desktop_to_account' || $row->status !== 'approved') abort(422, 'طلب التحويل غير متاح.');
+            $editPending = $row->edit_status === 'pending_edit_confirmation';
+            if (!$editPending && $row->account_status !== 'pending') abort(422, 'تمت معالجة الطلب مسبقاً.');
+            if ($editPending && $data['decision'] === 'approved') {
+                $row->amount = $row->proposed_amount ?? $data['amount'] ?? $row->amount;
+                $row->proposed_amount = null; $row->edit_status = 'none';
+            } elseif ($editPending) { $row->proposed_amount = null; $row->edit_status = 'none'; }
+            $row->update(['account_status' => $editPending ? 'approved' : $data['decision'], 'account_approved_at' => now()]);
+            if (!$editPending && $data['decision'] === 'approved') {
+                WorkerWalletEntry::firstOrCreate(['uuid' => $row->uuid.':account-in'], [
+                    'account_id' => $row->account_id, 'cashbox_code' => $row->to_cashbox_code,
+                    'currency' => $row->currency, 'amount' => $row->amount,
+                    'kind' => 'desktop_transfer_in', 'reference' => $row->uuid,
+                    'memo' => 'تحويل من الديسكتوب', 'occurred_at' => $row->created_at,
+                ]);
+            }
+            return $row;
+        });
+        return response()->json(['transfer' => $transfer]);
     }
 
     /**

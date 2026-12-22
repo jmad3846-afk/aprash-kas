@@ -136,6 +136,9 @@ class ApiService {
   Future<Map<String, dynamic>> walletSummary() =>
       _request(() => _dio.get('/sync/wallet'));
 
+  Future<Map<String, dynamic>> decideCashboxTransfer(String uuid, String decision, {Object? amount}) =>
+      _request(() => _dio.post('/sync/cashbox-transfers/$uuid/decision', data: {'decision': decision, if (amount != null) 'amount': amount}));
+
   Future<Map<String, dynamic>> superManagerActivity() =>
       _request(() => _dio.get('/super-manager/activity'));
 

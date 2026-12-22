@@ -163,6 +163,20 @@ class SyncService {
 
     Future<void> pushWalletBatch(List<Map<String, dynamic>> batch) async {
       for (final transfer in batch) {
+        if (transfer['transfer_type'] == 'account_cashbox') {
+          await api.pushTransfers([{
+            'uuid': transfer['uuid'], 'transfer_type': 'account_cashbox',
+            'from_cashbox_code': transfer['from_cashbox_code'],
+            'to_cashbox_code': transfer['to_cashbox_code'], 'amount': transfer['amount'],
+            'currency': transfer['currency'], 'shift_uuid': transfer['shift_uuid'],
+            'created_at': transfer['created_at'],
+          }]);
+          final uuid = '${transfer['uuid']}';
+          await LocalDb.removePendingWalletTransfer(uuid);
+          syncedWalletTransferUuids.add(uuid);
+          pushed++;
+          continue;
+        }
         final entries = (transfer['entries'] as List? ?? const [])
             .map((entry) => Map<String, dynamic>.from(entry as Map))
             .toList();
@@ -259,7 +273,7 @@ class SyncService {
 
     // 3) جلب حالات الاعتماد
     final status = await api.syncStatus();
-    final approved = await _applyStatuses(status);
+    final approved = await _applyStatuses(status, accountId: accountId);
 
     // Approval may have changed the live stock after the initial reference
     // pull. Refresh the warehouse baseline so approved local invoices are not
@@ -292,7 +306,7 @@ class SyncService {
   }
 
   /// تحديث sync_status المحلي من حالات السيرفر.
-  Future<(int, int)> _applyStatuses(Map<String, dynamic> status) async {
+  Future<(int, int)> _applyStatuses(Map<String, dynamic> status, {int? accountId}) async {
     final invoiceStatuses = <String, String>{};
     for (final e in (status['invoices'] as List? ?? [])) {
       final m = Map<String, dynamic>.from(e as Map);
@@ -310,6 +324,38 @@ class SyncService {
     final shiftStatuses = <String, String>{};
     final finalShiftStatuses = <String, String>{};
     final shiftSettlementStatuses = <String, String>{};
+    final transferStatuses = <String, String>{};
+    for (final e in (status['transfers'] as List? ?? const [])) {
+      final row = Map<String, dynamic>.from(e as Map);
+      if (row['uuid'] != null) transferStatuses['${row['uuid']}'] = '${row['status']}';
+    }
+    for (final transfer in LocalDb.getPendingWalletTransfers()) {
+      if (transfer['transfer_type'] != 'account_cashbox') continue;
+      final state = transferStatuses['${transfer['uuid']}'];
+      if (state == 'rejected') {
+        final refundKey = 'wallet_refund_${transfer['uuid']}';
+        final alreadyRefunded = LocalDb.walletSnapshotFor(accountId).any((row) => row['reconciled_transfer'] == transfer['uuid']);
+        if (!alreadyRefunded) {
+          final entries = (transfer['entries'] as List? ?? const []).whereType<Map>();
+          final out = entries.where((e) => e['kind'] == 'wallet_transfer_out').firstOrNull;
+          if (out != null) {
+            final snapshot = LocalDb.walletSnapshotFor(accountId).map((e) => Map<String,dynamic>.from(e)).toList();
+            final code = '${out['cashbox_code']}'; final idx = snapshot.indexWhere((e) => e['cashbox_code'] == code);
+            if (idx >= 0) { snapshot[idx]['balance'] = (_syncNum(snapshot[idx]['balance'])?.toDouble() ?? 0) + (_syncNum(out['amount'])?.toDouble() ?? 0).abs(); snapshot[idx]['reconciled_transfer'] = transfer['uuid']; await LocalDb.saveWalletSnapshot(accountId, snapshot); }
+            final refund = Map<String, dynamic>.from(out)..['uuid'] = '${out['uuid']}:rejected-refund'..['kind'] = 'wallet_transfer_refund'..['amount'] = (_syncNum(out['amount'])?.toDouble() ?? 0).abs()..['memo'] = 'إرجاع مناقلة مرفوضة';
+            await api.pushWalletEntries([refund]);
+          }
+        }
+      }
+      if (state == 'rejected' || state == 'approved') await LocalDb.removePendingWalletTransfer('${transfer['uuid']}');
+    }
+    final incomingRows = (status['incoming_transfers'] as List? ?? const []).whereType<Map>();
+    for (final raw in incomingRows) {
+      final row = Map<String, dynamic>.from(raw);
+      final uuid = '${row['uuid']}';
+      final old = LocalDb.getPendingWalletTransfers().where((t) => t['uuid'] == uuid).firstOrNull;
+      await LocalDb.savePendingWalletTransfer({...?old, ...row, 'transfer_type':'desktop_to_account', 'incoming_prompt':true, 'account_id':accountId});
+    }
     final warehouseTransferRows = <String, Map<String, dynamic>>{};
     for (final e in (status['warehouse_transfers'] as List? ?? const [])) {
       final row = Map<String, dynamic>.from(e as Map);

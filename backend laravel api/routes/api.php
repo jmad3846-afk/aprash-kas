@@ -34,6 +34,7 @@ Route::middleware(['auth:sanctum', 'account.active'])->group(function () {
 
     // جلب حالات اعتماد الحركات (uuid + approval_status) للموبايل
     Route::get('/sync/status', [SyncController::class, 'status']);
+    Route::post('/sync/cashbox-transfers/{uuid}/decision', [SyncController::class, 'decideCashboxTransfer']);
 
     // أرصدة محافظ العامل (للموبايل)
     Route::get('/sync/wallet', [SyncController::class, 'walletSummary']);
@@ -50,6 +51,8 @@ Route::middleware(['auth:sanctum', 'account.active', 'admin'])->prefix('desktop'
     Route::patch('/vouchers/{voucher}', [DesktopController::class, 'updatePendingVoucher']);
     Route::get('/warehouses', [DesktopController::class, 'warehouses']);
     Route::patch('/warehouse-transfers/{transfer}', [DesktopController::class, 'updateWarehouseTransfer']);
+    Route::patch('/cashbox-transfers/{transfer}', [DesktopController::class, 'updateCashboxTransfer']);
+    Route::post('/cashbox-transfers', [DesktopController::class, 'createAccountCashboxTransfer']);
     Route::post('/warehouse-transfers/{transfer}/reject', [DesktopController::class, 'rejectWarehouseTransfer']);
     Route::post('/approve', [DesktopController::class, 'approve']);
     Route::post('/approve-batch', [DesktopController::class, 'approveBatch']);

@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 import 'package:uuid/uuid.dart';
 
 import '../state/app_controller.dart';
+import '../services/local_db.dart';
 
 num? _walletNum(Object? value) => value is num
     ? value
@@ -18,6 +19,8 @@ class WorkerWalletScreen extends StatefulWidget {
 class _WorkerWalletScreenState extends State<WorkerWalletScreen> {
   List<Map<String, dynamic>> _balances = [];
   bool _loading = false;
+  bool _wasSyncing = false;
+  bool _refreshingAfterSync = false;
 
   static const _wallets = <String, String>{
     'GENERAL_SYP': 'عام سوري',
@@ -26,14 +29,56 @@ class _WorkerWalletScreenState extends State<WorkerWalletScreen> {
     'SHAM_USD': 'شام كاش دولار',
   };
 
+  Future<void> _createAccountTransfer(AppController controller) async {
+    final amountCtrl = TextEditingController();
+    String cashbox = 'GENERAL_SYP';
+    final result = await showDialog<Map<String, dynamic>>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(builder: (ctx, refresh) => AlertDialog(
+        title: const Text('تحويل إلى صندوق الديسكتوب'),
+        content: SizedBox(width: 420, child: Column(mainAxisSize: MainAxisSize.min, children: [
+          DropdownButtonFormField<String>(isExpanded: true, value: cashbox, decoration: const InputDecoration(labelText: 'صندوق الحساب'),
+            items: _wallets.entries.map((e) => DropdownMenuItem(value: e.key, child: Text('${e.value} → ${e.value} (الديسكتوب)', overflow: TextOverflow.ellipsis))).toList(), onChanged: (v) => refresh(() => cashbox = v ?? cashbox)),
+          TextField(controller: amountCtrl, keyboardType: const TextInputType.numberWithOptions(decimal: true), decoration: const InputDecoration(labelText: 'المبلغ')),
+        ])), actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('إلغاء')),
+          FilledButton(onPressed: () { final amount = double.tryParse(amountCtrl.text) ?? 0; final bal = _balances.where((b) => b['cashbox_code'] == cashbox).firstOrNull; if (amount > 0 && amount <= (_walletNum(bal?['balance'])?.toDouble() ?? 0)) Navigator.pop(ctx, {'cashbox':cashbox,'amount':amount}); else ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('أدخل مبلغاً صحيحاً لا يتجاوز رصيد الصندوق.'))); }, child: const Text('تحويل'))],
+      )),
+    );
+    amountCtrl.dispose();
+    if (result == null) return;
+    final code = '${result['cashbox']}'; final amount = result['amount'] as double;
+    final uuid = const Uuid().v4(); final now = DateTime.now().toIso8601String();
+    final shift = controller.currentShift;
+    await controller.savePendingWalletTransfer({'uuid':uuid,'account_id':controller.user?.id,'transfer_type':'account_cashbox','from_cashbox_code':code,'to_cashbox_code':code,'amount':amount,'currency':code.endsWith('_USD')?'USD':'SYP','created_at':now,'shift_uuid':shift?.uuid,'entries':[{'uuid':const Uuid().v4(),'cashbox_code':code,'currency':code.endsWith('_USD')?'USD':'SYP','amount':-amount,'kind':'wallet_transfer_out','reference':uuid,'occurred_at':now,'shift_uuid':shift?.uuid,'memo':'تحويل إلى صندوق الديسكتوب'}]});
+    if (mounted) setState(() { final i = _balances.indexWhere((b) => b['cashbox_code'] == code); if (i >= 0) _balances[i]['balance'] = (_walletNum(_balances[i]['balance'])?.toDouble() ?? 0) - amount; });
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text('تم حفظ التحويل في سجل الحركات المعلقة. اضغط «مزامنة» لإرساله للمحاسب.'),
+      ));
+    }
+  }
+
   @override
   void initState() {
     super.initState();
+    final controller = context.read<AppController>();
+    _wasSyncing = controller.syncing;
+    controller.addListener(_onControllerChanged);
     _load(showLoading: true);
+  }
+
+  void _onControllerChanged() {
+    final controller = context.read<AppController>();
+    if (_wasSyncing && !controller.syncing && !_refreshingAfterSync) {
+      _refreshingAfterSync = true;
+      _load().whenComplete(() => _refreshingAfterSync = false);
+    }
+    _wasSyncing = controller.syncing;
   }
 
   @override
   void dispose() {
+    context.read<AppController>().removeListener(_onControllerChanged);
     super.dispose();
   }
 
@@ -55,6 +100,25 @@ class _WorkerWalletScreenState extends State<WorkerWalletScreen> {
       if (mounted) setState(() => _balances = balances);
     } catch (_) {
       // The cached baseline and local pending movements remain visible offline.
+    }
+    await _processIncomingTransfers(context.read<AppController>());
+  }
+
+  Future<void> _processIncomingTransfers(AppController controller) async {
+    for (final transfer in LocalDb.getPendingWalletTransfers().where((t) => t['transfer_type'] == 'desktop_to_account' && t['incoming_prompt'] == true)) {
+      if (!mounted) return;
+      final approve = await showDialog<bool>(context: context, barrierDismissible: false, builder: (ctx) => AlertDialog(
+        title: Text(transfer['edit_status'] == 'pending_edit_confirmation' ? 'تأكيد تعديل التحويل' : 'تحويل وارد من الديسكتوب'),
+        content: Text('${transfer['edit_status'] == 'pending_edit_confirmation' ? transfer['proposed_amount'] : transfer['amount']} ${transfer['currency']} إلى ${_wallets['${transfer['to_cashbox_code']}'] ?? transfer['to_cashbox_code']}\n${transfer['notes'] ?? ''}'),
+        actions: [TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('رفض')), FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('موافقة'))],
+      ));
+      if (approve == null) continue;
+      await controller.api.decideCashboxTransfer('${transfer['uuid']}', approve ? 'approved' : 'rejected', amount: transfer['proposed_amount']);
+      await LocalDb.removePendingWalletTransfer('${transfer['uuid']}');
+      if (approve) {
+        await controller.api.pushWalletEntries([{'uuid':'${transfer['uuid']}:account-in','cashbox_code':transfer['to_cashbox_code'],'currency':transfer['currency'],'amount':transfer['amount'],'kind':'desktop_transfer_in','reference':transfer['uuid'],'memo':'تحويل من الديسكتوب','occurred_at':transfer['created_at'],'shift_uuid':controller.currentShift?.uuid}]);
+        await controller.refreshWalletBalances();
+      }
     }
   }
 
@@ -304,6 +368,7 @@ class _WorkerWalletScreenState extends State<WorkerWalletScreen> {
                     style: TextStyle(fontWeight: FontWeight.bold),
                   ),
                   const SizedBox(height: 8),
+                  FilledButton.icon(onPressed: () => _createAccountTransfer(context.read<AppController>()), icon: const Icon(Icons.swap_horiz), label: const Text('تحويل إلى صندوق الديسكتوب')),
                   for (final entry in _wallets.entries)
                     Card(
                       child: ListTile(

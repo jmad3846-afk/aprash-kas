@@ -18,7 +18,7 @@ class AppDatabase extends _$AppDatabase {
   AppDatabase() : super(driftDatabase(name: 'elyon_accounting'));
   AppDatabase.forTesting(QueryExecutor executor) : super(executor);
   @override
-  int get schemaVersion => 52;
+  int get schemaVersion => 53;
   late final WarehouseRepository warehouses = WarehouseRepository(this);
 
   @override
@@ -650,6 +650,7 @@ class AppDatabase extends _$AppDatabase {
             await addColumnIfMissing('invoices', 'notes', 'ALTER TABLE invoices ADD COLUMN notes TEXT');
             await addColumnIfMissing('vouchers', 'notes', 'ALTER TABLE vouchers ADD COLUMN notes TEXT');
           }
+          if (from < 53) await _createSettlementStorage();
         },
       );
 
@@ -746,9 +747,11 @@ class AppDatabase extends _$AppDatabase {
 
   Future<void> _createSettlementStorage() async {
     final columns = await customSelect('PRAGMA table_info(cash_movements)').get();
-    for (final column in ['source_type', 'source_id', 'cashbox_id']) {
+    for (final column in ['source_type', 'source_id', 'cashbox_id', 'shift_id']) {
       if (columns.any((row) => row.data['name'] == column)) continue;
-      final type = column == 'cashbox_id' ? 'INTEGER REFERENCES cashboxes(id)' : 'TEXT';
+      final type = column == 'cashbox_id' || column == 'shift_id'
+          ? 'INTEGER'
+          : 'TEXT';
       await customStatement('ALTER TABLE cash_movements ADD COLUMN $column $type');
     }
     await customStatement('''CREATE UNIQUE INDEX IF NOT EXISTS cash_settlement_source

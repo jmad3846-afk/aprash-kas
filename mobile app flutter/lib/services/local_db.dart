@@ -443,6 +443,10 @@ class LocalDb {
     await Hive.box(walletTransfersBox).delete(uuid);
   }
 
+  static Future<void> updatePendingWalletTransfer(String uuid, Map<String, dynamic> value) async {
+    await Hive.box(walletTransfersBox).put(uuid, value);
+  }
+
   // ---------- Session ----------
 
   static Future<void> clearSession() async {

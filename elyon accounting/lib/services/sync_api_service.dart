@@ -20,7 +20,7 @@ class SyncApiException implements Exception {
 /// وهذا العميل لا يعرف شيئاً عن قاعدة البيانات — يستقبل القيم جاهزة.
 class SyncApiService {
   static const Duration _timeout = Duration(seconds: 20);
-  static const String productionBaseUrl = 'https://elyon-accounting.tech/api';
+  static const String productionBaseUrl = 'http://127.0.0.1:8000/api';
 
   String _baseUrl;
   String? _token;
@@ -194,6 +194,12 @@ class SyncApiService {
   Future<Map<String, dynamic>> updateWarehouseTransfer(
           int id, Map<String, dynamic> body) =>
       _request('PATCH', '/desktop/warehouse-transfers/$id', body: body);
+
+  Future<Map<String, dynamic>> updateCashboxTransfer(int id, Map<String, dynamic> body) =>
+      _request('PATCH', '/desktop/cashbox-transfers/$id', body: body);
+
+  Future<Map<String, dynamic>> createAccountCashboxTransfer(Map<String, dynamic> body) =>
+      _request('POST', '/desktop/cashbox-transfers', body: body);
 
   Future<Map<String, dynamic>> rejectWarehouseTransfer(int id) =>
       _request('POST', '/desktop/warehouse-transfers/$id/reject');
