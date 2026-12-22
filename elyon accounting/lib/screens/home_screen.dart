@@ -2050,6 +2050,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     AppDatabase db,
     Map<String, Object?> invoice,
   ) async {
+    final fullInvoice = (await db.rows('SELECT * FROM invoices WHERE id=?', [Variable(invoice['id'])])).first;
     final items = await db.rows(
       "SELECT p.name,w.type AS warehouse_type,COALESCE(u.name,'لتر') AS unit,ii.quantity,ii.unit_price,ii.line_total FROM invoice_items ii JOIN products p ON p.id=ii.product_id LEFT JOIN warehouses w ON w.id=ii.warehouse_id LEFT JOIN units u ON u.id=p.unit_id WHERE ii.invoice_id=?",
       [Variable(invoice['id'])],
@@ -2059,7 +2060,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
         [Variable(invoice['id'])]);
     final settings = await db.rows('SELECT key,value FROM app_settings');
     await PdfService.showInvoicePreview(
-        context, {...invoice, 'payments': payments}, items,
+        context, {...invoice, ...fullInvoice, 'payments': payments}, items,
         center: {for (final r in settings) '${r['key']}': r['value']});
   }
 
@@ -2400,7 +2401,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
           final person = p.data!.first;
           return FutureBuilder<List<Map<String, Object?>>>(
             future: db.rows(
-              "SELECT i.id invoice_id,NULL voucher_id,i.kind,CASE WHEN i.payment='نقدي' THEN 0 ELSE i.total-i.first_payment END amount,i.currency,i.created_at,i.total invoice_total,i.first_payment invoice_paid,CASE WHEN i.payment='نقدي' THEN 0 ELSE i.total-i.first_payment END invoice_remaining,i.discount invoice_discount,(SELECT group_concat(ip.wallet || ' • ' || ip.amount || CASE WHEN ip.wallet LIKE '%_USD' THEN ' USD' ELSE ' SYP' END || ' • يعادل ' || ip.invoice_amount || ' ' || i.currency, char(10)) FROM invoice_payments ip WHERE ip.invoice_id=i.id) payment_details,NULL voucher_amount,NULL voucher_currency,NULL voucher_exchange_rate,NULL voucher_note,'فاتورة رقم ' || i.id || ' • إجمالي ' || i.total || ' • مسدد ' || i.first_payment || CASE WHEN i.discount>0 THEN ' • خصم/سمح ' || i.discount ELSE '' END memo,CASE WHEN i.kind IN ('بيع','مرتجع توريد','سماح مشتريات') THEN CASE WHEN i.payment='نقدي' THEN 0 ELSE i.total-i.first_payment END ELSE -CASE WHEN i.payment='نقدي' THEN 0 ELSE i.total-i.first_payment END END balance_delta FROM invoices i WHERE i.person_id=? UNION ALL SELECT NULL,v.id,v.kind,COALESCE(v.converted_amount,v.amount),CASE WHEN v.exchange_rate IS NOT NULL THEN v.converted_currency ELSE v.currency END,v.created_at,NULL,NULL,COALESCE(v.converted_amount,v.amount),0,NULL,v.amount,v.currency,v.exchange_rate,v.memo,'سند رقم ' || v.id || CASE WHEN COALESCE(v.memo,'')<>'' THEN ' • ' || v.memo ELSE '' END,CASE WHEN v.kind LIKE '%قبض%' THEN -COALESCE(v.converted_amount,v.amount) WHEN v.kind='ديون قديمة' AND v.memo LIKE '%عليه%' THEN COALESCE(v.converted_amount,v.amount) WHEN v.kind='ديون قديمة' THEN -COALESCE(v.converted_amount,v.amount) ELSE COALESCE(v.converted_amount,v.amount) END FROM vouchers v WHERE v.person_id=? UNION ALL SELECT a.invoice_id,NULL,CASE WHEN a.kind='granted' THEN 'سماح مبيعات' ELSE 'سماح مشتريات' END,0,a.currency,i.created_at,NULL,NULL,a.amount,a.amount,NULL,NULL,NULL,NULL,NULL,'سمح معتمد • ' || a.amount,CASE WHEN a.kind='granted' THEN -a.amount ELSE a.amount END FROM allowances a JOIN invoices i ON i.id=a.invoice_id AND i.kind IN ('بيع','توريد') WHERE a.person_id=? AND a.approval_state='approved' ORDER BY created_at ASC",
+              "SELECT i.id invoice_id,NULL voucher_id,i.kind,CASE WHEN i.payment='نقدي' THEN 0 ELSE i.total-i.first_payment END amount,i.currency,i.created_at,i.total invoice_total,i.first_payment invoice_paid,CASE WHEN i.payment='نقدي' THEN 0 ELSE i.total-i.first_payment END invoice_remaining,i.discount invoice_discount,(SELECT group_concat(ip.wallet || ' • ' || ip.amount || CASE WHEN ip.wallet LIKE '%_USD' THEN ' USD' ELSE ' SYP' END || ' • يعادل ' || ip.invoice_amount || ' ' || i.currency, char(10)) FROM invoice_payments ip WHERE ip.invoice_id=i.id) payment_details,NULL voucher_amount,NULL voucher_currency,NULL voucher_exchange_rate,NULL voucher_note,i.notes,'فاتورة رقم ' || i.id || ' • إجمالي ' || i.total || ' • مسدد ' || i.first_payment || CASE WHEN i.discount>0 THEN ' • خصم/سمح ' || i.discount ELSE '' END memo,CASE WHEN i.kind IN ('بيع','مرتجع توريد','سماح مشتريات') THEN CASE WHEN i.payment='نقدي' THEN 0 ELSE i.total-i.first_payment END ELSE -CASE WHEN i.payment='نقدي' THEN 0 ELSE i.total-i.first_payment END END balance_delta FROM invoices i WHERE i.person_id=? UNION ALL SELECT NULL,v.id,v.kind,COALESCE(v.converted_amount,v.amount),CASE WHEN v.exchange_rate IS NOT NULL THEN v.converted_currency ELSE v.currency END,v.created_at,NULL,NULL,COALESCE(v.converted_amount,v.amount),0,NULL,v.amount,v.currency,v.exchange_rate,v.memo,v.notes,'سند رقم ' || v.id || CASE WHEN COALESCE(v.memo,'')<>'' THEN ' • ' || v.memo ELSE '' END,CASE WHEN v.kind LIKE '%قبض%' THEN -COALESCE(v.converted_amount,v.amount) WHEN v.kind='ديون قديمة' AND v.memo LIKE '%عليه%' THEN COALESCE(v.converted_amount,v.amount) WHEN v.kind='ديون قديمة' THEN -COALESCE(v.converted_amount,v.amount) ELSE COALESCE(v.converted_amount,v.amount) END FROM vouchers v WHERE v.person_id=? UNION ALL SELECT a.invoice_id,NULL,CASE WHEN a.kind='granted' THEN 'سماح مبيعات' ELSE 'سماح مشتريات' END,0,a.currency,i.created_at,NULL,NULL,a.amount,a.amount,NULL,NULL,NULL,NULL,NULL,NULL,'سمح معتمد • ' || a.amount,CASE WHEN a.kind='granted' THEN -a.amount ELSE a.amount END FROM allowances a JOIN invoices i ON i.id=a.invoice_id AND i.kind IN ('بيع','توريد') WHERE a.person_id=? AND a.approval_state='approved' ORDER BY created_at ASC",
               [Variable(selectedPerson!), Variable(selectedPerson!), Variable(selectedPerson!)],
             ),
             builder: (c, s) {
@@ -2527,8 +2528,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                       DataCell(Text('${r['kind'] ?? ''}')),
                       DataCell(SizedBox(
                           width: 220,
-                          child: Text('${r['memo'] ?? ''}',
-                              maxLines: 2, overflow: TextOverflow.ellipsis))),
+                          child: Text(['${r['memo'] ?? ''}', if ('${r['notes'] ?? ''}'.trim().isNotEmpty) 'ملاحظات: ${r['notes']}'].join('\n'),
+                              maxLines: 3, overflow: TextOverflow.ellipsis))),
                       DataCell(Text(delta > 0 ? '$delta $currency' : '')),
                       DataCell(Text(delta < 0 ? '${-delta} $currency' : '')),
                       DataCell(Text('${balance.toStringAsFixed(2)} $currency')),
@@ -3089,6 +3090,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                     if (standaloneAllowance())
                       _input(amountCtrl, 'قيمة السمح', numeric: true),
                     if (!standaloneAllowance()) ...[
+                    _input(notesCtrl, 'ملاحظات', max: 3),
                     if (active != Module.returns) _input(discountCtrl,
                         active == Module.sales ? 'خصم ممنوح' : 'خصم مكتسب',
                         numeric: true, onChanged: (_) => refresh(() {})),
@@ -3401,6 +3403,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                         amount: receiptAmount,
                         currency: '${state['currency']}',
                         memo: memoCtrl.text,
+                        notes: notesCtrl.text,
                         rate: rate,
                         cashbox: '${state['cashbox']}',
                         accountCurrency: state['kind'] == 'قبض'
@@ -3476,6 +3479,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                         payments: state['invoicePayments']
                             as List<Map<String, Object?>>,
                         items: invoiceItems,
+                        notes: notesCtrl.text,
                         discount: active == Module.returns ? 0 : (num.tryParse(discountCtrl.text.trim())?.toDouble() ?? 0),
                         warehouseStockAdjustments:
                             ref.read(warehouseLiveStockProvider).remoteAdjustments,

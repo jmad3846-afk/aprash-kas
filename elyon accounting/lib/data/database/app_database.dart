@@ -18,7 +18,7 @@ class AppDatabase extends _$AppDatabase {
   AppDatabase() : super(driftDatabase(name: 'elyon_accounting'));
   AppDatabase.forTesting(QueryExecutor executor) : super(executor);
   @override
-  int get schemaVersion => 51;
+  int get schemaVersion => 52;
   late final WarehouseRepository warehouses = WarehouseRepository(this);
 
   @override
@@ -646,6 +646,10 @@ class AppDatabase extends _$AppDatabase {
           if (from < 48) await _createSourceIdentity();
           if (from < 49) await _createSyncIdentity();
           if (from < 51) await _createAllowanceStorage();
+          if (from < 52) {
+            await addColumnIfMissing('invoices', 'notes', 'ALTER TABLE invoices ADD COLUMN notes TEXT');
+            await addColumnIfMissing('vouchers', 'notes', 'ALTER TABLE vouchers ADD COLUMN notes TEXT');
+          }
         },
       );
 
@@ -907,10 +911,10 @@ class AppDatabase extends _$AppDatabase {
     'CREATE TABLE persons(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,phone TEXT,address TEXT,type TEXT NOT NULL DEFAULT \'كلاهما\',notes TEXT,balance_syp REAL NOT NULL DEFAULT 0,balance_usd REAL NOT NULL DEFAULT 0,balance_sham REAL NOT NULL DEFAULT 0,old_debt REAL NOT NULL DEFAULT 0,old_debt_direction TEXT NOT NULL DEFAULT \'عليه\',old_debt_syp REAL NOT NULL DEFAULT 0,old_debt_usd REAL NOT NULL DEFAULT 0,old_debt_sham REAL NOT NULL DEFAULT 0,opening_locked INTEGER NOT NULL DEFAULT 0,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)',
     'CREATE TABLE units(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL UNIQUE)',
     'CREATE TABLE products(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,code TEXT,unit_id INTEGER NOT NULL REFERENCES units(id),currency TEXT NOT NULL,cost_price REAL NOT NULL,sale_price REAL NOT NULL,cost_syp REAL NOT NULL DEFAULT 0,sale_syp REAL NOT NULL DEFAULT 0,cost_usd REAL NOT NULL DEFAULT 0,sale_usd REAL NOT NULL DEFAULT 0,quantity REAL NOT NULL DEFAULT 0,opening_qty REAL NOT NULL DEFAULT 0,opening_locked INTEGER NOT NULL DEFAULT 0)',
-    'CREATE TABLE invoices(id INTEGER PRIMARY KEY AUTOINCREMENT,kind TEXT NOT NULL,person_id INTEGER NOT NULL REFERENCES persons(id),currency TEXT NOT NULL,payment TEXT NOT NULL,total REAL NOT NULL,discount REAL NOT NULL DEFAULT 0,first_payment REAL NOT NULL DEFAULT 0,cashbox TEXT NOT NULL DEFAULT \'MULTI\',created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,vehicle_id INTEGER REFERENCES mtn_vehicles(id) ON DELETE SET NULL,vehicle_name TEXT,channel TEXT,settlement_type TEXT,wallet_id TEXT,customer_id INTEGER,supplier_id INTEGER,client_uuid TEXT UNIQUE)',
+    'CREATE TABLE invoices(id INTEGER PRIMARY KEY AUTOINCREMENT,kind TEXT NOT NULL,person_id INTEGER NOT NULL REFERENCES persons(id),currency TEXT NOT NULL,payment TEXT NOT NULL,total REAL NOT NULL,discount REAL NOT NULL DEFAULT 0,first_payment REAL NOT NULL DEFAULT 0,cashbox TEXT NOT NULL DEFAULT \'MULTI\',created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,vehicle_id INTEGER REFERENCES mtn_vehicles(id) ON DELETE SET NULL,vehicle_name TEXT,channel TEXT,settlement_type TEXT,wallet_id TEXT,customer_id INTEGER,supplier_id INTEGER,client_uuid TEXT UNIQUE,notes TEXT)',
     'CREATE TABLE invoice_payments(id INTEGER PRIMARY KEY AUTOINCREMENT,invoice_id INTEGER NOT NULL REFERENCES invoices(id) ON DELETE CASCADE,wallet TEXT NOT NULL,amount REAL NOT NULL,invoice_amount REAL NOT NULL,exchange_rate REAL)',
     'CREATE TABLE invoice_items(id INTEGER PRIMARY KEY AUTOINCREMENT,invoice_id INTEGER NOT NULL REFERENCES invoices(id),product_id INTEGER NOT NULL REFERENCES products(id),warehouse_id INTEGER REFERENCES warehouses(id),quantity REAL NOT NULL,unit_price REAL NOT NULL,cost_price REAL NOT NULL,line_total REAL NOT NULL,previous_cost_price REAL,previous_sale_price REAL)',
-    'CREATE TABLE vouchers(id INTEGER PRIMARY KEY AUTOINCREMENT,kind TEXT NOT NULL,person_id INTEGER NOT NULL REFERENCES persons(id),amount REAL NOT NULL,currency TEXT NOT NULL,cashbox TEXT NOT NULL DEFAULT \'GENERAL_SYP\',converted_amount REAL,converted_currency TEXT,exchange_rate REAL,memo TEXT,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,client_uuid TEXT UNIQUE)',
+    'CREATE TABLE vouchers(id INTEGER PRIMARY KEY AUTOINCREMENT,kind TEXT NOT NULL,person_id INTEGER NOT NULL REFERENCES persons(id),amount REAL NOT NULL,currency TEXT NOT NULL,cashbox TEXT NOT NULL DEFAULT \'GENERAL_SYP\',converted_amount REAL,converted_currency TEXT,exchange_rate REAL,memo TEXT,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,client_uuid TEXT UNIQUE,notes TEXT)',
     'CREATE TABLE employees(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,job_title TEXT,phone TEXT,wage REAL NOT NULL DEFAULT 0,currency TEXT NOT NULL DEFAULT \'SYP\',advance_balance REAL NOT NULL DEFAULT 0)',
     'CREATE TABLE employee_transactions(id INTEGER PRIMARY KEY AUTOINCREMENT,employee_id INTEGER NOT NULL REFERENCES employees(id),kind TEXT NOT NULL,amount REAL NOT NULL,currency TEXT NOT NULL,memo TEXT,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)',
     'CREATE TABLE expense_categories(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL UNIQUE,is_default INTEGER NOT NULL DEFAULT 0)',
@@ -1509,6 +1513,7 @@ class AppDatabase extends _$AppDatabase {
     int? vehicleId,
     String? vehicleName,
     String? channelScope,
+    String notes = '',
     double? approvedTotal,
     Map<int, double> warehouseStockAdjustments = const {},
   }) async =>
@@ -1632,7 +1637,7 @@ class AppDatabase extends _$AppDatabase {
         }
         final outstanding = (total - paidTotal).clamp(0.0, total).toDouble();
         await exec(
-          'INSERT INTO invoices(kind,person_id,currency,payment,total,discount,first_payment,cashbox,created_at,vehicle_id,vehicle_name,channel,client_uuid) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
+          'INSERT INTO invoices(kind,person_id,currency,payment,total,discount,first_payment,cashbox,created_at,vehicle_id,vehicle_name,channel,client_uuid,notes) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
           [
             Variable(kind),
             Variable(person),
@@ -1649,6 +1654,7 @@ class AppDatabase extends _$AppDatabase {
             Variable(vehicleName),
             Variable(channelScope),
             Variable(clientUuid),
+            Variable(notes.trim()),
           ],
         );
         final id =
@@ -2290,6 +2296,7 @@ class AppDatabase extends _$AppDatabase {
     required double amount,
     required String currency,
     required String memo,
+    String notes = '',
     double? rate,
     bool cash = true,
     String cashbox = 'GENERAL_SYP',
@@ -2326,7 +2333,7 @@ class AppDatabase extends _$AppDatabase {
                     ? part / partRate!
                     : part * partRate!;
             await exec(
-                'INSERT INTO vouchers(kind,person_id,amount,currency,cashbox,converted_amount,converted_currency,exchange_rate,memo,client_uuid) VALUES(?,?,?,?,?,?,?,?,?,?)',
+                'INSERT INTO vouchers(kind,person_id,amount,currency,cashbox,converted_amount,converted_currency,exchange_rate,memo,client_uuid,notes) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
                 [
                   Variable(kind),
                   Variable(person),
@@ -2336,7 +2343,7 @@ class AppDatabase extends _$AppDatabase {
                   Variable(convertedPart),
                   Variable(settledCurrency),
                   Variable(partRate),
-                  Variable(memo), Variable(clientUuid)
+                  Variable(memo), Variable(clientUuid), Variable(notes.trim())
                 ]);
             final balanceColumn =
                 settledCurrency == 'USD' ? 'balance_usd' : 'balance_syp';
@@ -2369,7 +2376,7 @@ class AppDatabase extends _$AppDatabase {
                 ? amount / rate!
                 : amount * rate!;
         await exec(
-          'INSERT INTO vouchers(kind,person_id,amount,currency,cashbox,converted_amount,converted_currency,exchange_rate,memo,client_uuid) VALUES(?,?,?,?,?,?,?,?,?,?)',
+          'INSERT INTO vouchers(kind,person_id,amount,currency,cashbox,converted_amount,converted_currency,exchange_rate,memo,client_uuid,notes) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
           [
             Variable(kind),
             Variable(person),
@@ -2379,7 +2386,7 @@ class AppDatabase extends _$AppDatabase {
             Variable(converted),
             Variable(settledCurrency),
             Variable(rate),
-            Variable(memo), Variable(clientUuid),
+            Variable(memo), Variable(clientUuid), Variable(notes.trim()),
           ],
         );
         final sign = kind == 'قبض' ? -1 : 1;

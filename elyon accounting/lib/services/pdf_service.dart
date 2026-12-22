@@ -1058,6 +1058,12 @@ class PdfService {
         : '${row['currency']}'.trim();
 
     if (row['invoice_id'] != null) {
+      final invoiceNote = '${row['notes'] ?? ''}'.trim();
+      if (!isContinuation && invoiceNote.isNotEmpty) {
+        children.add(pw.Text('ملاحظات: $invoiceNote', textAlign: pw.TextAlign.right,
+            style: _ts(font, size: 8, color: _ink, lineSpacing: 1.4)));
+        children.add(pw.SizedBox(height: 3));
+      }
       if (isContinuation) {
         children.add(
           pw.Text(
@@ -1144,6 +1150,7 @@ class PdfService {
     } else if (row['voucher_id'] != null) {
       final originalCurrency = '${row['voucher_currency'] ?? currency}'.trim();
       final note = '${row['voucher_note'] ?? ''}'.trim();
+      final extraNotes = '${row['notes'] ?? ''}'.trim();
       if (note.isNotEmpty) {
         children.add(
           pw.Text(
@@ -1152,6 +1159,10 @@ class PdfService {
             style: _ts(font, size: 8, color: _ink, lineSpacing: 1.4),
           ),
         );
+      }
+      if (extraNotes.isNotEmpty) {
+        children.add(pw.Text('ملاحظات: $extraNotes', textAlign: pw.TextAlign.right,
+            style: _ts(font, size: 8, color: _ink, lineSpacing: 1.4)));
       }
       final amount = row['voucher_amount'] as num?;
       final rate = row['voucher_exchange_rate'] as num?;
@@ -2547,6 +2558,16 @@ class PdfService {
                 fontFallback: _fallback),
           ),
           pw.SizedBox(height: 8),
+          if ('${invoice['notes'] ?? ''}'.trim().isNotEmpty) ...[
+            pw.Container(
+              width: double.infinity,
+              padding: const pw.EdgeInsets.all(8),
+              decoration: pw.BoxDecoration(color: PdfColor.fromHex('#F5F7F9'), borderRadius: pw.BorderRadius.circular(4)),
+              child: pw.Text('ملاحظات: ${invoice['notes']}', textAlign: pw.TextAlign.right,
+                  style: pw.TextStyle(font: font, fontSize: 10, fontFallback: _fallback)),
+            ),
+            pw.SizedBox(height: 8),
+          ],
           pw.Container(
               padding:
                   const pw.EdgeInsets.symmetric(horizontal: 12, vertical: 8),
