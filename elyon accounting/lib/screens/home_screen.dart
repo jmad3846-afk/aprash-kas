@@ -143,6 +143,7 @@ class HomeScreen extends ConsumerStatefulWidget {
 class _HomeScreenState extends ConsumerState<HomeScreen> {
   Module active = Module.overview;
   String _role = 'admin';
+  int _incomeSummaryResetKey = 0;
   Timer? _unifiedSyncTimer;
   Timer? _warehouseStockTimer;
   bool _unifiedSyncInProgress = false;
@@ -536,10 +537,12 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                 if (code.text == 'elyon54321') {
                   await db.resetAllData();
                   ref.invalidate(warehouseLiveStockProvider);
-                  if (context.mounted)
+                  if (context.mounted) {
+                    setState(() => _incomeSummaryResetKey++);
                     ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
                         content:
                             Text('تم تصفير البيانات وإعادة تهيئة النظام')));
+                  }
                 } else if (context.mounted) {
                   ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
                       content: Text('رمز التصفير غير صحيح'),
@@ -1188,7 +1191,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                 : active == Module.dailyReport
                     ? const DailyReportScreen()
                 : active == Module.reports
-                    ? ProfitIncomeScreen(db: db)
+                    ? ProfitIncomeScreen(
+                        key: ValueKey(_incomeSummaryResetKey), db: db)
                     : active == Module.cash
                         ? _cash(db)
                         : active == Module.statistics
@@ -2746,6 +2750,17 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
         builder: (c, s) {
           if (!s.hasData)
             return const Center(child: CircularProgressIndicator());
+          if (s.data!.isEmpty) {
+            return Column(children: [
+              ListTile(
+                leading: IconButton(
+                  onPressed: () => setState(() => selectedEmployee = null),
+                  icon: const Icon(Icons.arrow_forward),
+                ),
+                title: const Text('لم يتم العثور على العامل'),
+              ),
+            ]);
+          }
           final e = s.data!.first;
           return Column(
             children: [
@@ -3899,15 +3914,23 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
               )),
     );
     if (amount != null && amount > 0) {
-      await db.saveEmployeeMove(
-        e['id'] as int,
-        '${e['name']}',
-        kind,
-        amount,
-        currency,
-        cashbox: cashbox,
-      );
-      setState(() {});
+      try {
+        await db.saveEmployeeMove(
+          e['id'] as int,
+          '${e['name']}',
+          kind,
+          amount,
+          currency,
+          cashbox: cashbox,
+        );
+        if (mounted) setState(() {});
+      } catch (error) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            content: Text('$error'.replaceFirst('Exception: ', '')),
+          ));
+        }
+      }
     }
     c.dispose();
   }

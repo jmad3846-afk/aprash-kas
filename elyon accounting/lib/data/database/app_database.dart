@@ -1356,6 +1356,9 @@ class AppDatabase extends _$AppDatabase {
           'invoice_payments',
           'invoice_items',
           'cash_movements',
+          'income_values',
+          'allowances',
+          'sync_approved_movements',
           'vouchers',
           'invoices',
           'mtn_revenue_distributions',
@@ -2756,12 +2759,14 @@ class AppDatabase extends _$AppDatabase {
   }) async =>
       transaction(() async {
         _validateWallet(cashbox, currency);
+        final stamp = DateTime.now().toIso8601String();
         await exec(
-            'INSERT INTO revenues(amount,currency,memo,category_id,client_uuid) VALUES(?,?,?,?,?)',
+            'INSERT INTO revenues(amount,currency,memo,created_at,category_id,client_uuid) VALUES(?,?,?,?,?,?)',
             [
               Variable(amount),
               Variable(currency),
               Variable(memo),
+              Variable(stamp),
               Variable(category),
               Variable(clientUuid),
             ]);
@@ -2774,6 +2779,7 @@ class AppDatabase extends _$AppDatabase {
             Variable(cashbox),
             Variable(memo),
             Variable(sourceAccount),
+            Variable(stamp),
           ],
         );
       });
@@ -3378,6 +3384,32 @@ class AppDatabase extends _$AppDatabase {
           {String cashbox = 'GENERAL_SYP'}) async =>
       transaction(() async {
         _validateWallet(cashbox, currency);
+        if (kind == 'تسديد سلفة') {
+          final advanceRows = await rows(
+            "SELECT COALESCE(SUM(CASE WHEN kind='سلفة' THEN amount WHEN kind='تسديد سلفة' THEN -amount ELSE 0 END),0) AS remaining FROM employee_transactions WHERE employee_id=? AND currency=?",
+            [Variable(employee), Variable(currency)],
+          );
+          final remaining =
+              _databaseNum(advanceRows.first['remaining'])?.toDouble() ?? 0;
+          if (amount > remaining + 0.0001) {
+            throw Exception(
+              'مبلغ التسديد أكبر من السلفة المتبقية. المتبقي: ${remaining.toStringAsFixed(2)} $currency، المدخل: ${amount.toStringAsFixed(2)} $currency',
+            );
+          }
+        }
+        if (kind == 'سلفة' || kind == 'أجر') {
+          final balanceRows = await rows(
+            'SELECT COALESCE(SUM(amount),0) AS balance FROM cash_movements WHERE cashbox=? AND currency=?',
+            [Variable(cashbox), Variable(currency)],
+          );
+          final available =
+              _databaseNum(balanceRows.first['balance'])?.toDouble() ?? 0;
+          if (amount > available + 0.000001) {
+            throw Exception(
+              'رصيد الصندوق غير كافٍ. المتاح: ${available.toStringAsFixed(2)} $currency، المبلغ المطلوب: ${amount.toStringAsFixed(2)} $currency',
+            );
+          }
+        }
         await exec(
           'INSERT INTO employee_transactions(employee_id,kind,amount,currency) VALUES(?,?,?,?)',
           [
