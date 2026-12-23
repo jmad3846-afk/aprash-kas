@@ -931,54 +931,6 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  // اختيار المستودع (من المستودعات المُسندة للحساب)
-                  DropdownButtonFormField<String?>(
-                    value:
-                        _warehouse != null &&
-                            warehouses.any(
-                              (w) => w.uniqueKey == _warehouse!.uniqueKey,
-                            )
-                        ? _warehouse!.uniqueKey
-                        : null,
-                    decoration: const InputDecoration(
-                      labelText: 'المستودع',
-                      border: OutlineInputBorder(),
-                    ),
-                    items: [
-                      const DropdownMenuItem<String?>(
-                        value: null,
-                        child: Text('—'),
-                      ),
-                      ...warehouses.map(
-                        (w) => DropdownMenuItem<String?>(
-                          value: w.uniqueKey,
-                          child: Text(
-                            '${w.name} • ${w.type} • المتوفر ${_availableWarehouseQuantity(w).toStringAsFixed(2)} لتر',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                      ),
-                    ],
-                    onChanged: (key) {
-                      final w = key == null
-                          ? null
-                          : warehouses
-                                .where((e) => e.uniqueKey == key)
-                                .firstOrNull;
-                      setState(() => _warehouse = w);
-                      for (final l in _lines) {
-                        if (l.warehouse != null) {
-                          l.priceController.text = _priceForWarehouse(
-                            l.warehouse!,
-                            purchase: _isPurchase,
-                          ).toStringAsFixed(2);
-                          _recalcLine(l);
-                        }
-                      }
-                    },
-                  ),
-                  const SizedBox(height: 8),
                   for (int i = 0; i < _lines.length; i++) ...[
                     _InvoiceLineTile(
                       line: _lines[i],
