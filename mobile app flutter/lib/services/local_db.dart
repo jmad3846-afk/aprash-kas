@@ -379,8 +379,9 @@ class LocalDb {
   /// المتاح محلياً = أحدث كمية محسوبة من الخادم (وتشمل الحركات المرفوعة
   /// غير المعتمدة) + تأثير الحركات المحلية التي لم تصل إلى الخادم بعد.
   static double availableWarehouseQuantity(Warehouse warehouse,
-      {String? excludingMovementUuid}) =>
-      WarehouseRepository.available(warehouse, excludingMovementUuid: excludingMovementUuid);
+      {String? excludingMovementUuid, int? productId}) =>
+      WarehouseRepository.available(warehouse,
+          excludingMovementUuid: excludingMovementUuid, productId: productId);
   // ---------- Cashboxes ----------
 
   static List<Cashbox> getCashboxes() {

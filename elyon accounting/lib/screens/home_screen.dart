@@ -297,8 +297,13 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
         _role != 'admin') return;
     _warehouseStockFetchInProgress = true;
     try {
+      final db = ref.read(databaseProvider);
+      // The server quantity may predate locally committed invoice movements.
+      // Applying (server - current local) in that case would cancel those
+      // movements in WarehousesScreen until the desktop snapshot is accepted.
+      if ((await db.warehouses.pending()).isNotEmpty) return;
       final sync = SyncService(
-        db: ref.read(databaseProvider),
+        db: db,
         api: SyncApiService(),
       );
       if (!await sync.isConfigured()) return;
@@ -530,6 +535,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
               if (accepted == true) {
                 if (code.text == 'elyon54321') {
                   await db.resetAllData();
+                  ref.invalidate(warehouseLiveStockProvider);
                   if (context.mounted)
                     ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
                         content:

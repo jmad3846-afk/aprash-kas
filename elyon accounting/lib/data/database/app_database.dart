@@ -1350,7 +1350,9 @@ class AppDatabase extends _$AppDatabase {
           'vouchers',
           'invoices',
           'mtn_revenue_distributions',
+          'warehouse_movements',
           'warehouse_product_stock',
+          'warehouse_transfer_deltas',
           'warehouse_product_prices',
           'employee_transactions',
           'employees',
@@ -1665,6 +1667,7 @@ class AppDatabase extends _$AppDatabase {
           throw Exception('يجب أن تساوي دفعات المرتجع النقدي صافي المرتجع');
         }
         final outstanding = (total - paidTotal).clamp(0.0, total).toDouble();
+        final invoiceStockIdentity = clientUuid ?? WarehouseRepository.newUuid();
         await exec(
           'INSERT INTO invoices(kind,person_id,currency,payment,total,discount,first_payment,cashbox,created_at,vehicle_id,vehicle_name,channel,client_uuid,notes) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
           [
@@ -1682,7 +1685,7 @@ class AppDatabase extends _$AppDatabase {
             Variable(vehicleId),
             Variable(vehicleName),
             Variable(channelScope),
-            Variable(clientUuid),
+            Variable(invoiceStockIdentity),
             Variable(notes.trim()),
           ],
         );
@@ -1744,7 +1747,8 @@ class AppDatabase extends _$AppDatabase {
                 productId, _databaseNum(i['warehouse'])?.toInt());
             final lineId = (await rows('SELECT last_insert_rowid() id')).first['id'];
             await warehouses.change(warehouseId: warehouseId, productId: productId,
-                delta: q * stockDirection, sourceType: 'invoice_line', sourceId: '$lineId');
+                delta: q * stockDirection, sourceType: 'invoice_line',
+                sourceId: '$invoiceStockIdentity:$lineId');
           }
           if (kind == 'توريد') {
             await exec(
@@ -1868,6 +1872,8 @@ class AppDatabase extends _$AppDatabase {
     Map<String, Object?> invoice, {
     Map<int, double> warehouseStockAdjustments = const {},
   }) async {
+    final invoiceStockIdentity =
+        '${invoice['client_uuid'] ?? 'legacy-invoice-$id'}';
     if (invoice['settlement_type'] != null &&
         (await rows("SELECT id FROM worker_wallet_ledger WHERE uuid LIKE ? LIMIT 1",
           [Variable('return-invoice-$id-%')])).isNotEmpty) {
@@ -1914,7 +1920,8 @@ class AppDatabase extends _$AppDatabase {
         final delta = qty * (oldDirection < 0 ? 1 : -1);
         final productId = (item['product_id'] as num).toInt();
         await warehouses.change(warehouseId: await warehouses.resolveWarehouse(productId, warehouseId),
-            productId: productId, delta: delta, sourceType: 'invoice_reversal', sourceId: WarehouseRepository.newUuid());
+            productId: productId, delta: delta, sourceType: 'invoice_reversal',
+            sourceId: '$invoiceStockIdentity:${item['id']}');
       }
       if (invoice['kind'] == 'توريد' &&
           item['previous_cost_price'] != null &&
@@ -2115,6 +2122,8 @@ class AppDatabase extends _$AppDatabase {
             await rows('SELECT * FROM invoices WHERE id=?', [Variable(id)]);
         if (oldRows.isEmpty) throw Exception('الفاتورة غير موجودة');
         final old = oldRows.first;
+        final invoiceStockIdentity =
+            '${old['client_uuid'] ?? 'legacy-invoice-$id'}';
         await _reverseInvoice(
           id,
           old,
@@ -2233,7 +2242,7 @@ class AppDatabase extends _$AppDatabase {
             final lineId = (await rows('SELECT last_insert_rowid() id')).first['id'];
             await warehouses.change(warehouseId: await warehouses.resolveWarehouse(productId, warehouseId),
                 productId: productId, delta: qty * stockDirection,
-                sourceType: 'invoice_line', sourceId: '$lineId');
+                sourceType: 'invoice_line', sourceId: '$invoiceStockIdentity:$lineId');
           }
           if (kind == 'توريد') {
             await exec(

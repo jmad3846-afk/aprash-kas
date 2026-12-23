@@ -122,6 +122,11 @@ class AppController extends ChangeNotifier {
     }
   }
 
+  /// Refresh the shared stock baseline when a stock-sensitive screen opens.
+  /// Local pending invoice/transfer journals remain overlaid on that baseline.
+  Future<void> refreshSharedWarehouseSnapshot() =>
+      _refreshSharedWarehouseSnapshot();
+
   String _warehouseSignature(List<Warehouse> warehouses) {
     final rows = warehouses.map((warehouse) => warehouse.toJson()).toList()
       ..sort(
@@ -310,6 +315,9 @@ class AppController extends ChangeNotifier {
     } finally {
       syncing = false;
       pendingCount = LocalDb.pendingCountFor(user?.id);
+      if (syncResult != null && user != null) {
+        unawaited(_refreshSharedWarehouseSnapshot());
+      }
       final stateChanged =
           pendingCount != initialPendingCount ||
           accountBlocked != initialAccountBlocked ||
@@ -382,7 +390,7 @@ class AppController extends ChangeNotifier {
     // account for multiple lines from the same warehouse.
     if (movement.isInvoice &&
         const {'sale', 'mtn_sale', 'purchase_return'}.contains(movement.type)) {
-      final remainingByWarehouse = <String, double>{};
+      final remainingByWarehouseProduct = <String, double>{};
       for (final item in movement.items) {
         final rawWarehouseId = item.warehouseExternalId ?? movement.warehouseId;
         if (rawWarehouseId == null) {
@@ -395,17 +403,20 @@ class AppController extends ChangeNotifier {
         if (warehouse == null) {
           return 'المستودع المحدد غير موجود. حدّث بيانات المستودعات ثم أعد المحاولة.';
         }
-        final key = warehouse.uniqueKey;
-        final available = remainingByWarehouse[key] ??
+        final productId = item.itemId ??
+            (warehouse.prices.length == 1 ? warehouse.prices.single.itemId : null);
+        final key = '${warehouse.uniqueKey}:${productId ?? '*'}';
+        final available = remainingByWarehouseProduct[key] ??
             LocalDb.availableWarehouseQuantity(
               warehouse,
               excludingMovementUuid: movement.uuid,
+              productId: productId,
             );
         if (!item.quantity.isFinite || item.quantity <= 0 ||
             available + 0.000001 < item.quantity) {
           return 'الكمية المتاحة في ${warehouse.name} هي ${available.toStringAsFixed(3)} لتر فقط.';
         }
-        remainingByWarehouse[key] = available - item.quantity;
+        remainingByWarehouseProduct[key] = available - item.quantity;
       }
     }
     if (movement.expenseMode == 'inventory') {

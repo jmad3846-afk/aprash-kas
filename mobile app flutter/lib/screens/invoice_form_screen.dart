@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:uuid/uuid.dart';
@@ -120,6 +122,7 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
   @override
   void initState() {
     super.initState();
+    unawaited(context.read<AppController>().refreshSharedWarehouseSnapshot());
     final existing = widget.existingMovement;
     if (existing != null) _allowanceController.text = '${existing.allowanceAmount}';
     if (existing == null) {
@@ -950,7 +953,7 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
                         (w) => DropdownMenuItem<String?>(
                           value: w.uniqueKey,
                           child: Text(
-                            '${w.name} • ${w.type} • المتوفر ${LocalDb.availableWarehouseQuantity(w).toStringAsFixed(2)} لتر',
+                            '${w.name} • ${w.type} • المتوفر ${_availableWarehouseQuantity(w).toStringAsFixed(2)} لتر',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                           ),
@@ -1093,11 +1096,18 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
   double? lineAvailableQuantity(_InvoiceLine line) {
     final warehouse = line.warehouse ?? _warehouse;
     if (warehouse == null) return null;
-    return LocalDb.availableWarehouseQuantity(
+    return _availableWarehouseQuantity(warehouse);
+  }
+
+  int? _warehouseProductId(Warehouse warehouse) =>
+      warehouse.prices.length == 1 ? warehouse.prices.single.itemId : null;
+
+  double _availableWarehouseQuantity(Warehouse warehouse) =>
+      LocalDb.availableWarehouseQuantity(
       warehouse,
       excludingMovementUuid: widget.existingMovement?.uuid,
+      productId: _warehouseProductId(warehouse),
     );
-  }
 }
 
 class _SectionCard extends StatelessWidget {
