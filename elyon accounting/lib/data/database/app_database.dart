@@ -1030,6 +1030,31 @@ class AppDatabase extends _$AppDatabase {
         ]);
   }
 
+  Future<void> deletePersonIfZero(int id) async => transaction(() async {
+        final matches = await rows('SELECT * FROM persons WHERE id=?', [Variable(id)]);
+        if (matches.isEmpty) throw Exception('الشخص غير موجود.');
+        final person = matches.first;
+        const balanceFields = [
+          'balance_syp', 'balance_usd', 'balance_sham',
+          'old_debt', 'old_debt_syp', 'old_debt_usd', 'old_debt_sham',
+        ];
+        if (balanceFields.any((field) =>
+            (_databaseNum(person[field])?.toDouble() ?? 0).abs() > 0.000001)) {
+          throw Exception('لا يمكن حذف الشخص لأن رصيده بعملة واحدة أو أكثر ليس صفراً.');
+        }
+        final linked = <String, String>{
+          'الفواتير': 'SELECT COUNT(*) n FROM invoices WHERE person_id=?',
+          'السندات': 'SELECT COUNT(*) n FROM vouchers WHERE person_id=?',
+          'السماحات': 'SELECT COUNT(*) n FROM allowances WHERE person_id=?',
+          'سحوبات الأرباح': 'SELECT COUNT(*) n FROM profit_withdrawals WHERE person_id=?',
+        };
+        for (final entry in linked.entries) {
+          final count = _databaseNum((await rows(entry.value, [Variable(id)])).first['n'])?.toInt() ?? 0;
+          if (count > 0) throw Exception('لا يمكن حذف الشخص لوجود ${entry.key} مرتبطة به.');
+        }
+        await exec('DELETE FROM persons WHERE id=?', [Variable(id)]);
+      });
+
   Future<void> addProfitWithdrawal(
       {required int personId,
       required double amount,
@@ -2411,6 +2436,87 @@ class AppDatabase extends _$AppDatabase {
               Variable(sourceAccount),
             ],
           );
+      });
+
+  Future<void> updateVoucher({
+    required int id,
+    required int person,
+    required double amount,
+    required String currency,
+    required String cashbox,
+    required String memo,
+    required String notes,
+    required String createdAt,
+    String? accountCurrency,
+    double? rate,
+  }) async => transaction(() async {
+        if (!amount.isFinite || amount <= 0 || !['SYP', 'USD'].contains(currency)) {
+          throw Exception('قيمة السند أو العملة غير صحيحة.');
+        }
+        _validateWallet(cashbox, currency);
+        final matches = await rows('SELECT * FROM vouchers WHERE id=?', [Variable(id)]);
+        if (matches.isEmpty) throw Exception('السند غير موجود.');
+        final old = matches.first;
+        final oldAmount = _databaseNum(old['converted_amount'])?.toDouble() ??
+            _databaseNum(old['amount'])?.toDouble() ?? 0;
+        final oldCurrency = '${old['converted_currency'] ?? old['currency']}';
+        final oldBalanceColumn = oldCurrency == 'USD' ? 'balance_usd' : 'balance_syp';
+        final oldSign = old['kind'] == 'قبض' ? -1.0 : 1.0;
+        await exec('UPDATE persons SET $oldBalanceColumn=$oldBalanceColumn-? WHERE id=?',
+            [Variable(oldAmount * oldSign), Variable(old['person_id'])]);
+
+        final settledCurrency = accountCurrency ?? currency;
+        if (!['SYP', 'USD'].contains(settledCurrency) ||
+            (settledCurrency != currency && (rate == null || !rate.isFinite || rate <= 0))) {
+          throw Exception('أدخل عملة حساب وسعر صرف صحيحين.');
+        }
+        final converted = settledCurrency == currency
+            ? amount
+            : currency == 'SYP' ? amount / rate! : amount * rate!;
+        final newSign = old['kind'] == 'قبض' ? -1.0 : 1.0;
+        final newBalanceColumn = settledCurrency == 'USD' ? 'balance_usd' : 'balance_syp';
+        await exec('UPDATE persons SET $newBalanceColumn=$newBalanceColumn+? WHERE id=?',
+            [Variable(converted * newSign), Variable(person)]);
+
+        final cashboxRows = await rows(
+          'SELECT id FROM cashboxes WHERE code=? AND currency=? LIMIT 1',
+          [Variable(cashbox), Variable(currency)],
+        );
+        if (cashboxRows.isEmpty) throw Exception('الصندوق المحدد غير موجود أو عملته غير مطابقة.');
+        final cashboxId = _databaseNum(cashboxRows.first['id'])!.toInt();
+        final oldCashSign = old['kind'] == 'قبض' ? 1.0 : -1.0;
+        final oldCashAmount = (_databaseNum(old['amount'])?.toDouble() ?? 0) * oldCashSign;
+        var movement = await rows(
+          "SELECT * FROM cash_movements WHERE source_type='voucher_edit' AND source_id=? LIMIT 1",
+          [Variable('$id')],
+        );
+        if (movement.isEmpty) {
+          movement = await rows(
+            "SELECT * FROM cash_movements WHERE (source_type IS NULL OR source_type='sync_cash') AND source_account='Desktop' AND kind=? AND amount=? AND currency=? AND cashbox=? AND COALESCE(memo,'')=? ORDER BY id DESC LIMIT 1",
+            [Variable(old['kind']), Variable(oldCashAmount), Variable(old['currency']),
+              Variable(old['cashbox']), Variable('${old['memo'] ?? ''}')],
+          );
+        }
+        final cashSign = old['kind'] == 'قبض' ? 1.0 : -1.0;
+        if (movement.isNotEmpty) {
+          await exec(
+            "UPDATE cash_movements SET kind=?,amount=?,currency=?,cashbox=?,cashbox_id=?,shift_id=?,memo=?,created_at=?,source_type=CASE WHEN source_type IS NULL THEN 'voucher_edit' ELSE source_type END,source_id=CASE WHEN source_type IS NULL THEN ? ELSE source_id END WHERE id=?",
+            [Variable(old['kind']), Variable(amount * cashSign), Variable(currency), Variable(cashbox),
+              Variable(cashboxId), Variable(movement.first['shift_id']), Variable(memo), Variable(createdAt),
+              Variable('$id'), Variable(movement.first['id'])],
+          );
+        } else {
+          await exec(
+            "INSERT INTO cash_movements(kind,amount,currency,cashbox,memo,source_account,source_type,source_id,cashbox_id,shift_id,created_at) VALUES(?,?,?,?,?,'Desktop','voucher_edit',?,?,NULL,?)",
+            [Variable(old['kind']), Variable(amount * cashSign), Variable(currency), Variable(cashbox),
+              Variable(memo), Variable('$id'), Variable(cashboxId), Variable(createdAt)],
+          );
+        }
+        await exec(
+          'UPDATE vouchers SET person_id=?,amount=?,currency=?,cashbox=?,converted_amount=?,converted_currency=?,exchange_rate=?,memo=?,notes=?,created_at=? WHERE id=?',
+          [Variable(person), Variable(amount), Variable(currency), Variable(cashbox), Variable(converted),
+            Variable(settledCurrency), Variable(rate), Variable(memo), Variable(notes.trim()), Variable(createdAt), Variable(id)],
+        );
       });
 
   Future<void> saveExpense({

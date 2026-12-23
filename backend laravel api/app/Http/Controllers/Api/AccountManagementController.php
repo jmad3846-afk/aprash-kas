@@ -157,6 +157,23 @@ class AccountManagementController extends Controller
             ], 422);
         }
 
+        $walletBalances = DB::table('worker_wallet_entries')
+            ->where('account_id', $account->id)
+            ->select('currency', DB::raw('SUM(amount) as balance'))
+            ->groupBy('currency')
+            ->get();
+        $nonZeroBalances = $walletBalances
+            ->filter(fn ($row) => abs((float) $row->balance) > 0.000001)
+            ->mapWithKeys(fn ($row) => [$row->currency => (float) $row->balance])
+            ->all();
+        if ($nonZeroBalances !== []) {
+            return response()->json([
+                'message' => 'لا يمكن حذف الحساب لأن رصيد محفظته ليس صفراً في جميع العملات.',
+                'error' => 'account_has_nonzero_balance',
+                'balances' => $nonZeroBalances,
+            ], 409);
+        }
+
         $linkedCounts = [
             'فواتير' => DB::table('pending_invoices')->where('account_id', $account->id)->count(),
             'سندات' => DB::table('pending_vouchers')->where('account_id', $account->id)->count(),

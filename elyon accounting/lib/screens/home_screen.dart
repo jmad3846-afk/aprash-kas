@@ -1637,6 +1637,11 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                       listSearch = '';
                     }),
                 icon: const Icon(Icons.receipt_long_outlined)),
+          if (active == Module.persons)
+            IconButton(
+                tooltip: 'حذف الشخص إذا كان رصيده صفراً',
+                onPressed: () => _deletePerson(db, r),
+                icon: const Icon(Icons.delete_outline)),
           if (amount != null)
             Text('$amount ${r['currency'] ?? ''}',
                 style: const TextStyle(fontWeight: FontWeight.bold)),
@@ -1659,6 +1664,11 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                 onPressed: () => _deleteInvoice(db, r),
                 icon: const Icon(Icons.delete_outline)),
           ],
+          if (active == Module.vouchers)
+            IconButton(
+                tooltip: 'تعديل السند',
+                onPressed: () => _editVoucher(db, r),
+                icon: const Icon(Icons.edit_outlined)),
         ]),
       ),
     );
@@ -2413,6 +2423,84 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
       }
     }
     name.dispose(); phone.dispose(); address.dispose(); notes.dispose(); oldDebt.dispose();
+  }
+
+  Future<void> _deletePerson(AppDatabase db, Map<String, Object?> person) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('حذف الشخص'),
+        content: Text('سيتم حذف «${person['name']}» فقط إذا كان رصيده صفراً ولا توجد حركات مرتبطة به.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('إلغاء')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('حذف')),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    try {
+      await db.deletePersonIfZero(_homeNum(person['id'])!.toInt());
+      if (mounted) setState(() { selectedPerson = null; });
+    } catch (error) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(error.toString().replaceFirst('Exception: ', ''))),
+      );
+    }
+  }
+
+  Future<void> _editVoucher(AppDatabase db, Map<String, Object?> voucher) async {
+    final people = await db.rows('SELECT id,name FROM persons ORDER BY name');
+    if (people.isEmpty) return;
+    final amount = TextEditingController(text: '${voucher['amount'] ?? 0}');
+    final notes = TextEditingController(text: '${voucher['notes'] ?? ''}');
+    final memo = TextEditingController(text: '${voucher['memo'] ?? ''}');
+    final rate = TextEditingController(text: '${voucher['exchange_rate'] ?? ''}');
+    var person = _homeNum(voucher['person_id'])?.toInt() ?? _homeNum(people.first['id'])!.toInt();
+    var currency = '${voucher['currency'] ?? 'SYP'}';
+    var accountCurrency = '${voucher['converted_currency'] ?? voucher['currency'] ?? 'SYP'}';
+    var cashbox = '${voucher['cashbox'] ?? 'GENERAL_SYP'}';
+    var date = '${voucher['created_at'] ?? DateTime.now().toIso8601String()}'.substring(0, 10);
+    final result = await showDialog<Map<String, Object?>>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(builder: (ctx, refresh) {
+        final compatibleBoxes = _walletIds.where((code) => code.endsWith('_$currency')).toList();
+        if (!compatibleBoxes.contains(cashbox)) cashbox = compatibleBoxes.first;
+        return AlertDialog(
+          title: const Text('تعديل السند'),
+          content: SizedBox(width: 440, child: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [
+            DropdownButtonFormField<int>(value: person, decoration: const InputDecoration(labelText: 'الحساب / الشخص'), items: people.map((p) => DropdownMenuItem(value: _homeNum(p['id'])!.toInt(), child: Text('${p['name']}'))).toList(), onChanged: (v) => refresh(() => person = v ?? person)),
+            TextField(controller: amount, keyboardType: const TextInputType.numberWithOptions(decimal: true), decoration: const InputDecoration(labelText: 'المبلغ')),
+            DropdownButtonFormField<String>(value: currency, decoration: const InputDecoration(labelText: 'عملة السند'), items: const ['SYP', 'USD'].map((v) => DropdownMenuItem(value: v, child: Text(v))).toList(), onChanged: (v) => refresh(() { currency = v ?? currency; if (accountCurrency == '${currency == 'SYP' ? 'USD' : 'SYP'}') accountCurrency = currency; })),
+            DropdownButtonFormField<String>(value: cashbox, decoration: const InputDecoration(labelText: 'الصندوق'), items: compatibleBoxes.map((v) => DropdownMenuItem(value: v, child: Text(_walletLabel(v)))).toList(), onChanged: (v) => refresh(() => cashbox = v ?? cashbox)),
+            DropdownButtonFormField<String>(value: accountCurrency, decoration: const InputDecoration(labelText: 'عملة حساب الشخص'), items: const ['SYP', 'USD'].map((v) => DropdownMenuItem(value: v, child: Text(v))).toList(), onChanged: (v) => refresh(() => accountCurrency = v ?? accountCurrency)),
+            if (accountCurrency != currency) TextField(controller: rate, keyboardType: const TextInputType.numberWithOptions(decimal: true), decoration: const InputDecoration(labelText: 'سعر الصرف')),
+            TextField(controller: memo, decoration: const InputDecoration(labelText: 'البيان')),
+            TextField(controller: notes, maxLines: 2, decoration: const InputDecoration(labelText: 'ملاحظات')),
+            TextFormField(key: ValueKey(date), initialValue: date, readOnly: true, decoration: const InputDecoration(labelText: 'التاريخ', suffixIcon: Icon(Icons.calendar_today)), onTap: () async { final initial = DateTime.tryParse(date) ?? DateTime.now(); final picked = await showDatePicker(context: ctx, initialDate: initial, firstDate: DateTime(2000), lastDate: DateTime(2100)); if (picked != null) refresh(() => date = picked.toIso8601String().substring(0, 10)); }),
+          ]))),
+          actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('إلغاء')), FilledButton(onPressed: () => Navigator.pop(ctx, {'person': person, 'amount': double.tryParse(amount.text), 'currency': currency, 'account_currency': accountCurrency, 'cashbox': cashbox, 'rate': double.tryParse(rate.text), 'memo': memo.text, 'notes': notes.text, 'date': date}), child: const Text('حفظ'))],
+        );
+      }),
+    );
+    if (result != null) {
+      try {
+        final value = result['amount'] as double?;
+        if (value == null || value <= 0) throw Exception('أدخل مبلغاً صحيحاً.');
+        final updatedAt = '${result['date']} 00:00:00';
+        await db.updateVoucher(
+          id: _homeNum(voucher['id'])!.toInt(), person: result['person'] as int,
+          amount: value, currency: result['currency'] as String,
+          cashbox: result['cashbox'] as String, memo: '${result['memo']}',
+          notes: '${result['notes']}', createdAt: updatedAt,
+          accountCurrency: result['account_currency'] as String,
+          rate: result['rate'] as double?,
+        );
+        if (mounted) setState(() {});
+      } catch (error) {
+        if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(error.toString().replaceFirst('Exception: ', ''))));
+      }
+    }
+    amount.dispose(); notes.dispose(); memo.dispose(); rate.dispose();
   }
 
   Widget _personDetails(
