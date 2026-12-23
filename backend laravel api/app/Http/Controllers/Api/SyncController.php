@@ -678,6 +678,33 @@ class SyncController extends Controller
                         }
                     }
                     unset($item);
+                    if (in_array($invoiceData['type'], ['sale', 'mtn_sale', 'purchase_return'], true)) {
+                        $stock = app(UnifiedBalanceService::class)->calculate(includeUnapproved: true);
+                        $availableByWarehouse = collect($stock['warehouses'] ?? [])
+                            ->mapWithKeys(static fn ($row) => [
+                                (string) ($row['external_id'] ?? '') => (float) ($row['quantity'] ?? 0),
+                            ])->all();
+                        $remainingByWarehouse = [];
+                        foreach ($items as $item) {
+                            $warehouseId = $item['warehouse_external_id'] ?? $invoiceData['warehouse_external_id'] ?? null;
+                            $warehouse = $warehouseId ? Warehouse::find((int) $warehouseId) : null;
+                            $quantity = isset($item['quantity']) && is_numeric($item['quantity'])
+                                ? (float) $item['quantity'] : 0.0;
+                            if (! $warehouse || ! is_finite($quantity) || $quantity <= 0) {
+                                throw ValidationException::withMessages([
+                                    'invoices' => 'اختر مستودعاً وكمية صحيحة لكل صنف يخصم من المخزون.',
+                                ]);
+                            }
+                            $key = (string) ($warehouse->external_id ?: $warehouse->id);
+                            $available = $remainingByWarehouse[$key] ?? ($availableByWarehouse[$key] ?? 0.0);
+                            if ($available + 0.000001 < $quantity) {
+                                throw ValidationException::withMessages([
+                                    'invoices' => 'الكمية المتاحة في المستودع لا تكفي.',
+                                ]);
+                            }
+                            $remainingByWarehouse[$key] = $available - $quantity;
+                        }
+                    }
                     $sourceCreatedAt = $invoiceData['source_created_at'] ?? $invoiceData['created_at'] ?? $invoiceData['invoice_date'] ?? now();
                     unset($invoiceData['source_created_at']);
                     unset($invoiceData['items'], $invoiceData['payments']);

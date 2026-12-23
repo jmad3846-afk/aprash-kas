@@ -377,6 +377,37 @@ class AppController extends ChangeNotifier {
         (user?.role != 'worker' && user?.isStation != true && !mtnDriver)) {
       return 'فواتير MTN متاحة للعامل والمحطة وسائق MTN.';
     }
+    // Validate stock-removing invoices against the warehouse projection used
+    // by the picker. Exclude this invoice's prior journal when editing and
+    // account for multiple lines from the same warehouse.
+    if (movement.isInvoice &&
+        const {'sale', 'mtn_sale', 'purchase_return'}.contains(movement.type)) {
+      final remainingByWarehouse = <String, double>{};
+      for (final item in movement.items) {
+        final rawWarehouseId = item.warehouseExternalId ?? movement.warehouseId;
+        if (rawWarehouseId == null) {
+          return 'اختر مستودعاً قبل تسجيل فاتورة تخصم من المخزون.';
+        }
+        final warehouse = LocalDb.getWarehouses().where((row) =>
+          row.id.toString() == rawWarehouseId.toString() ||
+          row.uniqueKey == rawWarehouseId.toString() ||
+          row.externalId == rawWarehouseId.toString()).firstOrNull;
+        if (warehouse == null) {
+          return 'المستودع المحدد غير موجود. حدّث بيانات المستودعات ثم أعد المحاولة.';
+        }
+        final key = warehouse.uniqueKey;
+        final available = remainingByWarehouse[key] ??
+            LocalDb.availableWarehouseQuantity(
+              warehouse,
+              excludingMovementUuid: movement.uuid,
+            );
+        if (!item.quantity.isFinite || item.quantity <= 0 ||
+            available + 0.000001 < item.quantity) {
+          return 'الكمية المتاحة في ${warehouse.name} هي ${available.toStringAsFixed(3)} لتر فقط.';
+        }
+        remainingByWarehouse[key] = available - item.quantity;
+      }
+    }
     if (movement.expenseMode == 'inventory') {
       if (user?.isDistributionDriver != true || movement.type != 'expense') {
         return 'مصروف المخزون متاح لسائق التوزيع فقط.';

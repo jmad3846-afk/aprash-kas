@@ -1962,7 +1962,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
           warehouseStockAdjustments:
               ref.read(warehouseLiveStockProvider).remoteAdjustments,
         );
-        await _publishPeopleStatement(db);
+        await _publishPeopleStatement(db, publishWarehouseStock: true);
+        await _refreshUnifiedWarehouseStock();
         setState(() {});
       } catch (e) {
         if (mounted)
@@ -2048,7 +2049,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
         warehouseStockAdjustments:
             ref.read(warehouseLiveStockProvider).remoteAdjustments,
       );
-      await _publishPeopleStatement(db);
+      await _publishPeopleStatement(db, publishWarehouseStock: true);
+      await _refreshUnifiedWarehouseStock();
       if (mounted) setState(() {});
     } catch (e) {
       if (mounted)
@@ -3603,7 +3605,11 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                         warehouseStockAdjustments:
                             ref.read(warehouseLiveStockProvider).remoteAdjustments,
                       );
-                      await _publishPeopleStatement(db);
+                      await _publishPeopleStatement(
+                        db,
+                        publishWarehouseStock: true,
+                      );
+                      await _refreshUnifiedWarehouseStock();
                       break;
                     default:
                       break;
@@ -3656,10 +3662,16 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     }
   }
 
-  Future<void> _publishPeopleStatement(AppDatabase db) async {
+  Future<void> _publishPeopleStatement(
+    AppDatabase db, {
+    bool publishWarehouseStock = false,
+  }) async {
     try {
       final sync = SyncService(db: db, api: SyncApiService());
-      if (await sync.isConfigured()) await sync.pushReferenceData();
+      if (await sync.isConfigured()) {
+        if (publishWarehouseStock) await sync.syncUnifiedBalances();
+        await sync.pushReferenceData();
+      }
     } catch (_) {
       // Local accounting remains available while offline; the next sync
       // republishes the current statement balances.
