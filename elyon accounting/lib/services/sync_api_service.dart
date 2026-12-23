@@ -20,7 +20,7 @@ class SyncApiException implements Exception {
 /// وهذا العميل لا يعرف شيئاً عن قاعدة البيانات — يستقبل القيم جاهزة.
 class SyncApiService {
   static const Duration _timeout = Duration(seconds: 20);
-  static const String productionBaseUrl = 'http://127.0.0.1:8000/api';
+  static const String productionBaseUrl = 'https://elyon-accounting.tech/';
 
   String _baseUrl;
   String? _token;

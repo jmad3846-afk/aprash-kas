@@ -1,7 +1,7 @@
 /// إعدادات الاتصال بـ Laravel API.
 ///
 class ApiConfig {
-  static const String defaultBaseUrl = 'http://127.0.0.1:8000/api';
+  static const String defaultBaseUrl = 'https://elyon-accounting.tech/';
 
   /// تطبيع الرابط: إزالة /api المكررة إن وُجدت.
   static String normalize(String url) {
