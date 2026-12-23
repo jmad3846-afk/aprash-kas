@@ -4,6 +4,7 @@ import 'report_date.dart';
 import 'package:drift/drift.dart' show Variable;
 
 import '../data/database/app_database.dart';
+import '../data/database/warehouse_repository.dart';
 import 'sync_api_service.dart';
 
 String? distributionInvoiceLabel(Object? value) => switch ('${value ?? ''}'.trim().toLowerCase()) {
@@ -2262,7 +2263,7 @@ class SyncService {
     final snapshot = <String, dynamic>{
       'captured_at': capturedAt,
       'warehouse_movements': warehouseOutbox.map((row) => {
-        'client_uuid': row['client_uuid'],
+        'client_uuid': RegExp(r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89aAbB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$').hasMatch('${row['client_uuid'] ?? ''}') ? row['client_uuid'] : WarehouseRepository.newUuid(),
         'source_type': row['source_type'],
         'source_id': row['source_id'],
         'warehouse_external_id': 'desktop_warehouse_${row['warehouse_id']}',
