@@ -134,7 +134,7 @@ class _ProfitIncomeScreenState extends State<ProfitIncomeScreen> {
       return _IncomeLine(label, _incomeNum(row['amount']) * (subtract ? -1 : 1),
           _incomeId(row['n']) ?? 0);
     }
-    final mtnSales = line('mtn_sales', 'فواتير / تعبئة رصيد MTN فواتير');
+    final mtnSales = line('mtn_sales', 'فواتير MTN فواتير');
     final mtnReturns = line('mtn_returns', 'مرتجعات فواتير MTN', subtract: true);
     final purchaseReturns = await widget.db.rows(
       "SELECT COUNT(*) n,COALESCE(SUM(i.total),0) amount FROM invoices i "

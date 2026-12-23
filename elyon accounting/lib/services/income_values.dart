@@ -76,6 +76,7 @@ extension IncomeValues on AppDatabase {
             WHEN income_channel='mtn_regular' THEN 'mtn_revenue'
             ELSE 'other_revenue' END category,amount,currency,created_at occurred_at
           FROM revenues
+          WHERE COALESCE(memo,'') NOT LIKE 'MTN • تعبئة رصيد%'
         ''');
       });
 }
