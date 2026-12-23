@@ -18,7 +18,7 @@ class AppDatabase extends _$AppDatabase {
   AppDatabase() : super(driftDatabase(name: 'elyon_accounting'));
   AppDatabase.forTesting(QueryExecutor executor) : super(executor);
   @override
-  int get schemaVersion => 53;
+  int get schemaVersion => 54;
   late final WarehouseRepository warehouses = WarehouseRepository(this);
 
   @override
@@ -651,6 +651,10 @@ class AppDatabase extends _$AppDatabase {
             await addColumnIfMissing('vouchers', 'notes', 'ALTER TABLE vouchers ADD COLUMN notes TEXT');
           }
           if (from < 53) await _createSettlementStorage();
+          if (from < 54) {
+            await addColumnIfMissing('persons', 'opening_balance_note',
+                'ALTER TABLE persons ADD COLUMN opening_balance_note TEXT');
+          }
         },
       );
 
@@ -911,7 +915,7 @@ class AppDatabase extends _$AppDatabase {
   }
 
   static const _schema = <String>[
-    'CREATE TABLE persons(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,phone TEXT,address TEXT,type TEXT NOT NULL DEFAULT \'كلاهما\',notes TEXT,balance_syp REAL NOT NULL DEFAULT 0,balance_usd REAL NOT NULL DEFAULT 0,balance_sham REAL NOT NULL DEFAULT 0,old_debt REAL NOT NULL DEFAULT 0,old_debt_direction TEXT NOT NULL DEFAULT \'عليه\',old_debt_syp REAL NOT NULL DEFAULT 0,old_debt_usd REAL NOT NULL DEFAULT 0,old_debt_sham REAL NOT NULL DEFAULT 0,opening_locked INTEGER NOT NULL DEFAULT 0,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)',
+    'CREATE TABLE persons(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,phone TEXT,address TEXT,type TEXT NOT NULL DEFAULT \'كلاهما\',notes TEXT,balance_syp REAL NOT NULL DEFAULT 0,balance_usd REAL NOT NULL DEFAULT 0,balance_sham REAL NOT NULL DEFAULT 0,old_debt REAL NOT NULL DEFAULT 0,old_debt_direction TEXT NOT NULL DEFAULT \'عليه\',old_debt_syp REAL NOT NULL DEFAULT 0,old_debt_usd REAL NOT NULL DEFAULT 0,old_debt_sham REAL NOT NULL DEFAULT 0,opening_locked INTEGER NOT NULL DEFAULT 0,opening_balance_note TEXT,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)',
     'CREATE TABLE units(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL UNIQUE)',
     'CREATE TABLE products(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,code TEXT,unit_id INTEGER NOT NULL REFERENCES units(id),currency TEXT NOT NULL,cost_price REAL NOT NULL,sale_price REAL NOT NULL,cost_syp REAL NOT NULL DEFAULT 0,sale_syp REAL NOT NULL DEFAULT 0,cost_usd REAL NOT NULL DEFAULT 0,sale_usd REAL NOT NULL DEFAULT 0,quantity REAL NOT NULL DEFAULT 0,opening_qty REAL NOT NULL DEFAULT 0,opening_locked INTEGER NOT NULL DEFAULT 0)',
     'CREATE TABLE invoices(id INTEGER PRIMARY KEY AUTOINCREMENT,kind TEXT NOT NULL,person_id INTEGER NOT NULL REFERENCES persons(id),currency TEXT NOT NULL,payment TEXT NOT NULL,total REAL NOT NULL,discount REAL NOT NULL DEFAULT 0,first_payment REAL NOT NULL DEFAULT 0,cashbox TEXT NOT NULL DEFAULT \'MULTI\',created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,vehicle_id INTEGER REFERENCES mtn_vehicles(id) ON DELETE SET NULL,vehicle_name TEXT,channel TEXT,settlement_type TEXT,wallet_id TEXT,customer_id INTEGER,supplier_id INTEGER,client_uuid TEXT UNIQUE,notes TEXT)',
@@ -1215,7 +1219,7 @@ class AppDatabase extends _$AppDatabase {
         await exec('DELETE FROM profit_withdrawals WHERE id=?', [Variable(id)]);
       });
   Future<void> addOldDebt(int person, double amount, String direction,
-          [String currency = 'SYP']) async =>
+          [String currency = 'SYP', String note = '']) async =>
       transaction(() async {
         if (await settingEnabled('person_balances_approved'))
           throw Exception(
@@ -1233,13 +1237,16 @@ class AppDatabase extends _$AppDatabase {
         // Positive balances are shown on the debit (عليه) side in statements.
         final signed = direction == 'عليه' ? amount : -amount;
         await exec(
-            "INSERT INTO vouchers(kind,person_id,amount,currency,memo) VALUES('ديون قديمة',?,?,?,?)",
+            "INSERT INTO vouchers(kind,person_id,amount,currency,memo,notes) VALUES('ديون قديمة',?,?,?, ?,?)",
             [
               Variable(person),
               Variable(amount),
               Variable(currency),
-              Variable('ديون قديمة • $direction')
+              Variable('ديون قديمة • $direction'),
+              Variable(note.trim()),
             ]);
+        await exec('UPDATE persons SET opening_balance_note=? WHERE id=?',
+            [Variable(note.trim()), Variable(person)]);
         await exec('UPDATE persons SET $balance=$balance+? WHERE id=?',
             [Variable(signed), Variable(person)]);
       });
@@ -1264,14 +1271,16 @@ class AppDatabase extends _$AppDatabase {
         await exec('UPDATE persons SET balance_syp=balance_syp-?, balance_usd=balance_usd-?, old_debt_syp=0, old_debt_usd=0, old_debt=0 WHERE id=?', [
           Variable(oldSyp * oldSigned), Variable(oldUsd * oldSigned), Variable(person)]);
         await exec("DELETE FROM vouchers WHERE person_id=? AND kind='ديون قديمة'", [Variable(person)]);
+        await exec('UPDATE persons SET opening_balance_note=NULL WHERE id=?', [Variable(person)]);
         final col = currency == 'USD' ? 'old_debt_usd' : 'old_debt_syp';
         final balance = currency == 'USD' ? 'balance_usd' : 'balance_syp';
         final signed = direction == 'عليه' ? amount : -amount;
         await exec('UPDATE persons SET old_debt=?, $col=?, old_debt_direction=?, $balance=$balance+? WHERE id=?', [
           Variable(amount), Variable(amount), Variable(direction), Variable(signed), Variable(person)]);
         if (amount > 0) {
-          await exec("INSERT INTO vouchers(kind,person_id,amount,currency,memo) VALUES('ديون قديمة',?,?,?,?)", [
-            Variable(person), Variable(amount), Variable(currency), Variable('ديون قديمة • $direction')]);
+          await exec("INSERT INTO vouchers(kind,person_id,amount,currency,memo,notes) VALUES('ديون قديمة',?,?,?, ?,?)", [
+            Variable(person), Variable(amount), Variable(currency), Variable('ديون قديمة • $direction'),
+            Variable('${row['opening_balance_note'] ?? ''}')]);
         }
       });
   Future<void> approveOpeningBalances() async => transaction(() async {
@@ -2435,7 +2444,7 @@ class AppDatabase extends _$AppDatabase {
         ]);
         if (cash)
           await exec(
-            'INSERT INTO cash_movements(kind,amount,currency,cashbox,memo,source_account) VALUES(?,?,?,?,?,?)',
+            "INSERT INTO cash_movements(kind,amount,currency,cashbox,memo,source_account,source_type,source_id) VALUES(?,?,?,?,?,?,'voucher',?)",
             [
               Variable(kind),
               Variable(amount * (kind == 'قبض' ? 1 : -1)),
@@ -2443,8 +2452,46 @@ class AppDatabase extends _$AppDatabase {
               Variable(cashbox),
               Variable(memo),
               Variable(sourceAccount),
+              Variable(clientUuid ?? '${(await rows('SELECT last_insert_rowid() id')).first['id']}'),
             ],
           );
+      });
+
+  Future<void> deleteVoucher(int id) async => transaction(() async {
+        final matches = await rows('SELECT * FROM vouchers WHERE id=?', [Variable(id)]);
+        if (matches.isEmpty) return;
+        final voucher = matches.first;
+        final personId = _databaseNum(voucher['person_id'])?.toInt();
+        if (personId == null) throw Exception('الحساب المرتبط بالسند غير صالح.');
+        final kind = '${voucher['kind']}';
+        final amount = _databaseNum(voucher['amount'])?.toDouble() ?? 0;
+        final converted = _databaseNum(voucher['converted_amount'])?.toDouble() ?? amount;
+        final accountCurrency = '${voucher['converted_currency'] ?? voucher['currency']}';
+        final accountColumn = accountCurrency == 'USD' ? 'balance_usd' : 'balance_syp';
+        final accountSign = kind == 'قبض'
+            ? -1.0
+            : kind == 'ديون قديمة'
+                ? ('${voucher['memo'] ?? ''}'.contains('عليه') ? 1.0 : -1.0)
+                : 1.0;
+        await exec('UPDATE persons SET $accountColumn=$accountColumn-? WHERE id=?',
+            [Variable(converted * accountSign), Variable(personId)]);
+        if (kind == 'ديون قديمة') {
+          final oldColumn = '${voucher['currency']}' == 'USD' ? 'old_debt_usd' : 'old_debt_syp';
+          await exec('UPDATE persons SET old_debt=MAX(0,old_debt-?),$oldColumn=MAX(0,$oldColumn-?),opening_balance_note=NULL WHERE id=?',
+              [Variable(amount), Variable(amount), Variable(personId)]);
+        }
+        final linked = await rows(
+          "SELECT id FROM cash_movements WHERE source_type='voucher' AND source_id IN (?,?)",
+          [Variable('${voucher['client_uuid'] ?? ''}'), Variable('$id')],
+        );
+        final movements = linked.isNotEmpty ? linked : await rows(
+          "SELECT id FROM cash_movements WHERE (source_type IS NULL OR source_type='sync_cash') AND kind=? AND amount=? AND currency=? AND cashbox=? AND COALESCE(memo,'')=? ORDER BY id DESC LIMIT 1",
+          [Variable(kind), Variable(amount * (kind == 'قبض' ? 1 : -1)), Variable(voucher['currency']), Variable(voucher['cashbox']), Variable('${voucher['memo'] ?? ''}')],
+        );
+        for (final movement in movements) {
+          await exec('DELETE FROM cash_movements WHERE id=?', [Variable(movement['id'])]);
+        }
+        await exec('DELETE FROM vouchers WHERE id=?', [Variable(id)]);
       });
 
   Future<void> updateVoucher({
@@ -2496,8 +2543,8 @@ class AppDatabase extends _$AppDatabase {
         final oldCashSign = old['kind'] == 'قبض' ? 1.0 : -1.0;
         final oldCashAmount = (_databaseNum(old['amount'])?.toDouble() ?? 0) * oldCashSign;
         var movement = await rows(
-          "SELECT * FROM cash_movements WHERE source_type='voucher_edit' AND source_id=? LIMIT 1",
-          [Variable('$id')],
+          "SELECT * FROM cash_movements WHERE source_type IN ('voucher_edit','voucher') AND source_id IN (?,?) ORDER BY id DESC LIMIT 1",
+          [Variable('$id'), Variable('${old['client_uuid'] ?? ''}')],
         );
         if (movement.isEmpty) {
           movement = await rows(

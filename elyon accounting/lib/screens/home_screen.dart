@@ -874,25 +874,23 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     final people = await db.rows(
         'SELECT id,name,balance_syp,balance_usd FROM persons ORDER BY name');
     if (!mounted) return;
-    final rows = people
-        .map((person) {
-          final syp = _safeNum(person['balance_syp']);
-          final usd = _safeNum(person['balance_usd']);
-          final showSyp = receivable ? syp > 0.000001 : syp < -0.000001;
-          final showUsd = receivable ? usd > 0.000001 : usd < -0.000001;
-          return (
-            person: person,
-            syp: showSyp ? syp.abs() : 0.0,
-            usd: showUsd ? usd.abs() : 0.0
-          );
-        })
-        .where((row) => row.syp > 0 || row.usd > 0)
-        .toList();
-    final totalSyp = rows.fold<double>(0, (sum, row) => sum + row.syp);
-    final totalUsd = rows.fold<double>(0, (sum, row) => sum + row.usd);
+    var currencyFilter = 'ALL';
     await showDialog<void>(
         context: context,
-        builder: (ctx) => AlertDialog(
+        builder: (ctx) => StatefulBuilder(builder: (ctx, refresh) {
+          final rows = people.map((person) {
+            final syp = _safeNum(person['balance_syp']);
+            final usd = _safeNum(person['balance_usd']);
+            final showSyp = currencyFilter != 'USD' &&
+                (receivable ? syp > 0.000001 : syp < -0.000001);
+            final showUsd = currencyFilter != 'SYP' &&
+                (receivable ? usd > 0.000001 : usd < -0.000001);
+            return (person: person, syp: showSyp ? syp.abs() : 0.0,
+                usd: showUsd ? usd.abs() : 0.0);
+          }).where((row) => row.syp > 0 || row.usd > 0).toList();
+          final totalSyp = rows.fold<double>(0, (sum, row) => sum + row.syp);
+          final totalUsd = rows.fold<double>(0, (sum, row) => sum + row.usd);
+          return AlertDialog(
               title: Row(children: [
                 Icon(
                     receivable
@@ -908,6 +906,16 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
               content: SizedBox(
                   width: 560,
                   child: Column(mainAxisSize: MainAxisSize.min, children: [
+                    SegmentedButton<String>(
+                      segments: const [
+                        ButtonSegment(value: 'ALL', label: Text('الكل')),
+                        ButtonSegment(value: 'SYP', label: Text('SYP')),
+                        ButtonSegment(value: 'USD', label: Text('USD')),
+                      ],
+                      selected: {currencyFilter},
+                      onSelectionChanged: (value) => refresh(() => currencyFilter = value.first),
+                    ),
+                    const SizedBox(height: 10),
                     Container(
                         width: double.infinity,
                         padding: const EdgeInsets.all(14),
@@ -996,7 +1004,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                     onPressed: () => Navigator.pop(ctx),
                     child: const Text('إغلاق'))
               ],
-            ));
+            );
+        }));
   }
 
   Widget _stat(String title, String value, IconData icon,
@@ -1675,6 +1684,11 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                 tooltip: 'تعديل السند',
                 onPressed: () => _editVoucher(db, r),
                 icon: const Icon(Icons.edit_outlined)),
+          if (active == Module.vouchers)
+            IconButton(
+                tooltip: 'حذف السند',
+                onPressed: () => _deleteVoucher(db, r),
+                icon: const Icon(Icons.delete_outline, color: Colors.red)),
         ]),
       ),
     );
@@ -2511,6 +2525,31 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     amount.dispose(); notes.dispose(); memo.dispose(); rate.dispose();
   }
 
+  Future<void> _deleteVoucher(AppDatabase db, Map<String, Object?> voucher) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('حذف السند'),
+        content: Text('سيتم حذف السند رقم ${voucher['id']} وعكس أثره على رصيد الحساب والصندوق. متابعة؟'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('إلغاء')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('حذف')),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    try {
+      await db.deleteVoucher(_homeNum(voucher['id'])!.toInt());
+      if (mounted) setState(() {});
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(error.toString().replaceFirst('Exception: ', '')),
+        ));
+      }
+    }
+  }
+
   Widget _personDetails(
     AppDatabase db,
   ) =>
@@ -2772,6 +2811,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
         phoneCtrl = TextEditingController(),
         addressCtrl = TextEditingController(),
         notesCtrl = TextEditingController(),
+        openingDebtNoteCtrl = TextEditingController(),
         codeCtrl = TextEditingController(),
         costCtrl = TextEditingController(),
         priceCtrl = TextEditingController(),
@@ -2915,6 +2955,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                                         style: TextStyle(
                                             fontWeight: FontWeight.w700))),
                                 _input(amountCtrl, 'ذمة قديمة', numeric: true),
+                                _input(openingDebtNoteCtrl, 'ملاحظة الذمّة القديمة (اختياري)', max: 2),
                                 _choice('الرصيد القديم', state, 'direction',
                                     ['عليه', 'له']),
                                 _choice('عملة الذمة القديمة', state,
@@ -3436,7 +3477,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                               id,
                               double.parse(amountCtrl.text),
                               '${state['direction']}',
-                              '${state['oldDebtCurrency']}');
+                              '${state['oldDebtCurrency']}',
+                              openingDebtNoteCtrl.text);
                       }
                       await _publishPeopleStatement(db);
                       break;
@@ -3658,6 +3700,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
       unitPriceCtrl,
       qtyCtrl,
       amountCtrl,
+      openingDebtNoteCtrl,
       receiptSypCtrl,
       receiptUsdCtrl,
       discountCtrl,
