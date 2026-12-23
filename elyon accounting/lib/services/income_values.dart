@@ -22,7 +22,8 @@ extension IncomeValues on AppDatabase {
                 (SELECT a.amount FROM allowances a WHERE a.invoice_id=q.id
                  AND a.source_type='invoice' AND a.approval_state='approved'),0)
                 ELSE 0 END,
-              COALESCE(s.approved_currency,q.currency),q.occurred_at
+              COALESCE(s.approved_currency,q.currency),
+              COALESCE(NULLIF(TRIM(q.occurred_at),''),strftime('%Y-%m-%dT%H:%M:%fZ','now'))
             FROM ($select) q
             LEFT JOIN (
               SELECT local_id,MIN(server_type) server_type,MIN(server_id) server_id,MIN(confirmed) confirmed,
@@ -75,10 +76,6 @@ extension IncomeValues on AppDatabase {
             WHEN income_channel='mtn_regular' THEN 'mtn_revenue'
             ELSE 'other_revenue' END category,amount,currency,created_at occurred_at
           FROM revenues
-        ''');
-        await project('voucher', '', '''
-          SELECT id,CASE WHEN kind='قبض' THEN 'receipts' ELSE 'payments' END category,
-            amount,currency,created_at occurred_at FROM vouchers WHERE kind IN ('قبض','دفع')
         ''');
       });
 }

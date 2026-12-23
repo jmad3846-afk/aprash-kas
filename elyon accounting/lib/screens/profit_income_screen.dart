@@ -27,12 +27,35 @@ class _IncomeLine {
       {this.included = true, this.note});
 }
 
+class _CapitalCurrency {
+  final double stock;
+  final double receivables;
+  final double cashbox;
+  final double payables;
+
+  const _CapitalCurrency({
+    required this.stock,
+    required this.receivables,
+    required this.cashbox,
+    required this.payables,
+  });
+
+  double get total => stock + receivables + cashbox - payables;
+}
+
+class _Capital {
+  final _CapitalCurrency syp;
+  final _CapitalCurrency usd;
+  const _Capital({required this.syp, required this.usd});
+}
+
 class _IncomeReport {
   final List<_IncomeLine> revenues;
   final List<_IncomeLine> expenses;
   final List<_IncomeLine> cashInflows;
   final List<_IncomeLine> cashOutflows;
   final List<Map<String, Object?>> withdrawals;
+  final _Capital capital;
 
   const _IncomeReport({
     required this.revenues,
@@ -40,6 +63,7 @@ class _IncomeReport {
     required this.cashInflows,
     required this.cashOutflows,
     required this.withdrawals,
+    required this.capital,
   });
 
   double get revenueTotal => revenues
@@ -122,6 +146,7 @@ class _ProfitIncomeScreenState extends State<ProfitIncomeScreen> {
       'SELECT w.*,p.name person_name FROM profit_withdrawals w LEFT JOIN persons p ON p.id=w.person_id WHERE w.currency=? AND date(w.created_at) BETWEEN ? AND ? ORDER BY w.created_at DESC,w.id DESC',
       vars,
     );
+    final capital = await _loadCapital();
     final pr = purchaseReturns.first;
     return _IncomeReport(
       revenues: [
@@ -130,7 +155,6 @@ class _ProfitIncomeScreenState extends State<ProfitIncomeScreen> {
         line('mtn_revenue', 'إيراد MTN العادي'),
         _IncomeLine(mtnSales.label, mtnSales.amount + mtnReturns.amount,
             mtnSales.count + mtnReturns.count, note: 'بعد طرح مرتجعات فواتير MTN'),
-        line('receipts', 'سندات القبض'),
         line('purchase_allowance', 'إيراد سمح المشتريات'),
         line('other_revenue', 'إيرادات أخرى'),
       ],
@@ -140,7 +164,6 @@ class _ProfitIncomeScreenState extends State<ProfitIncomeScreen> {
         line('expenses', 'المصاريف'),
         line('mtn_expense', 'مصاريف MTN العادي'),
         line('mtn_billing_expense', 'مصاريف MTN فواتير'),
-        line('payments', 'سندات الدفع'),
         line('sales_allowance', 'مصروف سمح المبيعات'),
       ],
       cashInflows: const [],
@@ -150,6 +173,42 @@ class _ProfitIncomeScreenState extends State<ProfitIncomeScreen> {
             note: 'حركة مخزون لا تدخل في صافي الدخل.'),
       ],
       withdrawals: withdrawals,
+      capital: capital,
+    );
+  }
+
+  Future<_Capital> _loadCapital() async {
+    Future<_CapitalCurrency> loadCurrency(String column, String currency) async {
+      final stockRows = await widget.db.rows(
+        '''SELECT COALESCE(SUM((w.quantity+
+          COALESCE((SELECT SUM(s.quantity) FROM warehouse_product_stock s WHERE s.warehouse_id=w.id),0)+
+          COALESCE((SELECT SUM(t.quantity_delta) FROM warehouse_transfer_deltas t WHERE t.warehouse_id=w.id),0)) *
+          COALESCE(NULLIF(${currency == 'USD' ? 'pr.cost_usd' : 'pr.cost_syp'},0),
+            NULLIF(${currency == 'USD' ? 'w.cost_usd' : 'w.cost_syp'},0),
+            ${currency == 'USD' ? 'p.cost_usd' : 'p.cost_syp'},0)),0) amount
+          FROM warehouses w LEFT JOIN products p ON p.id=w.product_id
+          LEFT JOIN warehouse_product_prices pr ON pr.warehouse_id=w.id AND pr.product_id=w.product_id''',
+      );
+      final peopleRows = await widget.db.rows(
+        'SELECT COALESCE(SUM(CASE WHEN $column > 0 THEN $column ELSE 0 END),0) receivables,'
+        'COALESCE(SUM(CASE WHEN $column < 0 THEN -$column ELSE 0 END),0) payables FROM '
+        'persons',
+      );
+      final cashRows = await widget.db.rows(
+        'SELECT COALESCE(SUM(amount),0) amount FROM cash_movements WHERE currency=?',
+        [Variable(currency)],
+      );
+      return _CapitalCurrency(
+        stock: _incomeNum(stockRows.first['amount']),
+        receivables: _incomeNum(peopleRows.first['receivables']),
+        cashbox: _incomeNum(cashRows.first['amount']),
+        payables: _incomeNum(peopleRows.first['payables']),
+      );
+    }
+
+    return _Capital(
+      syp: await loadCurrency('balance_syp', 'SYP'),
+      usd: await loadCurrency('balance_usd', 'USD'),
     );
   }
 
@@ -432,6 +491,8 @@ class _ProfitIncomeScreenState extends State<ProfitIncomeScreen> {
               return ListView(
                 padding: const EdgeInsetsDirectional.fromSTEB(16, 4, 16, 20),
                 children: [
+                  _capitalCard(report.capital),
+                  const SizedBox(height: 12),
                   _totalsCard(report, available, from, to),
                   const SizedBox(height: 12),
                   _sourceSection(
@@ -476,6 +537,95 @@ class _ProfitIncomeScreenState extends State<ProfitIncomeScreen> {
       ],
     );
   }
+
+  Widget _capitalCard(_Capital capital) {
+    final selected = _currency == 'USD' ? capital.usd : capital.syp;
+    return Card(
+      elevation: 0,
+      color: const Color(0xffeaf5f2),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(12),
+        onTap: () => _showCapitalBreakdown(capital),
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Row(
+            children: [
+              const Icon(Icons.account_balance_outlined,
+                  color: Color(0xff0f766e)),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    const Text('إجمالي رأس المال',
+                        style: TextStyle(fontWeight: FontWeight.w800)),
+                    const SizedBox(height: 4),
+                    Text('${selected.total.toStringAsFixed(2)} $_currencyLabel',
+                        style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                              color: const Color(0xff0f766e),
+                              fontWeight: FontWeight.w900,
+                            )),
+                    const Text('اضغط لعرض رأس المال بالعملتين ومكوناته'),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _showCapitalBreakdown(_Capital capital) async {
+    String amount(double value, String currency) =>
+        '${value.toStringAsFixed(2)} ${currency == 'USD' ? 'USD' : 'ل.س'}';
+    Widget currencySection(String title, _CapitalCurrency values, String code) =>
+        Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
+          Text(title, style: const TextStyle(fontWeight: FontWeight.w800)),
+          const SizedBox(height: 6),
+          _capitalRow('تكلفة المخزون الحالي', values.stock, code, amount),
+          _capitalRow('لنا • الذمم المدينة', values.receivables, code, amount),
+          _capitalRow('إجمالي الصندوق', values.cashbox, code, amount),
+          _capitalRow('علينا • الذمم الدائنة', -values.payables, code, amount),
+          const Divider(),
+          _capitalRow('رأس المال', values.total, code, amount, bold: true),
+        ]);
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('تفصيل إجمالي رأس المال'),
+        content: SizedBox(
+          width: 460,
+          child: SingleChildScrollView(
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              currencySection('رأس مال سوري', capital.syp, 'SYP'),
+              const SizedBox(height: 12),
+              currencySection('رأس مال دولار', capital.usd, 'USD'),
+            ]),
+          ),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: const Text('إغلاق')),
+        ],
+      ),
+    );
+  }
+
+  Widget _capitalRow(String label, double value, String currency,
+      String Function(double, String) amount,
+      {bool bold = false}) =>
+      Padding(
+        padding: const EdgeInsets.symmetric(vertical: 3),
+        child: Row(children: [
+          Expanded(
+              child: Text(amount(value, currency),
+                  style: bold ? const TextStyle(fontWeight: FontWeight.w800) : null)),
+          const SizedBox(width: 12),
+          Text(label, textAlign: TextAlign.end),
+        ]),
+      );
 
   Widget _totalsCard(
       _IncomeReport report, double available, String from, String to) {

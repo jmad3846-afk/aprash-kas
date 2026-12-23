@@ -1983,7 +1983,6 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
               ref.read(warehouseLiveStockProvider).remoteAdjustments,
         );
         await _publishPeopleStatement(db, publishWarehouseStock: true);
-        await _refreshUnifiedWarehouseStock();
         setState(() {});
       } catch (e) {
         if (mounted)
@@ -2070,7 +2069,6 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
             ref.read(warehouseLiveStockProvider).remoteAdjustments,
       );
       await _publishPeopleStatement(db, publishWarehouseStock: true);
-      await _refreshUnifiedWarehouseStock();
       if (mounted) setState(() {});
     } catch (e) {
       if (mounted)
@@ -3657,7 +3655,6 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                         db,
                         publishWarehouseStock: true,
                       );
-                      await _refreshUnifiedWarehouseStock();
                       break;
                     default:
                       break;
@@ -3714,17 +3711,30 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   Future<void> _publishPeopleStatement(
     AppDatabase db, {
     bool publishWarehouseStock = false,
-  }) async {
-    try {
-      final sync = SyncService(db: db, api: SyncApiService());
-      if (await sync.isConfigured()) {
-        if (publishWarehouseStock) await sync.syncUnifiedBalances();
-        await sync.pushReferenceData();
+  }) {
+    // Keep local saves and their immediate UI refresh independent from network
+    // latency. The existing background sync/timers remain the retry path.
+    unawaited(() async {
+      try {
+        final sync = SyncService(db: db, api: SyncApiService());
+        if (await sync.isConfigured()) {
+          if (publishWarehouseStock) {
+            final balances = await sync.syncUnifiedBalances();
+            if (mounted) {
+              _applyUnifiedWarehouseStock(
+                balances,
+                _desktopWarehouseSnapshot(balances),
+              );
+            }
+          }
+          await sync.pushReferenceData();
+        }
+      } catch (_) {
+        // Local accounting remains available while offline; the next sync
+        // republishes the current statement balances.
       }
-    } catch (_) {
-      // Local accounting remains available while offline; the next sync
-      // republishes the current statement balances.
-    }
+    }());
+    return Future<void>.value();
   }
 
   Widget _input(
