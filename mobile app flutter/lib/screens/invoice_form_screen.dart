@@ -407,14 +407,14 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
       context: context,
       builder: (ctx) => SimpleDialog(
         title: const Text('اختر المستودع'),
-        children: warehouses
-            .map(
-              (w) => SimpleDialogOption(
-                onPressed: () => Navigator.pop(ctx, w),
-                child: Text('${w.name} • ${w.type}'),
-              ),
-            )
-            .toList(),
+        children: [SizedBox(
+          width: MediaQuery.sizeOf(ctx).width - 72,
+          height: (MediaQuery.sizeOf(ctx).height - MediaQuery.viewInsetsOf(ctx).bottom - 160).clamp(160.0, 420.0),
+          child: ListView(children: warehouses.map((w) => SimpleDialogOption(
+            onPressed: () => Navigator.pop(ctx, w),
+            child: Text('${w.name} • ${w.type}', maxLines: 2, overflow: TextOverflow.ellipsis),
+          )).toList()),
+        )],
       ),
     );
     if (picked != null) {
@@ -706,13 +706,37 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
         });
       }
     }
+    final isCredit = _paymentType == 'credit';
+    final scheme = Theme.of(context).colorScheme;
     return Scaffold(
       appBar: AppBar(title: Text(_title)),
-      body: Form(
-        key: _formKey,
-        child: ListView(
-          padding: const EdgeInsets.all(16),
+      body: AnimatedContainer(
+        duration: const Duration(milliseconds: 220),
+        curve: Curves.easeInOut,
+        decoration: BoxDecoration(
+          color: isCredit
+              ? (Theme.of(context).brightness == Brightness.dark
+                  ? scheme.surfaceContainerLowest
+                  : scheme.surfaceContainerHighest)
+              : scheme.surface,
+          border: isCredit ? Border.all(color: scheme.primary.withValues(alpha: .55), width: 1.5) : null,
+        ),
+        child: Form(
+          key: _formKey,
+          child: ListView(
+          padding: EdgeInsets.fromLTRB(12, 12, 12, MediaQuery.viewInsetsOf(context).bottom + 20),
           children: [
+            if (isCredit)
+              Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: Container(
+                  margin: const EdgeInsets.only(bottom: 10),
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                  decoration: BoxDecoration(color: scheme.primary, borderRadius: BorderRadius.circular(20)),
+                  child: Text(widget.type.endsWith('_return') ? 'تسوية حساب • آجل' : 'آجل • على الحساب',
+                      style: TextStyle(color: scheme.onPrimary, fontWeight: FontWeight.w800)),
+                ),
+              ),
             if (noAssigned)
               Container(
                 margin: const EdgeInsets.only(bottom: 12),
@@ -757,8 +781,8 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
               title: 'العملة',
               child: SegmentedButton<String>(
                 segments: const [
-                  ButtonSegment(value: 'SYP', label: Text('ليرة سورية (SYP)')),
-                  ButtonSegment(value: 'USD', label: Text('دولار (USD)')),
+                ButtonSegment(value: 'SYP', label: Text('SYP')),
+                  ButtonSegment(value: 'USD', label: Text('USD')),
                 ],
                 selected: {_currency},
                 onSelectionChanged: (s) {
@@ -788,16 +812,15 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
             const SizedBox(height: 12),
 
             // نوع الدفع + التاريخ
-            Row(
-              children: [
-                Expanded(
-                  child: _SectionCard(
+            LayoutBuilder(builder: (context, constraints) {
+              final narrow = constraints.maxWidth < 520;
+              final paymentCard = _SectionCard(
                     title: 'نوع الدفع',
                     child: SegmentedButton<String>(
                       segments: [
                         ButtonSegment(
                           value: 'cash',
-                          label: Text(widget.type.endsWith('_return') ? 'نقدي / عبر المحفظة' : 'نقدي'),
+                          label: Text(widget.type.endsWith('_return') && !narrow ? 'نقدي / عبر المحفظة' : 'نقدي'),
                           icon: Icon(Icons.payments_outlined),
                         ),
                         ButtonSegment(
@@ -814,11 +837,8 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
                         }
                       }),
                     ),
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: _SectionCard(
+                  );
+              final dateCard = _SectionCard(
                     title: 'التاريخ',
                     child: InkWell(
                       onTap: _pickDate,
@@ -832,10 +852,11 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
                         ),
                       ),
                     ),
-                  ),
-                ),
-              ],
-            ),
+                  );
+              return narrow
+                  ? Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [paymentCard, const SizedBox(height: 8), dateCard])
+                  : Row(children: [Expanded(child: paymentCard), const SizedBox(width: 12), Expanded(child: dateCard)]);
+            }),
             const SizedBox(height: 12),
 
             if (widget.type == 'purchase' && _paymentType == 'cash') ...[
@@ -1003,7 +1024,13 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
                   ).colorScheme.primary.withValues(alpha: 0.3),
                 ),
               ),
-              child: Row(
+              child: LayoutBuilder(builder: (context, constraints) => constraints.maxWidth < 360
+                ? Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    const Text('الإجمالي', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+                    const SizedBox(height: 4),
+                    Text('${_grandTotal.toStringAsFixed(2)} ${_currency == 'USD' ? 'USD' : 'ل.س'}', style: TextStyle(fontSize: 21, fontWeight: FontWeight.bold, color: scheme.primary)),
+                  ])
+                : Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
                   const Text(
@@ -1019,7 +1046,7 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
                     ),
                   ),
                 ],
-              ),
+              )),
             ),
             const SizedBox(height: 12),
 
@@ -1057,6 +1084,7 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
             ),
             const SizedBox(height: 24),
           ],
+          ),
         ),
       ),
     );
@@ -1124,8 +1152,7 @@ class _InvoiceLineTile extends StatelessWidget {
       ),
       child: Column(
         children: [
-          Row(
-            children: [
+          Row(children: [
               Expanded(
                 flex: 3,
                 child: InkWell(
@@ -1157,8 +1184,7 @@ class _InvoiceLineTile extends StatelessWidget {
                   icon: const Icon(Icons.delete_outline, color: Colors.red),
                   onPressed: onRemove,
                 ),
-            ],
-          ),
+          ]),
           const SizedBox(height: 8),
           if (availableQuantity != null)
             Align(
@@ -1177,51 +1203,25 @@ class _InvoiceLineTile extends StatelessWidget {
                 ),
               ),
             ),
-          Row(
-            children: [
-              Expanded(
-                child: TextFormField(
-                  controller: line.qtyController,
-                  decoration: const InputDecoration(
-                    labelText: 'الكمية',
-                    isDense: true,
-                  ),
-                  keyboardType: const TextInputType.numberWithOptions(
-                    decimal: true,
-                  ),
-                  onChanged: (_) => onChanged(),
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: TextFormField(
-                  controller: line.priceController,
-                  decoration: const InputDecoration(
-                    labelText: 'السعر',
-                    isDense: true,
-                  ),
-                  keyboardType: const TextInputType.numberWithOptions(
-                    decimal: true,
-                  ),
-                  onChanged: (_) => onChanged(),
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: TextFormField(
-                  controller: line.totalController,
-                  decoration: const InputDecoration(
-                    labelText: 'الإجمالي',
-                    isDense: true,
-                  ),
-                  keyboardType: const TextInputType.numberWithOptions(
-                    decimal: true,
-                  ),
-                  readOnly: true,
-                ),
-              ),
-            ],
-          ),
+          LayoutBuilder(builder: (context, constraints) {
+            final qty = TextFormField(controller: line.qtyController,
+              decoration: const InputDecoration(labelText: 'الكمية', isDense: true),
+              keyboardType: const TextInputType.numberWithOptions(decimal: true), onChanged: (_) => onChanged());
+            final price = TextFormField(controller: line.priceController,
+              decoration: const InputDecoration(labelText: 'السعر', isDense: true),
+              keyboardType: const TextInputType.numberWithOptions(decimal: true), onChanged: (_) => onChanged());
+            final total = TextFormField(controller: line.totalController,
+              decoration: const InputDecoration(labelText: 'الإجمالي', isDense: true),
+              keyboardType: const TextInputType.numberWithOptions(decimal: true), readOnly: true);
+            if (constraints.maxWidth >= 460) {
+              return Row(children: [Expanded(child: qty), const SizedBox(width: 8), Expanded(child: price), const SizedBox(width: 8), Expanded(child: total)]);
+            }
+            return Column(children: [
+              Row(children: [Expanded(child: qty), const SizedBox(width: 8), Expanded(child: price)]),
+              const SizedBox(height: 8),
+              Align(alignment: AlignmentDirectional.centerStart, child: SizedBox(width: 160, child: total)),
+            ]);
+          }),
         ],
       ),
     );

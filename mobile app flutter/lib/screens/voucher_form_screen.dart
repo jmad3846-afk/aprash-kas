@@ -251,7 +251,7 @@ class _VoucherFormScreenState extends State<VoucherFormScreen> {
       body: Form(
         key: _formKey,
         child: ListView(
-          padding: const EdgeInsets.all(16),
+          padding: EdgeInsets.fromLTRB(12, 12, 12, MediaQuery.viewInsetsOf(context).bottom + 20),
           children: [
             // Expenses remain party-free; receipts and payments require a party.
             if (!_isMtnExpense && widget.type != 'expense')
@@ -387,10 +387,9 @@ class _VoucherFormScreenState extends State<VoucherFormScreen> {
                         style: TextStyle(fontWeight: FontWeight.bold),
                       ),
                       const SizedBox(height: 10),
-                      Row(
+                      Column(
                         children: [
-                          Expanded(
-                            child: DropdownButtonFormField<String>(
+                          DropdownButtonFormField<String>(
                               initialValue: _cashboxFamily,
                               decoration: const InputDecoration(
                                 labelText: 'الصندوق',
@@ -413,10 +412,8 @@ class _VoucherFormScreenState extends State<VoucherFormScreen> {
                                       }
                                     },
                             ),
-                          ),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: DropdownButtonFormField<String>(
+                          const SizedBox(height: 8),
+                          DropdownButtonFormField<String>(
                               initialValue: _currency,
                               decoration: const InputDecoration(
                                 labelText: 'العملة',
@@ -439,7 +436,6 @@ class _VoucherFormScreenState extends State<VoucherFormScreen> {
                                       }
                                     },
                             ),
-                          ),
                         ],
                       ),
                     ],
@@ -449,87 +445,38 @@ class _VoucherFormScreenState extends State<VoucherFormScreen> {
             if (!_isMtnExpense && !inventoryExpense) const SizedBox(height: 12),
 
             // المبلغ + التاريخ
-            Row(
-              children: [
-                Expanded(
-                  flex: 2,
-                  child: Card(
-                    child: Padding(
-                      padding: const EdgeInsets.all(14),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            inventoryExpense ? 'كمية الليترات' : 'المبلغ',
-                            style: const TextStyle(
-                              fontWeight: FontWeight.bold,
-                              fontSize: 14,
-                            ),
-                          ),
-                          const SizedBox(height: 10),
-                          TextFormField(
-                            controller: inventoryExpense
-                                ? _quantityController
-                                : _amountController,
-                            decoration: InputDecoration(
-                              hintText: '0.00',
-                              suffixText: inventoryExpense ? 'لتر' : null,
-                            ),
-                            keyboardType: const TextInputType.numberWithOptions(
-                              decimal: true,
-                            ),
-                            validator: (v) {
-                              final n = double.tryParse(v ?? '');
-                              if (n == null || !n.isFinite || n <= 0)
-                                return inventoryExpense
-                                    ? 'أدخل كمية لترات صحيحة'
-                                    : 'أدخل مبلغاً صحيحاً';
-                              return null;
-                            },
-                          ),
-                        ],
-                      ),
-                    ),
+            LayoutBuilder(builder: (context, constraints) {
+              final amountCard = Card(child: Padding(
+                padding: const EdgeInsets.all(14),
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text(inventoryExpense ? 'كمية الليترات' : 'المبلغ', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
+                  const SizedBox(height: 10),
+                  TextFormField(
+                    controller: inventoryExpense ? _quantityController : _amountController,
+                    decoration: InputDecoration(hintText: '0.00', suffixText: inventoryExpense ? 'لتر' : null),
+                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                    validator: (v) {
+                      final n = double.tryParse(v ?? '');
+                      if (n == null || !n.isFinite || n <= 0) return inventoryExpense ? 'أدخل كمية لترات صحيحة' : 'أدخل مبلغاً صحيحاً';
+                      return null;
+                    },
                   ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Card(
-                    child: Padding(
-                      padding: const EdgeInsets.all(14),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          const Text(
-                            'التاريخ',
-                            style: TextStyle(
-                              fontWeight: FontWeight.bold,
-                              fontSize: 14,
-                            ),
-                          ),
-                          const SizedBox(height: 10),
-                          InkWell(
-                            onTap: _pickDate,
-                            borderRadius: BorderRadius.circular(12),
-                            child: InputDecorator(
-                              decoration: const InputDecoration(
-                                suffixIcon: Icon(
-                                  Icons.calendar_today,
-                                  size: 18,
-                                ),
-                              ),
-                              child: Text(
-                                '${_date.year}-${_date.month.toString().padLeft(2, '0')}-${_date.day.toString().padLeft(2, '0')}',
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-              ],
-            ),
+                ]),
+              ));
+              final dateCard = Card(child: Padding(
+                padding: const EdgeInsets.all(14),
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  const Text('التاريخ', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
+                  const SizedBox(height: 10),
+                  InkWell(onTap: _pickDate, borderRadius: BorderRadius.circular(12), child: InputDecorator(
+                    decoration: const InputDecoration(suffixIcon: Icon(Icons.calendar_today, size: 18)),
+                    child: Text('${_date.year}-${_date.month.toString().padLeft(2, '0')}-${_date.day.toString().padLeft(2, '0')}'),
+                  )),
+                ]),
+              ));
+              if (constraints.maxWidth < 480) return Column(children: [amountCard, dateCard]);
+              return Row(children: [Expanded(flex: 2, child: amountCard), const SizedBox(width: 12), Expanded(child: dateCard)]);
+            }),
             const SizedBox(height: 12),
 
             // ملاحظات

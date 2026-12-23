@@ -36,11 +36,11 @@ class _WorkerWalletScreenState extends State<WorkerWalletScreen> {
       context: context,
       builder: (ctx) => StatefulBuilder(builder: (ctx, refresh) => AlertDialog(
         title: const Text('تحويل إلى صندوق الديسكتوب'),
-        content: SizedBox(width: 420, child: Column(mainAxisSize: MainAxisSize.min, children: [
+        content: ConstrainedBox(constraints: BoxConstraints(maxWidth: 420, maxHeight: MediaQuery.sizeOf(ctx).height * .65), child: SizedBox(width: MediaQuery.sizeOf(ctx).width - 48, child: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [
           DropdownButtonFormField<String>(isExpanded: true, value: cashbox, decoration: const InputDecoration(labelText: 'صندوق الحساب'),
             items: _wallets.entries.map((e) => DropdownMenuItem(value: e.key, child: Text('${e.value} → ${e.value} (الديسكتوب)', overflow: TextOverflow.ellipsis))).toList(), onChanged: (v) => refresh(() => cashbox = v ?? cashbox)),
           TextField(controller: amountCtrl, keyboardType: const TextInputType.numberWithOptions(decimal: true), decoration: const InputDecoration(labelText: 'المبلغ')),
-        ])), actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('إلغاء')),
+        ])))), actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('إلغاء')),
           FilledButton(onPressed: () { final amount = double.tryParse(amountCtrl.text) ?? 0; final bal = _balances.where((b) => b['cashbox_code'] == cashbox).firstOrNull; if (amount > 0 && amount <= (_walletNum(bal?['balance'])?.toDouble() ?? 0)) Navigator.pop(ctx, {'cashbox':cashbox,'amount':amount}); else ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('أدخل مبلغاً صحيحاً لا يتجاوز رصيد الصندوق.'))); }, child: const Text('تحويل'))],
       )),
     );

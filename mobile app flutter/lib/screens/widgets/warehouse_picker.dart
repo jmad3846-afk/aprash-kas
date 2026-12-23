@@ -32,8 +32,10 @@ class WarehousePickerDialog {
       context: context,
       builder: (ctx) => SimpleDialog(
         title: const Text('اختر المستودع'),
-        children: list
-            .map((w) => SimpleDialogOption(
+        children: [SizedBox(
+          width: MediaQuery.sizeOf(ctx).width - 72,
+          height: (MediaQuery.sizeOf(ctx).height - MediaQuery.viewInsetsOf(ctx).bottom - 160).clamp(160.0, 420.0),
+          child: ListView(children: list.map((w) => SimpleDialogOption(
                   onPressed: () => Navigator.pop(ctx, w),
                   child: Row(
                     children: [
@@ -52,8 +54,8 @@ class WarehousePickerDialog {
                       ),
                     ],
                   ),
-                ))
-            .toList(),
+                )).toList()),
+        ],
       ),
     );
   }

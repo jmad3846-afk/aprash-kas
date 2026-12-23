@@ -46,7 +46,7 @@ class _ItemPickerDialogState extends State<ItemPickerDialog> {
       title: const Text('اختر المادة'),
       content: SizedBox(
         width: double.maxFinite,
-        height: 420,
+        height: (MediaQuery.sizeOf(context).height - MediaQuery.viewInsetsOf(context).bottom - 140).clamp(180.0, 420.0),
         child: Column(
           children: [
             TextField(

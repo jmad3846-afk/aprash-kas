@@ -444,7 +444,8 @@ class _SuperManagerDashboardScreenState
       builder: (context) => AlertDialog(
         title: Text('تفاصيل $title', textDirection: TextDirection.rtl),
         content: SizedBox(
-          width: 440,
+          width: MediaQuery.sizeOf(context).width - 48,
+          height: (MediaQuery.sizeOf(context).height - MediaQuery.viewInsetsOf(context).bottom - 180).clamp(180.0, 520.0),
           child: rows.isEmpty
               ? const Center(child: Text('لا توجد أرصدة حالياً'))
               : ListView.separated(

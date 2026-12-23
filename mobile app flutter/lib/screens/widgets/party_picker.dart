@@ -54,7 +54,7 @@ class _PartyPickerDialogState extends State<PartyPickerDialog> {
       title: Text(widget.title),
       content: SizedBox(
         width: double.maxFinite,
-        height: 420,
+        height: (MediaQuery.sizeOf(context).height - MediaQuery.viewInsetsOf(context).bottom - 140).clamp(180.0, 420.0),
         child: Column(
           children: [
             TextField(

@@ -100,11 +100,26 @@ class SavedRecordsScreen extends StatelessWidget {
     final canDeleteInvoice = movement.isInvoice &&
         movement.syncStatus == Movement.statusPending;
     final credit = movement.isInvoice && movement.paymentType == 'credit';
-    return Card(
+    final scheme = Theme.of(context).colorScheme;
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 220),
+      curve: Curves.easeInOut,
       margin: const EdgeInsets.only(bottom: 9),
-      color: credit ? Colors.deepOrange.withValues(alpha: .045) : null,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12), side: BorderSide(color: credit ? Colors.deepOrange.withValues(alpha: .30) : Theme.of(context).colorScheme.outlineVariant)),
+      decoration: BoxDecoration(
+        color: credit
+            ? (Theme.of(context).brightness == Brightness.dark
+                ? scheme.surfaceContainerLowest
+                : scheme.surfaceContainerHighest)
+            : scheme.surface,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: credit ? Colors.deepOrange.withValues(alpha: .65) : scheme.outlineVariant, width: credit ? 1.4 : 1),
+      ),
+      child: Card(
+      margin: EdgeInsets.zero,
+      color: Colors.transparent,
+      elevation: 0,
       child: ListTile(
+        isThreeLine: true,
         contentPadding: const EdgeInsetsDirectional.fromSTEB(14, 7, 8, 7),
         leading: CircleAvatar(
           backgroundColor: movement.syncStatus == Movement.statusPending
@@ -138,32 +153,37 @@ class SavedRecordsScreen extends StatelessWidget {
             ]),
           ]),
         ),
-        trailing: SizedBox(
-          width: canDeleteInvoice && canEdit ? 160 : 112,
-          child: Row(mainAxisAlignment: MainAxisAlignment.end, children: [
-            Expanded(
-              child: Directionality(
-                textDirection: TextDirection.ltr,
-                child: Text(_amount(movement),
-                    textAlign: TextAlign.end,
-                    style: const TextStyle(fontWeight: FontWeight.w900)),
-              ),
+        trailing: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: [
+            Directionality(
+              textDirection: TextDirection.ltr,
+              child: Text(_amount(movement), maxLines: 1, overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontWeight: FontWeight.w900)),
             ),
-            if (canEdit)
-              IconButton(
-                tooltip: 'تعديل قبل المزامنة',
-                onPressed: () => _edit(context, movement),
-                icon: const Icon(Icons.edit_outlined),
-              ),
-            if (canDeleteInvoice)
-              IconButton(
-                tooltip: 'حذف الفاتورة قبل المزامنة',
-                onPressed: () => _deleteInvoice(context, movement),
-                icon: const Icon(Icons.delete_outline, color: Colors.red),
-              ),
-          ]),
+            if (canEdit || canDeleteInvoice)
+              Row(mainAxisSize: MainAxisSize.min, children: [
+                if (canEdit)
+                  IconButton(
+                    constraints: const BoxConstraints.tightFor(width: 36, height: 36),
+                    padding: EdgeInsets.zero,
+                    tooltip: 'تعديل قبل المزامنة',
+                    onPressed: () => _edit(context, movement),
+                    icon: const Icon(Icons.edit_outlined, size: 19),
+                  ),
+                if (canDeleteInvoice)
+                  IconButton(
+                    constraints: const BoxConstraints.tightFor(width: 36, height: 36),
+                    padding: EdgeInsets.zero,
+                    tooltip: 'حذف الفاتورة قبل المزامنة',
+                    onPressed: () => _deleteInvoice(context, movement),
+                    icon: const Icon(Icons.delete_outline, color: Colors.red, size: 19),
+                  ),
+              ]),
+          ],
         ),
-      ),
+      )),
     );
   }
 

@@ -168,12 +168,12 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
               ),
             Expanded(
-              child: GridView.count(
+              child: LayoutBuilder(builder: (context, constraints) => GridView.count(
                 crossAxisCount: 2,
                 padding: const EdgeInsets.all(16),
                 mainAxisSpacing: 14,
                 crossAxisSpacing: 14,
-                childAspectRatio: 1.15,
+                childAspectRatio: constraints.maxWidth < 360 ? .88 : constraints.maxWidth < 420 ? 1.0 : 1.15,
                 children: [
                   if (user?.isMtnDriver != true) _ActionButton(
                     label: 'فاتورة بيع',
@@ -331,7 +331,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     ),
                   ),
                 ],
-              ),
+              )),
             ),
             if (user?.isAdmin == true)
               Padding(
