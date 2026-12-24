@@ -1,4 +1,5 @@
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show debugPrint;
 
 import '../core/api_config.dart';
 
@@ -61,6 +62,7 @@ class ApiService {
       return {'data': data};
     } on DioException catch (e) {
       final data = e.response?.data;
+      final statusCode = e.response?.statusCode;
       String message = 'حدث خطأ غير متوقع. حاول مرة أخرى.';
       String? code;
 
@@ -77,15 +79,28 @@ class ApiService {
             message = first.first.toString();
           }
         }
+      } else if (statusCode != null) {
+        final statusMessage = e.response?.statusMessage?.trim();
+        message = 'فشل طلب السيرفر (HTTP $statusCode)'
+            '${statusMessage == null || statusMessage.isEmpty ? '' : ': $statusMessage'}';
       } else if (e.type == DioExceptionType.connectionError ||
           e.type == DioExceptionType.connectionTimeout ||
           e.type == DioExceptionType.receiveTimeout) {
-        message = 'لا يوجد اتصال بالإنترنت أو السيرفر غير متاح.';
+        final detail = e.message?.trim();
+        message = detail == null || detail.isEmpty
+            ? 'لا يوجد اتصال بالإنترنت أو السيرفر غير متاح.'
+            : 'تعذر الاتصال بالسيرفر: $detail';
+      } else if (e.message?.trim().isNotEmpty == true) {
+        message = 'تعذر إكمال الطلب: ${e.message}';
       }
+
+      debugPrint(
+        'API request failed${statusCode == null ? '' : ' (HTTP $statusCode)'}: $message',
+      );
 
       throw ApiException(
         message,
-        statusCode: e.response?.statusCode,
+        statusCode: statusCode,
         code: code,
       );
     }
